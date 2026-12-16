@@ -1232,6 +1232,7 @@ fn view_3d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     let path_pick = |app: &TextureCraftApp, pointer| crate::path_handles::mesh_pick(app, &path_ctx, local(pointer), viewport);
     if !painting || !path_tool {
         crate::path_gizmo::clear(ui, &response);
+        crate::path_handles::clear_drag(app, ui, &response);
     }
     let mut fill_box = None;
     if painting && path_tool {
@@ -1670,11 +1671,8 @@ fn path_input(
         return;
     }
 
-    if crate::path_gizmo::input(app, ui, resp, (rect, uv), &place, &show) {
-        return;
-    }
-
     if path_marquee_enabled(ui) {
+        crate::path_gizmo::clear(ui, resp);
         crate::path_handles::clear_drag(app, ui, resp);
         let drag_id = resp.id.with("path_marquee_origin");
         if resp.drag_started_by(PointerButton::Primary)
@@ -1690,17 +1688,22 @@ fn path_input(
             && let Some(from) = ui.data_mut(|data| data.remove_temp::<Pos2>(drag_id))
             && let Some(to) = resp.interact_pointer_pos()
         {
-            let point = |pos: Pos2| {
-                if uv { place(app, pos).map(|point| point.truncate()) } else { Some(Vec2::new(pos.x - rect.left(), pos.y - rect.top())) }
-            };
-            if let Some((from, to)) = point(from).zip(point(to)) {
-                let viewport = app.session.viewport;
-                app.run("path.selectMarquee", json!({"from": from.to_array(), "to": to.to_array(), "viewport": viewport.to_array()}));
-            }
+            let area = Rect::from_two_pos(from, to);
+            let indices: Vec<_> = path
+                .points
+                .iter()
+                .enumerate()
+                .filter_map(|(index, &point)| show(app, point).filter(|&at| area.contains(at)).map(|_| index))
+                .collect();
+            app.run("path.selectPoints", json!({"indices": indices}));
         }
         if !resp.is_pointer_button_down_on() {
             ui.data_mut(|data| data.remove::<Pos2>(drag_id));
         }
+        return;
+    }
+
+    if crate::path_gizmo::input(app, ui, resp, (rect, uv), &place, &show) {
         return;
     }
 
@@ -1871,7 +1874,7 @@ fn path_overlay(
     painter.galley(at - vec2(0.0, hint.size().y), hint, tk.viewport_text);
 
     let hover = resp.hover_pos();
-    let gizmo = placement.is_none().then(|| crate::path_gizmo::Overlay::of(app, ui, resp, (rect, uv), &show)).flatten();
+    let gizmo = (placement.is_none() && !marquee).then(|| crate::path_gizmo::Overlay::of(app, ui, resp, (rect, uv), &show)).flatten();
     let gizmo_owns_pointer = gizmo.as_ref().is_some_and(|gizmo| gizmo.owns_pointer());
     let free = placement.is_none() && !marquee && !gizmo_owns_pointer;
     let hover_tangent = free && hover.is_some_and(|at| crate::path_handles::hovered(app, uv, at, &show));
@@ -1893,12 +1896,13 @@ fn path_overlay(
             && !path.points.is_empty()
             && let Some((to, PathHit::Miss)) = hit
         {
-            if let Some(angle) = path_angle_snap(app, ui, uv, to, &show) {
-                if let Some(end) = resolve_path_placement(to, Some(angle), |at| place(app, at)).and_then(|point| show(app, point)) {
+            let angle = path_angle_snap(app, ui, uv, to, &show);
+            if let Some(end) = resolve_path_placement(to, angle, |at| place(app, at)).and_then(|point| show(app, point)) {
+                if let Some(angle) = angle {
                     rubber_band(ui, rect, &[angle.start, end]);
+                } else if let Some(segment) = crate::path_handles::projected_segments(app, path, PATH_SCREEN_STEP, Some(end), &show).last() {
+                    rubber_band(ui, rect, segment);
                 }
-            } else if let Some(segment) = crate::path_handles::projected_segments(app, path, PATH_SCREEN_STEP, Some(to), &show).last() {
-                rubber_band(ui, rect, segment);
             }
         }
 
@@ -2768,6 +2772,7 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     let path_pick = |_: &TextureCraftApp, pointer| Some(to_uv(pointer).extend(0.0));
     if !painting || !path_tool {
         crate::path_gizmo::clear(ui, &response);
+        crate::path_handles::clear_drag(app, ui, &response);
     }
     let mut fill_box = None;
     if painting && path_tool {

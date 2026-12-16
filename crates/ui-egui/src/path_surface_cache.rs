@@ -11,6 +11,15 @@ use texturecraft_engine::{PathState, Session};
 
 pub(crate) type SurfaceCurve = Arc<Vec<Vec<Option<Vec3>>>>;
 
+fn matches_painted_curve(path: &PathState, shape: &PathShape) -> bool {
+    (path.uv, path.closed, path.fill, path.hidden) == (shape.uv, shape.closed, shape.fill, shape.hidden)
+        && path.points.iter().map(|point| point.to_array()).eq(shape.points.iter().copied())
+        && (0..path.points.len()).all(|index| {
+            path.is_corner(index) == shape.corners.get(index).copied().unwrap_or(false)
+                && path.point_style(index) == shape.point_styles.get(index).copied().unwrap_or_default()
+        })
+}
+
 struct LiveCurve {
     view: (u64, u64, u64, OrbitCamera, Vec2),
     path: PathState,
@@ -46,6 +55,7 @@ impl PathSurfaceCache {
     pub(crate) fn active(&mut self, session: &Session) -> SurfaceCurve {
         let path = &session.tool.path;
         if let Some((effect, index)) = path.editing
+            && session.paths(effect).and_then(|paths| paths.get(index)).is_some_and(|shape| matches_painted_curve(path, shape))
             && let Some(surface) = self.get(session, effect, index)
         {
             return surface;
@@ -78,5 +88,34 @@ impl CacheTrait for PathSurfaceCache {
 
     fn len(&self) -> usize {
         self.curves.len() + usize::from(self.live.is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use texturecraft_engine::execute;
+
+    #[test]
+    fn an_unpaintable_active_curve_uses_its_own_current_samples() {
+        let mesh = texturecraft_engine::geom::primitives::sphere(1.0, 48, 24);
+        let mut session = Session::new_project("Path cache", mesh, "builtin:sphere", None, 128).unwrap();
+        session.camera.set_angles(0.0, 0.0);
+        session.viewport = Vec2::splat(400.0);
+        execute(&mut session, "tool.path", &json!({"points": [[140, 210], [260, 210]]})).unwrap();
+        let (effect, index) = session.tool.path.editing.unwrap();
+        let before = session.paths(effect).unwrap()[index].points.clone();
+        let mut cache = PathSurfaceCache::default();
+        let painted = cache.get(&session, effect, index).unwrap();
+        assert!(Arc::ptr_eq(&cache.active(&session), &painted));
+
+        execute(&mut session, "tool.path", &json!({"points": [[140, 210], [220, 170]], "closed": true, "fill": true})).unwrap();
+        let path = &session.tool.path;
+        assert_eq!(session.paths(effect).unwrap()[index].points, before);
+        assert_ne!(path.points[1].to_array(), before[1]);
+        let live = cache.active(&session);
+        assert!(!Arc::ptr_eq(&live, &painted));
+        assert_eq!(*live, session.live_path_surface(path, session.camera, session.viewport));
     }
 }

@@ -85,6 +85,25 @@ fn an_automatic_tangent_click_is_neutral_and_a_drag_is_one_undo() {
 }
 
 #[test]
+fn a_tangent_drag_releases_ownership_when_an_independent_edit_changes_the_style() {
+    let mut h = harness();
+    for point in [A, B, C, B] {
+        click(&mut h, point);
+    }
+    let outgoing = B + (C - A) / 6.0;
+    pointer(&mut h, outgoing, Some(true));
+    pointer(&mut h, outgoing + egui::vec2(14.0, -20.0), None);
+    let session = &mut h.state_mut().session;
+    assert!(session.tool.path.point_style(1).tangents.is_some());
+    execute(session, "path.pointStyle", &json!({"index": 1, "opacityScale": 0.5})).unwrap();
+    let edited = session.tool.path.point_style(1);
+
+    pointer(&mut h, outgoing + egui::vec2(22.0, -35.0), None);
+    pointer(&mut h, outgoing, Some(false));
+    assert_eq!(h.state().session.tool.path.point_style(1), edited);
+}
+
+#[test]
 fn the_mesh_snap_choice_drives_path_placement_in_the_3d_view() {
     use texturecraft_engine::geom::glam::Vec2;
     use texturecraft_engine::paint::path::MeshSnap;
@@ -131,6 +150,12 @@ fn the_3d_point_gizmo_moves_a_group_in_one_undo_step() {
     h.state_mut().session.undo().unwrap();
     assert_eq!(h.state().session.tool.path.points, original);
     assert!(h.state().session.tool.path.display.gizmo.visible, "the drag created one step after the visibility change");
+
+    h.get_all_by_label("Select path points in a rectangle").next().unwrap().click();
+    h.run_steps(2);
+    drag(&mut h, handle, handle + egui::vec2(1.0, -30.0));
+    assert_eq!(h.state().session.tool.path.points, original, "the enabled marquee owns this drag even on the gizmo");
+    assert_eq!(h.state().session.tool.path.selected_point_indices().count(), 0);
 }
 
 #[test]
@@ -152,7 +177,9 @@ fn the_remapped_angle_hold_creates_a_straight_segment_until_release() {
     h.input_mut().events.push(held(false));
     h.step();
     click(&mut h, C + egui::vec2(0.0, 35.0));
-    assert!(!h.state().session.tool.path.point_style(2).straight_in);
+    let path = &h.state().session.tool.path;
+    assert_eq!(path.points.len(), 3);
+    assert!(!path.point_style(2).straight_in);
 }
 
 #[test]
@@ -203,6 +230,26 @@ fn select_all_and_marquee_change_the_selection_without_moving_the_path() {
 
     h.state_mut().session.undo().unwrap();
     assert_eq!(selection(&h), [0, 1, 2]);
+}
+
+#[test]
+fn the_rotated_uv_marquee_selects_points_inside_the_screen_rectangle() {
+    let mut h = harness();
+    h.state_mut().ui.uv_rotation = std::f32::consts::FRAC_PI_4;
+    h.run_steps(2);
+    let inside = B + egui::vec2(10.0, -10.0);
+    let outside = B + egui::vec2(44.0, -5.0);
+    click(&mut h, inside);
+    click(&mut h, outside);
+    let original = h.state().session.tool.path.points.clone();
+    assert_eq!(original.len(), 2);
+
+    h.get_all_by_label("Select path points in a rectangle").next().unwrap().click();
+    h.run_steps(2);
+    drag(&mut h, B - egui::vec2(20.0, 20.0), B + egui::vec2(20.0, 20.0));
+    let path = &h.state().session.tool.path;
+    assert_eq!(path.selected_point_indices().collect::<Vec<_>>(), [0]);
+    assert_eq!(path.points, original);
 }
 
 /// Dispatch an unmodified tool key and settle the resulting UI state

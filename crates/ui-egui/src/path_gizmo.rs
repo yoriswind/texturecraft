@@ -122,6 +122,7 @@ struct Drag {
     revision: u64,
     expected: Arc<PathState>,
     applied: Affine3A,
+    turned_degrees: f32,
     changed: bool,
 }
 
@@ -130,8 +131,8 @@ impl Drag {
         self.rect == rect && self.view == view && self.revision == app.session.revision && *self.expected == app.session.tool.path
     }
 
-    fn desired(&self, app: &TextureCraftApp, pointer: Pos2, uv_point: &impl Fn(&TextureCraftApp, Pos2) -> Option<Vec3>) -> Option<Affine3A> {
-        if pointer == self.from {
+    fn desired(&mut self, app: &TextureCraftApp, pointer: Pos2, uv_point: &impl Fn(&TextureCraftApp, Pos2) -> Option<Vec3>) -> Option<Affine3A> {
+        if pointer == self.from && self.grab != Grab::Rotate {
             return Some(Affine3A::IDENTITY);
         }
 
@@ -178,7 +179,8 @@ impl Drag {
                 let from = (point(self.from)? - pivot).try_normalize()?;
                 let to = (point(pointer)? - pivot).try_normalize()?;
                 let arc = normal.dot(from.cross(to)).atan2(from.dot(to)).to_degrees();
-                let rotation = Quat::from_axis_angle(normal, to_step(arc, settings.turn_step).to_radians());
+                self.turned_degrees = unwrap_path_turn(self.turned_degrees, arc);
+                let rotation = Quat::from_axis_angle(normal, to_step(self.turned_degrees, settings.turn_step).to_radians());
                 around(pivot, Vec3::ONE, rotation)
             }
             Grab::Scale => {
@@ -205,6 +207,12 @@ impl Drag {
         }
         Ok(changed)
     }
+}
+
+/// Choose the equivalent angle nearest the last pointer sample before snapping it.
+fn unwrap_path_turn(previous: f32, wrapped: f32) -> f32 {
+    const TURN_DEGREES: f32 = 360.0;
+    wrapped + ((previous - wrapped) / TURN_DEGREES).round() * TURN_DEGREES
 }
 
 fn around(pivot: Vec3, scale: Vec3, rotation: Quat) -> Affine3A {
@@ -255,6 +263,7 @@ pub(crate) fn input(
                 revision: app.session.revision,
                 expected: Arc::new(app.session.tool.path.clone()),
                 applied: Affine3A::IDENTITY,
+                turned_degrees: 0.0,
                 changed: false,
             });
         }
@@ -349,6 +358,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stepped_rotation_stays_continuous_past_a_half_turn_in_either_direction() {
+        for sign in [1.0, -1.0] {
+            let before = unwrap_path_turn(120.0 * sign, 179.0 * sign);
+            let after = unwrap_path_turn(before, -179.0 * sign);
+            assert!(((after - before) * sign - 2.0).abs() < 1e-4);
+            assert!((to_step(before, 100.0) - to_step(after, 100.0)).abs() < 1e-4);
+            assert!(unwrap_path_turn(1.0 * sign, 0.0).abs() < 1e-4, "reversing to the origin restores the start angle");
+        }
+    }
+
+    #[test]
     fn world_gizmo_drag_uses_acknowledged_increments_and_one_undo_step() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut session = Session::new_project("Path gizmo", primitives::sphere(1.0, 48, 24), "builtin:sphere", None, 128).unwrap();
@@ -389,6 +409,7 @@ mod tests {
                 revision: app.session.revision,
                 expected: Arc::new(app.session.tool.path.clone()),
                 applied: Affine3A::IDENTITY,
+                turned_degrees: 0.0,
                 changed: false,
             };
             assert!(!drag.apply(app, Affine3A::IDENTITY).unwrap(), "a click without movement creates no edit");

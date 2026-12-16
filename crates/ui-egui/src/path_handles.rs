@@ -19,7 +19,8 @@ struct HandleDrag {
     origin: Pos2,
     point: Vec3,
     offset: Vec3,
-    style: PathPointStyle,
+    start_style: PathPointStyle,
+    expected_style: PathPointStyle,
     handles: PathTangents,
     changed: bool,
 }
@@ -95,14 +96,23 @@ pub(crate) fn paint(
 }
 
 fn tangent_used(path: &PathState, index: usize, incoming: bool) -> bool {
-    let next = if index + 1 < path.points.len() {
+    let count = path.points.len();
+    if count < 2 || index >= count {
+        return false;
+    }
+
+    let end = if incoming {
+        if index == 0 && !path.closed {
+            return false;
+        }
+        index
+    } else if index + 1 < count {
         index + 1
     } else if path.closed {
         0
     } else {
-        path.points.len()
+        return false;
     };
-    let end = if incoming { index } else { next };
     !path.point_style(end).straight_in
 }
 
@@ -133,15 +143,23 @@ pub(crate) fn input(
             return true;
         }
 
-        drag = Some(HandleDrag { index, incoming, origin, point, offset, style: app.session.tool.path.point_style(index), handles, changed: false });
+        let style = app.session.tool.path.point_style(index);
+        drag = Some(HandleDrag { index, incoming, origin, point, offset, start_style: style, expected_style: style, handles, changed: false });
     }
     let Some(mut drag) = drag else { return false };
     let path = &app.session.tool.path;
-    if path.uv == uv
-        && path.selected == Some(drag.index)
-        && path.points.get(drag.index) == Some(&drag.point)
-        && !path.is_corner(drag.index)
-        && (resp.dragged_by(PointerButton::Primary) || resp.drag_stopped_by(PointerButton::Primary))
+    if path.uv != uv
+        || path.selected != Some(drag.index)
+        || path.points.get(drag.index) != Some(&drag.point)
+        || path.point_style(drag.index) != drag.expected_style
+        || path.is_corner(drag.index)
+        || !tangent_used(path, drag.index, drag.incoming)
+    {
+        clear_drag(app, ui, resp);
+        return true;
+    }
+
+    if (resp.dragged_by(PointerButton::Primary) || resp.drag_stopped_by(PointerButton::Primary))
         && let Some(pointer) = resp.interact_pointer_pos()
     {
         let position = |at| {
@@ -155,16 +173,19 @@ pub(crate) fn input(
             }
         };
         let next = if pointer == drag.origin {
-            Some(drag.style)
+            Some(drag.start_style)
         } else {
             position(drag.origin).zip(position(pointer)).map(|(from, to)| {
                 let mut handles = drag.handles;
                 handles.set_handle(drag.incoming, (drag.offset + (to - from)).to_array());
-                PathPointStyle { tangents: Some(handles), ..drag.style }
+                PathPointStyle { tangents: Some(handles), ..drag.start_style }
             })
         };
-        if let Some(style) = next {
-            drag.changed |= app.session.set_path_point_style(drag.index, style, !drag.changed);
+        if let Some(style) = next
+            && app.session.set_path_point_style(drag.index, style, !drag.changed)
+        {
+            drag.expected_style = app.session.tool.path.point_style(drag.index);
+            drag.changed = true;
         }
     }
 
@@ -283,6 +304,10 @@ pub(crate) fn mode_control(app: &mut TextureCraftApp, ui: &mut Ui, index: usize)
     let Some(mut handles) = app.session.tool.path.point_style(index).tangents else { return };
     let project = app.session.project_id;
     for (incoming, labels) in [(true, ["Incoming X", "Incoming Y", "Incoming Z"]), (false, ["Outgoing X", "Outgoing Y", "Outgoing Z"])] {
+        if !tangent_used(&app.session.tool.path, index, incoming) {
+            continue;
+        }
+
         for (axis, label) in labels.into_iter().enumerate().take(if uv { 2 } else { 3 }) {
             let mut offset = if incoming { handles.incoming() } else { handles.outgoing };
             ui.push_id((project, index, incoming, axis), |ui| {
@@ -306,5 +331,28 @@ pub(crate) fn mode_control(app: &mut TextureCraftApp, ui: &mut Ui, index: usize)
                 });
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tangent_handles_are_editable_only_where_a_curved_segment_uses_them() {
+        let mut path = PathState { points: vec![Vec3::ZERO, Vec3::X], ..PathState::default() };
+        assert!(!tangent_used(&path, 0, true));
+        assert!(tangent_used(&path, 0, false));
+        assert!(tangent_used(&path, 1, true));
+        assert!(!tangent_used(&path, 1, false));
+
+        path.closed = true;
+        assert!(tangent_used(&path, 0, true));
+        assert!(tangent_used(&path, 1, false));
+        path.point_styles = vec![PathPointStyle { straight_in: true, ..PathPointStyle::default() }];
+        assert!(!tangent_used(&path, 0, true));
+        assert!(!tangent_used(&path, 1, false));
+        assert!(tangent_used(&path, 0, false));
+        assert!(tangent_used(&path, 1, true));
     }
 }
