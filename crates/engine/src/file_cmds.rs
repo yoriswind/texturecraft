@@ -261,8 +261,7 @@ impl Session {
             mesh.to_mut().compute_smooth_normals();
         }
 
-        // The writer's stage leaves metersPerUnit at the USD centimeter default
-        let mesh = self.export_mesh_units(mesh, 1.0 / CENTIMETERS_PER_METER)?;
+        let mesh = self.export_mesh_units(mesh, texturecraft_formats::UsdFormat::METERS_PER_UNIT)?;
         texturecraft_formats::usd_bytes(&mesh, &self.doc.project.name, &files, format).map_err(fe)
     }
 
@@ -1234,7 +1233,7 @@ fn build_usd_asset(session: &Session, dir: &std::path::Path, exports: &[UsdAsset
     }
     let bindings: Vec<_> =
         (0..mesh.materials.len()).map(|material| session.texture_set_of_material(material).and_then(|set| by_set.remove(&set)).unwrap_or_default()).collect();
-    let mesh = session.export_mesh_units(Cow::Owned(mesh), 1.0 / CENTIMETERS_PER_METER)?;
+    let mesh = session.export_mesh_units(Cow::Owned(mesh), texturecraft_formats::UsdFormat::METERS_PER_UNIT)?;
     let layer = usd_layer_with_textures(&mesh, &project.name, &bindings).map_err(fe)?;
     let path = dir.join(format!("{}.usd", texturecraft_formats::export::sanitize_file_stem(&mesh_name)));
     texturecraft_formats::write_atomic(&path, &layer).map_err(fe)?;
@@ -1647,6 +1646,8 @@ mod tests {
 
     #[test]
     fn mesh_unit_override_replaces_authored_scale_on_export_and_survives_embedded_reload() {
+        use texturecraft_formats::UsdFormat;
+
         // Original one-unit triangle with a deliberately wrong source scale of 2 cm per unit
         let usd = br#"#usda 1.0
 (
@@ -1661,9 +1662,13 @@ def Mesh "Triangle" {
 "#;
         let mut session = Session::from_mesh_bytes("triangle.usda", usd, 128, "Triangle").unwrap();
         let original = session.mesh.bounds();
-        let legacy = Session::from_project_bytes(&session.to_project_bytes().unwrap()).unwrap();
+        let mut legacy = Session::from_project_bytes(&session.to_project_bytes().unwrap()).unwrap();
         assert_eq!(legacy.doc.project.mesh_unit_centimeters, None);
         assert_eq!(legacy.mesh.bounds(), original);
+        let legacy_usda = legacy.mesh_usd(UsdFormat::Usda).unwrap();
+        let legacy_mesh = texturecraft_formats::import_mesh_bytes("legacy.usda", &legacy_usda.bytes).unwrap().mesh;
+        let (lo, hi) = legacy_mesh.bounds();
+        assert!(((hi.x - lo.x) - 0.02).abs() < 1e-5, "a missing override preserves the original scale");
 
         crate::execute(&mut session, "project.unitScale", &json!({"meshUnitCentimeters": 10.0})).unwrap();
         assert_eq!(session.mesh.bounds(), original, "unit edits must preserve authoring coordinates");
@@ -1673,10 +1678,17 @@ def Mesh "Triangle" {
         assert_eq!(reopened.doc.project.mesh_unit_centimeters, Some(10.0));
         assert_eq!(reopened.mesh.bounds(), original);
 
-        // OBJ coordinates are emitted in meters. The USD writer emits centimeter coordinates.
-        let obj = reopened.mesh_obj_bytes().unwrap();
-        let usda = reopened.mesh_usd(texturecraft_formats::UsdFormat::Usda).unwrap().bytes;
-        for (name, bytes) in [("out.obj", obj), ("out.usda", usda)] {
+        let asset_dir = tempfile::tempdir().unwrap();
+        let mut warnings = Vec::new();
+        let asset = write_usd_asset(&reopened, asset_dir.path(), &[], &mut warnings).expect("write the composed USD asset");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        for (name, bytes) in [
+            ("out.obj", reopened.mesh_obj_bytes().unwrap()),
+            ("out.usda", reopened.mesh_usd(UsdFormat::Usda).unwrap().bytes),
+            ("out.usdc", reopened.mesh_usd(UsdFormat::Usdc).unwrap().bytes),
+            ("out.usdz", reopened.mesh_usd(UsdFormat::Usdz).unwrap().bytes),
+            ("asset.usd", std::fs::read(asset).unwrap()),
+        ] {
             let mesh = texturecraft_formats::import_mesh_bytes(name, &bytes).unwrap().mesh;
             let (lo, hi) = mesh.bounds();
             assert!(((hi.x - lo.x) - 0.1).abs() < 1e-5, "{name} must encode the 10 cm override once");

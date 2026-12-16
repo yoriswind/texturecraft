@@ -28,6 +28,9 @@ pub enum UsdFormat {
 }
 
 impl UsdFormat {
+    /// Physical unit authored in USD stages produced by the mesh writers.
+    pub const METERS_PER_UNIT: f64 = 1.0;
+
     /// From a file extension (`usda`, `usdc`, `usdz`; `usd` is the binary).
     pub fn from_ext(ext: &str) -> Option<UsdFormat> {
         match ext.to_ascii_lowercase().as_str() {
@@ -189,6 +192,7 @@ fn scene(mesh: &Mesh, name: &str, material: impl Fn(usize, &str, &str) -> UsdPri
     }
 
     let mut layer = UsdLayer::new(root);
+    layer.meters_per_unit = UsdFormat::METERS_PER_UNIT;
     layer.doc = Some("Exported by TextureCraft".into());
     Ok(layer)
 }
