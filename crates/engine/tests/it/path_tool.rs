@@ -736,6 +736,45 @@ fn stored_path_mutation_waits_until_a_preview_is_applied_or_canceled() {
 }
 
 #[test]
+fn removing_the_loaded_path_or_an_earlier_row_clears_the_edit_without_retargeting() {
+    for removed in [0, 1] {
+        let mut s = session(primitives::sphere(1.0, 48, 24));
+        let reports = [0.2, 0.5, 0.8].map(|y| {
+            execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, y], [0.8, y]], "commit": true})).unwrap()
+        });
+        let effect = LayerId(reports[0]["committed"]["effect"].as_u64().unwrap());
+        let original = s.doc.clone();
+        let rows = s.paths(effect).unwrap().to_vec();
+        let history = s.history_labels().len();
+
+        execute(&mut s, "path.edit", &json!({"effect": effect.0, "id": reports[1]["committed"]["id"]})).unwrap();
+        assert_eq!(s.tool.path.editing, Some((effect, 1)));
+        assert_eq!(execute(&mut s, "path.list", &json!({"effect": effect.0})).unwrap()["hasDraft"], false);
+        assert_eq!(s.history_labels().len(), history);
+
+        execute(&mut s, "path.remove", &json!({"effect": effect.0, "id": reports[removed]["committed"]["id"]})).unwrap();
+        assert!(s.tool.path.editing.is_none() && s.tool.path.points.is_empty());
+        assert_eq!(s.paths(effect).unwrap(), &[rows[1 - removed].clone(), rows[2].clone()]);
+        assert_eq!(s.history_labels().len(), history + 1);
+        let after = s.doc.clone();
+
+        assert!(execute(&mut s, "tool.path", &json!({"commit": true})).is_err(), "the old active curve cannot replace a surviving row");
+        assert_eq!(s.doc.project, after.project);
+        assert_eq!(s.doc.pixels.layers, after.pixels.layers);
+        assert_eq!(s.history_labels().len(), history + 1);
+
+        assert_eq!(s.undo().unwrap(), "Remove path");
+        assert_eq!(s.doc.project, original.project);
+        assert_eq!(s.doc.pixels.layers, original.pixels.layers);
+        assert!(s.tool.path.editing.is_none());
+        assert_eq!(s.redo().unwrap(), "Remove path");
+        assert_eq!(s.doc.project, after.project);
+        assert_eq!(s.doc.pixels.layers, after.pixels.layers);
+        assert!(s.tool.path.editing.is_none());
+    }
+}
+
+#[test]
 fn the_path_clipboard_keeps_selective_pastes_separate_and_allocates_fresh_rows() {
     let mut s = session(primitives::sphere(1.0, 48, 24));
     execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.32], [0.5, 0.25], [0.8, 0.32]]})).unwrap();
