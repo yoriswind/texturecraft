@@ -422,6 +422,7 @@ pub fn path_controls(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
     let selected = path.selected.is_some_and(|i| i < path.points.len());
     let has_points = !path.points.is_empty();
     let corner = path.selected.is_some_and(|i| path.is_corner(i));
+    let remove_label = if path.selected_point_indices().nth(1).is_some() { tr("Remove selected points") } else { tr("Remove point") };
     let mut display = path.display;
     let eye = if display.overlay { ic::EYE } else { ic::EYE_SLASH };
     let label = if display.overlay { tr("Hide path overlay") } else { tr("Show path overlay") };
@@ -455,7 +456,7 @@ pub fn path_controls(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
         app.run("path.corner", json!({}));
     }
 
-    if ui.add_enabled_ui(selected, |ui| icon_button(ui, ic::BACKSPACE, tr("Remove point"), false, button_size)).inner.clicked() {
+    if ui.add_enabled_ui(selected, |ui| icon_button(ui, ic::BACKSPACE, remove_label, false, button_size)).inner.clicked() {
         app.run("path.removeSelectedPoints", json!({}));
     }
 

@@ -252,6 +252,28 @@ fn the_rotated_uv_marquee_selects_points_inside_the_screen_rectangle() {
     assert_eq!(path.points, original);
 }
 
+#[test]
+fn the_remove_button_names_the_selection_it_will_delete() {
+    let mut h = harness();
+    for point in [A, B, C] {
+        click(&mut h, point);
+    }
+    let original = h.state().session.tool.path.points.clone();
+    assert!(!h.get_all_by_label("Remove point").next().unwrap().accesskit_node().is_disabled());
+
+    assert!(h.state_mut().session.select_path_points([0, 1]));
+    h.run_steps(2);
+    let label = "Remove selected points";
+    h.get_all_by_label(label).next().unwrap().scroll_to_me();
+    h.run_steps(30);
+    h.get_all_by_label(label).next().unwrap().click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.tool.path.points, [original[2]]);
+
+    h.state_mut().session.undo().unwrap();
+    assert_eq!(h.state().session.tool.path.points, original);
+}
+
 /// Dispatch an unmodified tool key and settle the resulting UI state
 fn key(h: &mut AppHarness<'_>, key: Key) {
     h.input_mut().events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
