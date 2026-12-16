@@ -313,6 +313,33 @@ impl PropertySheet<'_> {
         })
     }
 
+    /// A compact value label with the full numeric value in its editor
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn precise_value_field_at(
+        &mut self,
+        id: Id,
+        label: &dyn std::fmt::Display,
+        right: f32,
+        width: f32,
+        center_y: f32,
+        value: f32,
+        range: &RangeInclusive<f32>,
+    ) -> Option<f32> {
+        let mut seed = value.to_string();
+        let mut shown = seed.clone();
+        if self.text_width(&shown, semibold(TEXT_SIZE)) > width {
+            // Keep the draft round-trippable even when the row can only show a compact value
+            seed = format!("{value:e}");
+            shown = format!("{value:.1e}");
+            if self.text_width(&shown, semibold(TEXT_SIZE)) > width {
+                shown = format!("{value:.0e}");
+            }
+        }
+
+        let value_text = ValueText { label, right, width, center_y, shown: &shown, suffix: "" };
+        self.value_text_field_with_seed(id, value_text, value, || seed, false, |typed| kept_in(typed, range))
+    }
+
     /// A value label that turns into a field when clicked. Applies `finish_edit` to typed numbers.
     /// If `accept_current` is set, confirming an untouched draft returns the exact current value.
     pub(super) fn value_text_field(
@@ -324,11 +351,22 @@ impl PropertySheet<'_> {
         accept_current: bool,
         finish_edit: impl FnOnce(f32) -> f32,
     ) -> Option<f32> {
+        self.value_text_field_with_seed(id, value_text, value, || shown_number(value, decimals), accept_current, finish_edit)
+    }
+
+    fn value_text_field_with_seed(
+        &mut self,
+        id: Id,
+        value_text: ValueText<'_>,
+        value: f32,
+        seeded: impl FnOnce() -> String,
+        accept_current: bool,
+        finish_edit: impl FnOnce(f32) -> f32,
+    ) -> Option<f32> {
         let ValueText { label, right, width, center_y, shown, suffix } = value_text;
         let rect = Rect::from_min_max(pos2(right - width, center_y - ROW_HIT_HALF_HEIGHT), pos2(right, center_y + ROW_HIT_HALF_HEIGHT));
         let field_id = id.with((self.id, "typed"));
         let editing = self.typing_draft(field_id);
-        let seeded = || shown_number(value, decimals);
 
         let tokens = self.tokens;
         let Some(mut draft) = editing else {

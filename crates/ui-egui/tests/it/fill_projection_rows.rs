@@ -106,6 +106,39 @@ fn the_project_unit_scale_changes_the_tiling_for_the_same_physical_fill_size() {
 }
 
 #[test]
+fn an_explicit_centimeter_edit_changes_a_fractional_physical_size() {
+    let (mut harness, layer) = app_with_fill("planar");
+    let mesh_diameter = 2.0 * harness.state().session.mesh.radius();
+    harness.state_mut().run("layer.fill.projection", json!({"layer": layer, "tiling": mesh_diameter}));
+    harness.state_mut().run("project.unitScale", json!({"meshUnitCentimeters": 1.4}));
+    harness.run_steps(SETTLE_FRAMES);
+    click_label(&mut harness, "Physical size");
+
+    let read_size = |harness: &Harness<'_, TextureCraftApp>| {
+        harness.get_by_role_and_label(egui::Role::Slider, "Size (cm)").accesskit_node().numeric_value().unwrap()
+    };
+    let original = projection(&harness, layer);
+    let history_count = harness.state().session.iter_history_labels().len();
+    assert!((read_size(&harness) - 1.4).abs() < 1e-4);
+
+    click_label(&mut harness, "Size (cm) value");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(SETTLE_FRAMES);
+    assert_eq!(projection(&harness, layer), original);
+    assert_eq!(harness.state().session.iter_history_labels().len(), history_count);
+
+    click_label(&mut harness, "Size (cm) value");
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.event(egui::Event::Text("1".into()));
+    harness.run_steps(SETTLE_FRAMES);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(SETTLE_FRAMES);
+
+    assert!((read_size(&harness) - 1.0).abs() < 1e-4, "typing 1 must set the actual size to one centimeter");
+    assert_eq!(harness.state().session.iter_history_labels().len(), history_count + 1);
+}
+
+#[test]
 fn overflowing_physical_size_stays_in_its_selected_mode_and_shows_tiling() {
     let (mut harness, layer) = app_with_fill("planar");
     harness.state_mut().run("layer.fill.projection", json!({"layer": layer, "tiling": [0.25, 0.25]}));

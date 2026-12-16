@@ -343,12 +343,12 @@ fn placement_rows(
     let physical_sizes = length.and_then(|length| positive_normal_pair(length.map(|units| (f64::from(units) * centimeters_per_unit) as f32)));
     let mut values = physical_sizes.unwrap_or(tiling);
     let shown = values;
-    let (label, range, typed, decimals) = match (length, physical_sizes) {
-        (_, Some(_)) => (tr("Size (cm)"), SIZE_CM_TRACK, SIZE_CM_TYPED, 0),
-        (Some(_), None) => (tr("Tiling (physical size unavailable)"), TILING_TRACK, TILING_TYPED, 2),
-        (None, None) => (tr("Tiling"), TILING_TRACK, TILING_TYPED, 2),
+    let (label, range, typed) = match (length, physical_sizes) {
+        (_, Some(_)) => (tr("Size (cm)"), SIZE_CM_TRACK, SIZE_CM_TYPED),
+        (Some(_), None) => (tr("Tiling (physical size unavailable)"), TILING_TRACK, TILING_TYPED),
+        (None, None) => (tr("Tiling"), TILING_TRACK, TILING_TYPED),
     };
-    let size_edit = PreviewSize { label, values: &mut values, range, typed, decimals, linked: &mut linked };
+    let size_edit = PreviewSize { label, values: &mut values, range, typed, decimals: 2, linked: &mut linked };
 
     let mut lower_offset = offset;
     let mut hardness = match &fill.projection {
@@ -384,7 +384,11 @@ fn placement_rows(
             }
         }
     };
-    let edit = sheet.preview_block(&picture, size_edit, lower);
+    let edit = if physical_sizes.is_some() {
+        sheet.preview_block_with_precise_size(&picture, size_edit, lower)
+    } else {
+        sheet.preview_block(&picture, size_edit, lower)
+    };
     crate::move_on_model::pad(app, sheet, edit.square, target);
 
     if linked != was_linked {
