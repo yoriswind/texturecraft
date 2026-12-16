@@ -1,7 +1,7 @@
 use egui::{Color32, Id, Painter, PointerButton, Pos2, Rect, Response, Stroke, Ui};
 use serde_json::json;
 use texturecraft_engine::PathState;
-use texturecraft_engine::core::{PathPointStyle, PathTangents};
+use texturecraft_engine::core::{BlockScales, PathPointStyle, PathTangents};
 use texturecraft_engine::geom::glam::{Vec2, Vec3};
 use texturecraft_engine::paint::path::{CurveHandles, MeshSnap, spline_segments_with_handles};
 use texturecraft_engine::path_tool::PathSnapCache;
@@ -25,7 +25,27 @@ struct HandleDrag {
     changed: bool,
 }
 
-fn handles_in_view(app: &TextureCraftApp, uv: bool, show: &impl Fn(&TextureCraftApp, Vec3) -> Option<Pos2>) -> Option<(usize, Vec3, Pos2, PathTangents)> {
+fn uv_layout(app: &TextureCraftApp, uv: bool) -> Option<BlockScales> {
+    if !uv {
+        return None;
+    }
+
+    app.session.doc.project.texture_sets.get(app.session.ts()).map(|set| set.block_scales()).filter(|layout| !layout.layout().2.is_empty())
+}
+
+fn handle_endpoint(point: Vec3, offset: Vec3, layout: Option<&BlockScales>) -> Vec3 {
+    let end = point + offset;
+    let Some(layout) = layout else { return end };
+    let view = layout.view_uv(end.truncate().to_array(), point.truncate().to_array());
+    Vec2::from_array(layout.atlas_uv(view)).extend(end.z)
+}
+
+fn handles_in_view(
+    app: &TextureCraftApp,
+    uv: bool,
+    layout: Option<&BlockScales>,
+    show: &impl Fn(&TextureCraftApp, Vec3) -> Option<Pos2>,
+) -> Option<(usize, Vec3, Pos2, PathTangents)> {
     let path = &app.session.tool.path;
     let index = path.selected.filter(|&index| index < path.points.len())?;
     if path.uv != uv || path.hidden || !path.display.overlay || !path.display.tangents {
@@ -33,7 +53,7 @@ fn handles_in_view(app: &TextureCraftApp, uv: bool, show: &impl Fn(&TextureCraft
     }
 
     let point = path.points[index];
-    Some((index, point, show(app, point)?, path.point_tangent_handles(index)?))
+    Some((index, point, show(app, point)?, path.point_tangent_handles_with_layout(index, layout)?))
 }
 
 fn hit(
@@ -42,14 +62,15 @@ fn hit(
     pointer: Pos2,
     show: &impl Fn(&TextureCraftApp, Vec3) -> Option<Pos2>,
 ) -> Option<(usize, Vec3, bool, Vec3, PathTangents)> {
-    let (index, point, center, handles) = handles_in_view(app, uv, show)?;
+    let layout = uv_layout(app, uv);
+    let (index, point, center, handles) = handles_in_view(app, uv, layout.as_ref(), show)?;
     let radius = app.session.tool.path.display.handle_radius + 1.0 + GRAB_PADDING;
     let nearest = [(true, handles.incoming()), (false, handles.outgoing)]
         .into_iter()
         .filter(|(incoming, _)| tangent_used(&app.session.tool.path, index, *incoming))
         .filter_map(|(incoming, offset)| {
             let offset = Vec3::from_array(offset);
-            let end = show(app, point + offset)?;
+            let end = show(app, handle_endpoint(point, offset, layout.as_ref()))?;
             let distance = end.distance(pointer);
             (end.distance(center) > radius && distance < radius).then_some((distance, incoming, offset))
         })
@@ -76,7 +97,8 @@ pub(crate) fn paint(
     hover: Option<Pos2>,
     show: &impl Fn(&TextureCraftApp, Vec3) -> Option<Pos2>,
 ) {
-    let Some((index, point, center, handles)) = handles_in_view(app, uv, show) else { return };
+    let layout = uv_layout(app, uv);
+    let Some((index, point, center, handles)) = handles_in_view(app, uv, layout.as_ref(), show) else { return };
     let marker = app.session.tool.path.display.handle_radius + 1.0;
     let grab = marker + GRAB_PADDING;
     for (incoming, offset) in [(true, handles.incoming()), (false, handles.outgoing)] {
@@ -84,7 +106,7 @@ pub(crate) fn paint(
             continue;
         }
 
-        let Some(end) = show(app, point + Vec3::from_array(offset)) else { continue };
+        let Some(end) = show(app, handle_endpoint(point, Vec3::from_array(offset), layout.as_ref())) else { continue };
         if end.distance(center) <= grab {
             continue;
         }
@@ -162,9 +184,18 @@ pub(crate) fn input(
     if (resp.dragged_by(PointerButton::Primary) || resp.drag_stopped_by(PointerButton::Primary))
         && let Some(pointer) = resp.interact_pointer_pos()
     {
+        let layout = uv_layout(app, uv);
+        let uv_scale = layout.as_ref().map_or(1.0, |layout| {
+            let center = drag.point.truncate().to_array();
+            layout.atlas_uv_with_scale(layout.view_uv(center, center)).1
+        });
         let position = |at| {
             if uv {
-                place(app, at)
+                place(app, at).map(|point| {
+                    let Some(layout) = &layout else { return point };
+                    let uv = point.truncate().to_array();
+                    Vec2::from_array(layout.view_uv(uv, uv)).extend(point.z)
+                })
             } else {
                 let ray = super::viewport::view_ray(app, rect, at);
                 let normal = app.session.camera.forward();
@@ -177,7 +208,7 @@ pub(crate) fn input(
         } else {
             position(drag.origin).zip(position(pointer)).map(|(from, to)| {
                 let mut handles = drag.handles;
-                handles.set_handle(drag.incoming, (drag.offset + (to - from)).to_array());
+                handles.set_handle(drag.incoming, (drag.offset + (to - from) * uv_scale).to_array());
                 PathPointStyle { tangents: Some(handles), ..drag.start_style }
             })
         };
@@ -208,12 +239,16 @@ pub(crate) fn projected_segments(
     let Some(mut points) = path.points.iter().map(|&point| show(app, point)).collect::<Option<Vec<_>>>() else { return Vec::new() };
     points.extend(preview);
     let screen: Vec<_> = points.iter().map(|p| Vec2::new(p.x, p.y)).collect();
+    let layout = uv_layout(app, path.uv);
     let handles: Vec<_> = path
         .point_styles
         .iter()
         .zip(path.points.iter().zip(&points))
         .map(|(style, (&point, &center))| {
-            let offset = |offset| show(app, point + Vec3::from_array(offset)).map(|end| Vec2::new(end.x - center.x, end.y - center.y));
+            let offset = |offset| {
+                let endpoint = handle_endpoint(point, Vec3::from_array(offset), layout.as_ref());
+                show(app, endpoint).map(|end| Vec2::new(end.x - center.x, end.y - center.y))
+            };
             CurveHandles {
                 incoming: style.tangents.and_then(|tangent| offset(tangent.incoming())),
                 outgoing: style.tangents.and_then(|tangent| offset(tangent.outgoing)),
@@ -275,7 +310,8 @@ pub(crate) fn snap_control(app: &TextureCraftApp, ui: &mut Ui) {
 
 pub(crate) fn mode_control(app: &mut TextureCraftApp, ui: &mut Ui, index: usize) {
     let path = &app.session.tool.path;
-    let Some(seed) = path.point_tangent_handles(index) else { return };
+    let layout = uv_layout(app, path.uv);
+    let Some(seed) = path.point_tangent_handles_with_layout(index, layout.as_ref()) else { return };
     let style = path.point_style(index);
     let uv = path.uv;
     let current = match style.tangents {

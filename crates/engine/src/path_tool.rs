@@ -812,6 +812,26 @@ fn path_surface_positions(
         .collect()
 }
 
+/// UV tangent offsets use the control point's atlas block, even if a handle crosses a seam.
+pub(crate) fn remap_uv_path_control(
+    before: &texturecraft_core::BlockScales,
+    after: &texturecraft_core::BlockScales,
+    point: [f32; 3],
+    style: Option<&mut PathPointStyle>,
+) -> [f32; 3] {
+    let uv = [point[0], point[1]];
+    let view = before.view_uv(uv, uv);
+    let ([x, y], scale) = after.atlas_uv_with_scale(view);
+    if let Some(tangents) = style.and_then(|style| style.tangents.as_mut()) {
+        let ratio = scale / before.atlas_uv_with_scale(view).1;
+        let rescale = |offset: [f32; 3]| [offset[0] * ratio, offset[1] * ratio, offset[2]];
+        tangents.outgoing = rescale(tangents.outgoing);
+        tangents.incoming = tangents.incoming.map(rescale);
+    }
+
+    [x, y, point[2]]
+}
+
 fn path_dab_scales(styles: &[PathPointStyle], from: usize, to: usize, t: f32) -> DabScales {
     let (size, opacity) = styles.get(from).copied().unwrap_or_default().stroke_scales(styles.get(to).copied().unwrap_or_default(), t);
     DabScales { size, opacity }
@@ -1734,13 +1754,19 @@ impl Session {
         };
         let styles = path.stored_point_styles().to_vec();
         let source_handles = projected_handles(&path.points, &styles, project);
+        let layout = self.doc.project.texture_sets.get(self.ts()).filter(|_| uv).map(|set| set.block_scales()).unwrap_or_default();
         let (mut points, mut corners, mut handles) = (Vec::new(), Vec::new(), Vec::new());
         for (index, point) in path.points.iter().copied().enumerate() {
             if let Some(point) = project(point) {
-                points.push(point);
+                let view = layout.view_uv(point.to_array(), point.to_array());
+                points.push(Vec2::from_array(view));
                 corners.push(path.is_corner(index));
                 if !source_handles.is_empty() {
-                    handles.push(source_handles.get(index).copied().unwrap_or_default());
+                    let mut handle = source_handles.get(index).copied().unwrap_or_default();
+                    let (_, scale) = layout.atlas_uv_with_scale(view);
+                    handle.incoming = handle.incoming.map(|offset| offset / scale);
+                    handle.outgoing = handle.outgoing.map(|offset| offset / scale);
+                    handles.push(handle);
                 }
             }
         }
@@ -1763,7 +1789,8 @@ impl Session {
                 samples.map(move |sample| (sample.position, path_dab_scales(styles, index, next, sample.t)))
             });
             let first = std::iter::once((first, path_dab_scales(&styles, 0, 0, 0.0)));
-            Ok(json!({ "tiles": self.stroke_uv_points_scaled(first.chain(samples), path_opacity)? }))
+            let atlas_samples = first.chain(samples).map(|(point, style)| (Vec2::from_array(layout.atlas_uv(point.to_array())), style));
+            Ok(json!({ "tiles": self.stroke_uv_points_scaled(atlas_samples, path_opacity)? }))
         }
     }
 
@@ -1774,9 +1801,13 @@ impl Session {
         let width = uv_buffer.width.max(1);
 
         if uv {
-            let lasso = Lasso::new(polygon.iter().map(|point| *point * Vec2::new(width as f32, uv_buffer.height as f32)).collect());
+            let size = Vec2::new(width as f32, uv_buffer.height as f32);
+            let layout = &self.caches[texture_set].composite.block_scales;
+            let lasso = Lasso::new(polygon.iter().map(|point| *point * size).collect());
             fill_coverage(&mut canvas, &uv_buffer, |texel, _| {
-                lasso.coverage(Vec2::new((texel as u32 % width) as f32 + 0.5, (texel as u32 / width) as f32 + 0.5))
+                let center = Vec2::new((texel as u32 % width) as f32 + 0.5, (texel as u32 / width) as f32 + 0.5);
+                let uv = (center / size).to_array();
+                lasso.coverage(Vec2::from_array(layout.view_uv(uv, uv)) * size)
             });
         } else {
             let lasso = Lasso::new(polygon);

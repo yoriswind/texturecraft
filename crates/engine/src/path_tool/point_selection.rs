@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use texturecraft_core::PathTangents;
+use texturecraft_core::{BlockScales, PathTangents};
 use texturecraft_geom::glam::{Affine3A, Vec2, Vec3};
 use texturecraft_paint::path::{automatic_handle_offset, transform_point};
 
@@ -19,6 +19,11 @@ impl PathState {
 
     /// Saved handles or a read-only seed for a smooth point's first custom handle drag.
     pub fn point_tangent_handles(&self, index: usize) -> Option<PathTangents> {
+        self.point_tangent_handles_with_layout(index, None)
+    }
+
+    /// UV handles derive their automatic direction in the displayed tile grid.
+    pub fn point_tangent_handles_with_layout(&self, index: usize, layout: Option<&BlockScales>) -> Option<PathTangents> {
         let point = *self.points.get(index)?;
         if self.is_corner(index) {
             return None;
@@ -33,7 +38,17 @@ impl PathState {
                 point
             };
             let next = self.points.get(index + 1).copied().unwrap_or(if self.closed { self.points[0] } else { point });
-            let outgoing = automatic_handle_offset(previous, next).to_array();
+            let outgoing = if let Some(layout) = layout.filter(|_| self.uv) {
+                let to_view = |point: Vec3| {
+                    let uv = point.truncate().to_array();
+                    Vec2::from_array(layout.view_uv(uv, uv)).extend(point.z)
+                };
+                let scale = layout.atlas_uv_with_scale(to_view(point).truncate().to_array()).1;
+                automatic_handle_offset(to_view(previous), to_view(next)) * scale
+            } else {
+                automatic_handle_offset(previous, next)
+            };
+            let outgoing = outgoing.to_array();
             PathTangents { outgoing, incoming: None, aligned: false }
         }))
     }
