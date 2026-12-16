@@ -1696,12 +1696,8 @@ fn path_input(
             && let Some(to) = resp.interact_pointer_pos()
         {
             let area = Rect::from_two_pos(from, to);
-            let indices: Vec<_> = path
-                .points
-                .iter()
-                .enumerate()
-                .filter_map(|(index, &point)| show(app, point).filter(|&at| area.contains(at)).map(|_| index))
-                .collect();
+            let indices: Vec<_> =
+                path.points.iter().enumerate().filter_map(|(index, &point)| show(app, point).filter(|&at| area.contains(at)).map(|_| index)).collect();
             app.run("path.selectPoints", json!({"indices": indices}));
         }
         if !resp.is_pointer_button_down_on() {

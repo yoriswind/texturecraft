@@ -396,8 +396,7 @@ mod tests {
             smudge: None,
         };
         let clip = [0, 0, TILE / 2 + 1, TILE];
-        let uv_dab =
-            UvStamp { clip: Some(clip), center: Vec2::splat(0.5), radius: 0.2, angle: 0.0, flow: 0.5, hardness: 1.0, seed: 0, source: None };
+        let uv_dab = UvStamp { clip: Some(clip), center: Vec2::splat(0.5), radius: 0.2, angle: 0.0, flow: 0.5, hardness: 1.0, seed: 0, source: None };
         let world_dab = Stamp {
             center: Vec3::ZERO,
             normal: Vec3::Y,
@@ -414,8 +413,7 @@ mod tests {
         for uv_only in [true, false] {
             for path_opacity in [false, true, true, false] {
                 let mut cpu = StrokeCanvas::new(TILE, TILE).with_stamp_blending(StampBlending::Add).with_path_opacity(path_opacity);
-                let mut stroke =
-                    gpu.renderer.start_gpu_brush_with_opacity(&gpu.device, &gpu.queue, make_input(), uv_only, path_opacity).unwrap();
+                let mut stroke = gpu.renderer.start_gpu_brush_with_opacity(&gpu.device, &gpu.queue, make_input(), uv_only, path_opacity).unwrap();
                 let format = if path_opacity { wgpu::TextureFormat::Rg16Uint } else { wgpu::TextureFormat::R16Uint };
                 assert_eq!(stroke.alpha.format(), format);
                 let tiles = Tiles::from([(0, 0)]);

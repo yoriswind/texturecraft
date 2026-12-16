@@ -739,9 +739,7 @@ fn stored_path_mutation_waits_until_a_preview_is_applied_or_canceled() {
 fn removing_the_loaded_path_or_an_earlier_row_clears_the_edit_without_retargeting() {
     for removed in [0, 1] {
         let mut s = session(primitives::sphere(1.0, 48, 24));
-        let reports = [0.2, 0.5, 0.8].map(|y| {
-            execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, y], [0.8, y]], "commit": true})).unwrap()
-        });
+        let reports = [0.2, 0.5, 0.8].map(|y| execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, y], [0.8, y]], "commit": true})).unwrap());
         let effect = LayerId(reports[0]["committed"]["effect"].as_u64().unwrap());
         let original = s.doc.clone();
         let rows = s.paths(effect).unwrap().to_vec();

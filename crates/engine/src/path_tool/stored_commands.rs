@@ -226,12 +226,8 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let id = shape.path_id(index);
     let identity = |field| shape.paint.pointer(field).and_then(Value::as_str).and_then(|name| s.doc.resources.get(name)).map(Arc::downgrade);
-    s.path_clipboard = Some(PathClipboard {
-        shape: shape.clone(),
-        uv_layout,
-        brush_image: identity(BRUSH_IMAGE_FIELD),
-        mask_image: identity(MASK_IMAGE_FIELD),
-    });
+    s.path_clipboard =
+        Some(PathClipboard { shape: shape.clone(), uv_layout, brush_image: identity(BRUSH_IMAGE_FIELD), mask_image: identity(MASK_IMAGE_FIELD) });
     Ok(json!({ "effect": eid.0, "id": id }))
 }
 

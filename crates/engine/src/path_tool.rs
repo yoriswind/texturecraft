@@ -37,11 +37,11 @@ mod stored_commands;
 mod surface_path;
 mod surface_sample;
 
-pub(crate) use stored_commands::PathClipboard;
 pub use display::{PathDisplay, PathGizmoMode, PathGizmoSettings};
 pub use path_snap_cache::PathSnapCache;
 use point_handles::projected_handles;
 pub use presets::{PathPreset, PathPresetFavorites};
+pub(crate) use stored_commands::PathClipboard;
 use surface_path::SurfacePath;
 pub(crate) use surface_sample::SurfaceSample;
 /// The undo step that adds a new path
@@ -520,9 +520,10 @@ fn path(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let edits_corners = corners.is_some();
     let change = |s: &mut Session| {
-        if corners.as_ref().is_some_and(|flags| {
-            placed.is_some() || (0..point_count).any(|i| flags.get(i).copied().unwrap_or(false) != s.tool.path.is_corner(i))
-        }) {
+        if corners
+            .as_ref()
+            .is_some_and(|flags| placed.is_some() || (0..point_count).any(|i| flags.get(i).copied().unwrap_or(false) != s.tool.path.is_corner(i)))
+        {
             s.path_checkpoint();
         }
         let path = &mut s.tool.path;

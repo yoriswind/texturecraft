@@ -76,9 +76,7 @@ impl StrokeCanvas {
     fn fit(&mut self, gbuf: &UvGBuffer) {
         if (self.alpha.width(), self.alpha.height()) != (gbuf.width, gbuf.height) {
             let opacity = self.sample_opacity;
-            *self = StrokeCanvas::new(gbuf.width, gbuf.height)
-                .with_stamp_blending(self.stamp_blending)
-                .with_path_opacity(self.path_coverage.is_some());
+            *self = StrokeCanvas::new(gbuf.width, gbuf.height).with_stamp_blending(self.stamp_blending).with_path_opacity(self.path_coverage.is_some());
             self.sample_opacity = opacity;
         }
     }
