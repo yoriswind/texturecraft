@@ -37,6 +37,7 @@ mod stored_commands;
 mod surface_path;
 mod surface_sample;
 
+pub(crate) use stored_commands::PathClipboard;
 pub use display::{PathDisplay, PathGizmoMode, PathGizmoSettings};
 pub use path_snap_cache::PathSnapCache;
 use point_handles::projected_handles;

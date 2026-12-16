@@ -661,7 +661,7 @@ pub struct Session {
     /// A path sublayer as last painted, so a repaint skips the paths an edit didn't reach.
     pub(crate) path_cache: Option<crate::path_tool::PathCache>,
     /// One copied stored path, independent of layer, mask and effect clipboards.
-    pub(crate) path_clipboard: Option<texturecraft_core::PathShape>,
+    pub(crate) path_clipboard: Option<crate::path_tool::PathClipboard>,
     /// Tiles painted since `render_paths` cleared it (the footprint of one path).
     pub(crate) path_tiles: std::collections::BTreeSet<(u32, u32)>,
     /// A new path's live preview: the path becomes an undo step only when it is applied

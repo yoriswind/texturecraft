@@ -1,16 +1,52 @@
 use std::collections::BTreeSet;
 use std::io::{self, Write};
+use std::sync::{Arc, Weak};
 
 use serde_json::{Value, json};
 use texturecraft_core::{LayerId, PathShape};
 
-use super::{path_ref, read_paint, require_applied_path_draft};
+use super::{PathPaint, path_ref, read_paint, require_applied_path_draft};
 use crate::commands::{CommandSpec, always, bad, boolp, strp, u64p};
 use crate::{Result, Session, cmd};
 
 const MAX_LABEL_CHARS: usize = 256;
 const MAX_COPIED_POINTS: usize = 4096;
 const MAX_COPIED_PAINT_BYTES: usize = 64 << 10;
+const BRUSH_IMAGE_FIELD: &str = "/brush/alpha_image";
+const MASK_IMAGE_FIELD: &str = "/mask_image";
+
+pub(crate) struct PathClipboard {
+    shape: PathShape,
+    brush_image: Option<Weak<Vec<u8>>>,
+    mask_image: Option<Weak<Vec<u8>>>,
+}
+
+impl PathClipboard {
+    fn paint_for_paste(&self, s: &Session, command: &str, include_mask: bool) -> Result<PathPaint> {
+        let mut paint = read_paint(&self.shape)?;
+        resolve_image(s, command, &mut paint.brush.alpha_image, self.brush_image.as_ref())?;
+        if include_mask {
+            resolve_image(s, command, &mut paint.mask_image, self.mask_image.as_ref())?;
+        }
+        Ok(paint)
+    }
+}
+
+fn resolve_image(s: &Session, command: &str, name: &mut Option<String>, identity: Option<&Weak<Vec<u8>>>) -> Result<()> {
+    let Some(original_name) = name.as_mut() else { return Ok(()) };
+    let missing = || bad(command, "a copied path image is no longer in the project");
+    let image = identity.and_then(Weak::upgrade).ok_or_else(missing)?;
+    let still_exists = |(key, bytes): (&String, &Arc<Vec<u8>>)| Arc::ptr_eq(bytes, &image) && s.images.contains_key(key);
+    let resolved = s
+        .doc
+        .resources
+        .get_key_value(original_name.as_str())
+        .filter(|&(key, bytes)| still_exists((key, bytes)))
+        .or_else(|| s.doc.resources.iter().find(|&(key, bytes)| still_exists((key, bytes))))
+        .ok_or_else(missing)?;
+    original_name.clone_from(resolved.0);
+    Ok(())
+}
 
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
@@ -143,7 +179,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     validate_copy(shape)?;
 
     let copy = shape.clone();
-    ensure_images(s, CMD, &copy, true)?;
+    ensure_images(s, CMD, &copy)?;
     let report = s.edit_merging("Duplicate path", false, |s| append(s, eid, copy))?;
     s.update();
     Ok(report)
@@ -155,15 +191,27 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     validate_copy(shape)?;
 
     let id = shape.path_id(index);
-    s.path_clipboard = Some(shape.clone());
+    let identity = |field| shape.paint.pointer(field).and_then(Value::as_str).and_then(|name| s.doc.resources.get(name)).map(Arc::downgrade);
+    s.path_clipboard = Some(PathClipboard {
+        shape: shape.clone(),
+        brush_image: identity(BRUSH_IMAGE_FIELD),
+        mask_image: identity(MASK_IMAGE_FIELD),
+    });
     Ok(json!({ "effect": eid.0, "id": id }))
 }
 
 fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.paste";
     require_applied_path_draft(s, CMD)?;
-    let copy = clipboard(s, CMD)?.clone();
-    ensure_images(s, CMD, &copy, true)?;
+    let clipboard = clipboard(s, CMD)?;
+    let paint = clipboard.paint_for_paste(s, CMD, true)?;
+    let mut copy = clipboard.shape.clone();
+    if let Some(name) = paint.brush.alpha_image {
+        copy.paint["brush"]["alpha_image"] = json!(name);
+    }
+    if let Some(name) = paint.mask_image {
+        copy.paint["mask_image"] = json!(name);
+    }
     if s.quick_mask.editing || s.selected_layer().is_none() {
         return Err(bad(CMD, "select a destination layer outside the quick mask"));
     }
@@ -194,9 +242,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn paste_brush(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.pasteBrush";
-    let source = clipboard(s, CMD)?;
-    ensure_images(s, CMD, source, false)?;
-    let source = read_paint(source)?;
+    let source = clipboard(s, CMD)?.paint_for_paste(s, CMD, false)?;
     let (eid, index, target) = committed_path(s, CMD, p)?;
     ensure_replay_target(s, CMD, eid)?;
     validate_copy(target)?;
@@ -219,7 +265,7 @@ fn paste_brush(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn paste_points(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.pastePoints";
-    let source = clipboard(s, CMD)?;
+    let source = &clipboard(s, CMD)?.shape;
     let (eid, index, target) = committed_path(s, CMD, p)?;
     ensure_replay_target(s, CMD, eid)?;
     validate_copy(target)?;
@@ -271,14 +317,14 @@ fn close_changed_path(s: &mut Session, eid: LayerId, index: usize) {
     }
 }
 
-fn clipboard<'a>(s: &'a Session, cmd: &str) -> Result<&'a PathShape> {
+fn clipboard<'a>(s: &'a Session, cmd: &str) -> Result<&'a PathClipboard> {
     s.path_clipboard.as_ref().ok_or_else(|| bad(cmd, "copy a path in this project first"))
 }
 
-fn ensure_images(s: &Session, cmd: &str, shape: &PathShape, include_mask: bool) -> Result<()> {
+fn ensure_images(s: &Session, cmd: &str, shape: &PathShape) -> Result<()> {
     let paint = read_paint(shape)?;
-    let missing = |name: &String| s.images.get(name).is_none();
-    if paint.brush.alpha_image.as_ref().is_some_and(missing) || (include_mask && paint.mask_image.as_ref().is_some_and(missing)) {
+    let missing = |name: &String| !s.images.contains_key(name);
+    if paint.brush.alpha_image.as_ref().is_some_and(missing) || paint.mask_image.as_ref().is_some_and(missing) {
         return Err(bad(cmd, "a copied path image is no longer in the project"));
     }
 

@@ -786,6 +786,41 @@ fn the_path_clipboard_keeps_selective_pastes_separate_and_allocates_fresh_rows()
 }
 
 #[test]
+fn the_path_clipboard_follows_the_original_image_through_rename_and_rejects_a_replacement() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    let png = |value| texturecraft_engine::formats::gray16_png(2, 2, [value; 4].into_iter()).unwrap();
+    let original = s.import_resource_bytes("tip.png", png(1.0)).unwrap();
+    execute(&mut s, "tool.brush", &json!({"alpha": {"image": original}})).unwrap();
+    let source = execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.32], [0.8, 0.32]], "commit": true})).unwrap();
+    let effect = LayerId(source["committed"]["effect"].as_u64().unwrap());
+    execute(&mut s, "path.copy", &json!({"effect": effect.0, "index": 0})).unwrap();
+
+    execute(&mut s, "tool.brush", &json!({"alpha": "round"})).unwrap();
+    execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.72], [0.8, 0.72]], "commit": true})).unwrap();
+    let renamed = execute(&mut s, "resource.rename", &json!({"name": original, "to": "renamed.png"})).unwrap();
+    assert_eq!(s.import_resource_bytes("tip.png", png(0.0)).unwrap(), original);
+    let target = json!({"effect": effect.0, "index": 1});
+    execute(&mut s, "path.pasteBrush", &target).unwrap();
+    assert_eq!(s.paths(effect).unwrap()[1].paint["brush"]["alpha_image"], renamed["name"]);
+    s.undo().unwrap();
+    execute(&mut s, "path.paste", &json!({"effect": effect.0})).unwrap();
+    assert_eq!(s.paths(effect).unwrap()[2].paint["brush"]["alpha_image"], renamed["name"]);
+
+    execute(&mut s, "resource.remove", &renamed).unwrap();
+    let before = s.doc.clone();
+    let history = s.history_labels();
+    for (command, args) in [("path.paste", json!({"effect": effect.0})), ("path.pasteBrush", target.clone())] {
+        let error = execute(&mut s, command, &args).unwrap_err();
+        assert!(error.to_string().contains("copied path image"), "{error}");
+        assert_eq!(s.doc.project, before.project);
+        assert_eq!(s.doc.pixels.layers, before.pixels.layers);
+        assert_eq!(s.history_labels(), history);
+    }
+    execute(&mut s, "path.pastePoints", &target).unwrap();
+    assert_eq!(s.paths(effect).unwrap()[1].points, s.paths(effect).unwrap()[0].points);
+}
+
+#[test]
 fn clipboard_rejects_incompatible_points_and_oversized_copies_without_an_edit() {
     let mut s = session(primitives::sphere(1.0, 48, 24));
     let source = execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.32], [0.8, 0.32]], "commit": true})).unwrap();
