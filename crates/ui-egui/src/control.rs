@@ -128,11 +128,13 @@ fn png_reply(w: u32, h: u32, png: Vec<u8>, fit: bool) -> Result<Value, String> {
 
 /// The file tools' methods: an agent opens and saves files only below its agent folders.
 #[cfg(not(target_arch = "wasm32"))]
-const AGENT_FILE_METHODS: [&str; 10] = [
+const AGENT_FILE_METHODS: [&str; 12] = [
     "project.open",
     "project.save",
     "mesh.import",
     "mesh.reimport",
+    texturecraft_automation::rpc::IMPORT_WITH_UNITS,
+    texturecraft_automation::rpc::REIMPORT_WITH_UNITS,
     "mesh.export",
     "bake.mesh.add",
     "resource.import",
@@ -173,6 +175,7 @@ pub fn handle_agent(app: &mut TextureCraftApp, ctx: &egui::Context, method: &str
     let id = params.get("id").and_then(Value::as_str).unwrap_or_default();
     match method {
         texturecraft_automation::agents::FOLDERS_METHOD => ok(texturecraft_automation::agents::folders_answer(&scope.workspace)),
+        texturecraft_automation::rpc::REIMPORT_WITH_UNITS if params["path"].is_null() => handle(app, ctx, method, params),
         m if AGENT_FILE_METHODS.contains(&m) => agent_files(app, m, params, scope).map_or_else(err, ok),
         "command.run" => {
             if let Err(e) = texturecraft_automation::workspace::authorize_command(id, params.get("params").unwrap_or(&Value::Null)) {
@@ -211,7 +214,7 @@ pub fn handle_agent(app: &mut TextureCraftApp, ctx: &egui::Context, method: &str
 /// session for this one request.
 #[cfg(not(target_arch = "wasm32"))]
 fn agent_files(app: &mut TextureCraftApp, method: &str, params: &Value, scope: &crate::agents::AgentScope) -> Result<Value, String> {
-    let replaces = matches!(method, "project.open" | "mesh.import");
+    let replaces = matches!(method, "project.open" | "mesh.import" | texturecraft_automation::rpc::IMPORT_WITH_UNITS);
     if replaces && app.session.modified {
         return Err(UNSAVED.into());
     }
@@ -352,6 +355,16 @@ pub fn handle(app: &mut TextureCraftApp, ctx: &egui::Context, method: &str, para
             Ok(()) => ok(Value::Null),
             Err(error) => err(error),
         },
+        #[cfg(not(target_arch = "wasm32"))]
+        texturecraft_automation::rpc::REIMPORT_WITH_UNITS => {
+            if let Err(error) = texturecraft_automation::workspace::authorize_command("file.reimportMesh", params)
+                .and_then(|()| texturecraft_automation::rpc::require_explicit_mesh_units(method, params))
+            {
+                return err(error);
+            }
+
+            handle(app, ctx, "command.run", &json!({"id": "file.reimportMesh", "params": params}))
+        }
         "command.run" => {
             let Some(id) = params.get("id").and_then(Value::as_str) else { return err("`id` is required") };
 

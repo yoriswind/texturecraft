@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use crate::budgets::{MAX_PNG_SIDE, check_png, fit_png, json_text};
 use crate::headless::batch_reply;
 use crate::live::{Live, LiveConfig, Target};
+use crate::rpc::{IMPORT_WITH_UNITS, REIMPORT_WITH_UNITS};
 use crate::security::MAX_BATCH_STEPS;
 use crate::workspace::authorize_command;
 use crate::{AutomationError, BridgeClient, Headless, bad};
@@ -131,9 +132,9 @@ pub struct ImportParams {
     /// Texture set resolution (default 2048).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<u32>,
-    /// Override the size of one source mesh unit in centimeters.
-    #[serde(default, rename = "meshUnitCentimeters", skip_serializing_if = "Option::is_none")]
-    pub mesh_unit_centimeters: Option<f64>,
+    /// Override the size of one source mesh unit in centimeters, or pass null to use the file scale.
+    #[serde(default, rename = "meshUnitCentimeters", deserialize_with = "deserialize_mesh_unit_change", skip_serializing_if = "Option::is_none")]
+    pub mesh_unit_centimeters: Option<Option<f64>>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -147,6 +148,7 @@ pub struct BakeMeshParams {
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReimportParams {
     /// Mesh file relative to the read root; omit to re-read the project's own copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -389,6 +391,27 @@ impl TexturecraftMcp {
 
     /// One control-channel method where `on` says.
     async fn call_on(&self, on: &On, method: &str, p: Value) -> Result<Value, AutomationError> {
+        // A legacy receiver ignores extra fields. A distinct method also stays safe if the bridge reconnects.
+        if let On::Window(b) | On::Bridge(b) = on {
+            let command_params = &p["params"];
+            if method == "command.run" && p["id"] == "file.reimportMesh" && command_params.get("meshUnitCentimeters").is_some() {
+                authorize_command("file.reimportMesh", command_params)?;
+                return b.call(REIMPORT_WITH_UNITS, command_params.clone()).await;
+            }
+
+            if p.get("meshUnitCentimeters").is_some() {
+                if method == "mesh.import" && matches!(on, On::Window(_)) {
+                    return b.call(IMPORT_WITH_UNITS, p).await;
+                }
+                if method == "mesh.reimport" && (matches!(on, On::Window(_)) || p["path"].is_null()) {
+                    if matches!(on, On::Bridge(_)) {
+                        authorize_command("file.reimportMesh", &p)?;
+                    }
+                    return b.call(REIMPORT_WITH_UNITS, p).await;
+                }
+            }
+        }
+
         match on {
             On::Session(h, _) => {
                 let (h, m) = (h.clone(), method.to_string());

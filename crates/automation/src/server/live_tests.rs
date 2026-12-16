@@ -13,6 +13,7 @@ use super::{FilterParams, SaveParams, TexturecraftMcp};
 use crate::BridgeClient;
 use crate::agents::SETTINGS_FILE;
 use crate::live::LiveConfig;
+use crate::rpc::{IMPORT_WITH_UNITS, REIMPORT_WITH_UNITS};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const OTHER: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
@@ -25,7 +26,7 @@ fn folder(tag: &str) -> PathBuf {
 }
 
 /// A stand-in for the window's agent server (`craft_automation::server`): the challenge handshake
-/// with `token`, then every request answered with `{"window": true}`. Every line is recorded.
+/// with `token`, then every legacy request answered with `{"window": true}`. Every line is recorded.
 fn agent_server(token: &'static str) -> (u16, Arc<Mutex<Vec<Value>>>) {
     use craft_automation::security::{AuthStep, ServerHandshake};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -45,7 +46,10 @@ fn agent_server(token: &'static str) -> (u16, Arc<Mutex<Vec<Value>>>) {
                     let request: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
                     log.lock().unwrap().push(request.clone());
                     let reply = if signed_in {
-                        json!({"id": request["id"], "ok": true, "result": {"window": true}})
+                        match request["method"].as_str() {
+                            Some(IMPORT_WITH_UNITS | REIMPORT_WITH_UNITS) => json!({"id": request["id"], "ok": false, "error": "unknown method"}),
+                            _ => json!({"id": request["id"], "ok": true, "result": {"window": true}}),
+                        }
                     } else {
                         let (reply, step) = handshake.reply(&line, token);
                         signed_in = step == AuthStep::Authenticated;
@@ -120,6 +124,37 @@ async fn live_calls_go_to_the_open_window_while_the_switch_allows() {
     assert!(seen.iter().any(|line| line["method"] == "ui.inspect"), "{seen:?}");
     assert!(seen.iter().any(|line| line["method"] == "project.save"), "{seen:?}");
     assert!(!serde_json::to_string(&*seen).unwrap().contains(TOKEN), "the token crossed the wire: {seen:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_window_rejects_explicit_mesh_units_before_legacy_dispatch() {
+    let dir = folder("mesh-units");
+    let (port, seen) = agent_server(TOKEN);
+    publish(&dir, port);
+    let m = live(&dir, |_| true);
+
+    for units in [Value::Null, json!(2.0)] {
+        let import = serde_json::from_value(json!({"path": "mesh.obj", "meshUnitCentimeters": units})).unwrap();
+        let reimport = serde_json::from_value(json!({"meshUnitCentimeters": units})).unwrap();
+        let imported = m.mesh_import(Parameters(import)).await.unwrap();
+        let reimported = m.mesh_reimport(Parameters(reimport)).await.unwrap();
+        assert_eq!(imported.is_error, Some(true), "{imported:?}");
+        assert_eq!(reimported.is_error, Some(true), "{reimported:?}");
+    }
+    assert!(m.run("file.reimportMesh", json!({"meshUnitCentimeters": null})).await.is_err());
+
+    {
+        let requests = seen.lock().unwrap();
+        assert!(requests.iter().all(|request| !matches!(request["method"].as_str(), Some("mesh.import" | "mesh.reimport" | "command.run"))));
+        for method in [IMPORT_WITH_UNITS, REIMPORT_WITH_UNITS] {
+            assert!(requests.iter().any(|request| request["method"] == method && request["params"].get("meshUnitCentimeters") == Some(&Value::Null)));
+        }
+    }
+
+    let import = serde_json::from_value(json!({"path": "mesh.obj"})).unwrap();
+    assert_ne!(m.mesh_import(Parameters(import)).await.unwrap().is_error, Some(true));
+    assert_ne!(m.mesh_reimport(Parameters(Default::default())).await.unwrap().is_error, Some(true));
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -29,6 +29,10 @@ use crate::{AutomationError, Headless, bad};
 /// How long a TCP connection may stay silent between requests before the server closes it (10 minutes)
 const MCP_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
+/// A connected receiver must recognize these methods before importing or reloading an explicit override.
+pub const IMPORT_WITH_UNITS: &str = "mesh.importWithUnits";
+pub const REIMPORT_WITH_UNITS: &str = "mesh.reimportWithUnits";
+
 pub const METHODS: &[&str] = &[
     "ping",
     "methods",
@@ -40,6 +44,8 @@ pub const METHODS: &[&str] = &[
     "project.save",
     "mesh.import",
     "mesh.reimport",
+    IMPORT_WITH_UNITS,
+    REIMPORT_WITH_UNITS,
     "mesh.export",
     "bake.mesh.add",
     "resource.import",
@@ -78,9 +84,24 @@ fn required<'a>(p: &'a Value, k: &str) -> Result<&'a str, AutomationError> {
     str_of(p, k).ok_or_else(|| bad(format!("`{k}` is required")))
 }
 
+pub fn require_explicit_mesh_units(method: &str, params: &Value) -> Result<(), AutomationError> {
+    if params.get("meshUnitCentimeters").is_none() {
+        return Err(bad("`meshUnitCentimeters` is required"));
+    }
+    if method == REIMPORT_WITH_UNITS && params.get("importCameras").is_some() {
+        return Err(bad("this mesh reload method does not accept `importCameras`"));
+    }
+
+    Ok(())
+}
+
 impl Headless {
     /// Dispatch one request. Unknown methods and bad params are errors, never panics.
     pub fn handle(&mut self, method: &str, p: &Value) -> Result<Value, AutomationError> {
+        if matches!(method, IMPORT_WITH_UNITS | REIMPORT_WITH_UNITS) {
+            require_explicit_mesh_units(method, p)?;
+        }
+
         match method {
             "ping" => Ok(json!("pong")),
             "methods" => Ok(json!(METHODS)),
@@ -97,13 +118,13 @@ impl Headless {
             }
             "project.open" => self.open(required(p, "path")?),
             "project.save" => self.save(str_of(p, "path")),
-            "mesh.import" => self.import_mesh_with_units(
+            "mesh.import" | IMPORT_WITH_UNITS => self.import_mesh_with_units(
                 required(p, "path")?,
                 u32_of(p, "resolution")?,
                 str_of(p, "name"),
                 texturecraft_engine::project_cmds::mesh_unit_centimeters_param(p, "mesh.import")?,
             ),
-            "mesh.reimport" => {
+            "mesh.reimport" | REIMPORT_WITH_UNITS => {
                 let path = match p.get("path") {
                     None | Some(Value::Null) => None,
                     Some(Value::String(path)) => Some(path.as_str()),
