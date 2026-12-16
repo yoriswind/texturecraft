@@ -1406,6 +1406,8 @@ impl Session {
     pub fn stop_path_edit(&mut self) {
         if let Some(draft) = self.path_draft.take() {
             let preview = std::mem::replace(&mut self.doc, draft.base);
+            // Its final snapshot shared tiles with the preview, which is no longer live
+            self.path_cache = None;
             self.changed_without_history(&preview);
         }
         if self.tool.path.editing.is_some() {
@@ -1944,6 +1946,47 @@ mod tests {
         assert_eq!(edit_row(&mut s, eid, 1, 0.47), [false, true, false], "only the edited path repaints");
         assert_eq!(edit_row(&mut s, eid, 0, 0.22), [true, false, false], "paths above keep their tiles");
         assert_eq!(edit_row(&mut s, eid, 0, 0.79), [true, false, true], "a path over the change repaints");
+    }
+
+    #[test]
+    fn discarding_a_draft_on_an_existing_path_releases_its_tiles() {
+        let mesh = texturecraft_geom::primitives::builtin("udim_plane").unwrap();
+        let mut s = Session::new_project("t", mesh, "builtin:udim_plane", None, 256).unwrap();
+        execute(&mut s, "tool.brush", &json!({"size": 6})).unwrap();
+        let committed = execute(&mut s, "tool.path", &json!({"uvPoints": [[0.6, 0.12], [0.8, 0.12]], "commit": true})).unwrap();
+        let eid = LayerId(committed["committed"]["effect"].as_u64().unwrap());
+        for visible in [false, true] {
+            execute(&mut s, "path.visible", &json!({"effect": eid.0, "index": 0, "visible": visible})).unwrap();
+        }
+        let size = s.caches[0].size;
+        execute(&mut s, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
+        assert_eq!(s.caches[0].size, size);
+        let painted = s.take_snap(eid);
+        assert!(!painted.is_empty());
+        let history_steps = s.undo.len();
+
+        for undo in [false, true] {
+            // The draft lies below the first path in the same half-resolution UV tile
+            s.tool.path.uv = true;
+            s.tool.path.points = vec![Vec3::new(0.58, 0.375, 0.0), Vec3::new(0.68, 0.375, 0.0)];
+            assert!(s.path_live().unwrap());
+            let channel = Some(Channel::BaseColor);
+            let preview = s.take_snap(eid);
+            let tile = preview[&channel].tile_handle(4, 1).unwrap();
+            assert!(painted[&channel].tile_handle(4, 1).is_none());
+            let draft_tile = Arc::downgrade(tile);
+            drop(preview);
+
+            if undo {
+                assert_eq!(s.undo().unwrap(), NEW_PATH_LABEL);
+            } else {
+                s.cancel_path();
+            }
+
+            assert_eq!(s.take_snap(eid), painted, "the existing path keeps its pixels");
+            assert_eq!(s.undo.len(), history_steps, "discarding a draft adds no document step");
+            assert!(draft_tile.upgrade().is_none(), "the discarded draft's tile has no remaining owner");
+        }
     }
 
     #[test]
