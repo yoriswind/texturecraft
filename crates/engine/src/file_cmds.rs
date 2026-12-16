@@ -944,8 +944,8 @@ fn reimport(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(not(target_arch = "wasm32"))]
 fn change_mesh(s: &mut Session, p: &Value) -> Result<Value> {
     let path = native::path_param(p, "path", "file.changeMesh")?;
-    let file = native::read_mesh("file.changeMesh", path)?;
     let unit_scale = crate::project_cmds::mesh_unit_centimeters_change(p, "file.changeMesh")?.unwrap_or(s.doc.project.mesh_unit_centimeters);
+    let file = native::read_mesh("file.changeMesh", path)?;
     let reply = s.replace_mesh(Some(file), crate::commands::boolp(p, "preserveStrokes").unwrap_or(true), false, unit_scale)?;
 
     // Keep following the original path if the swap fails
@@ -1715,7 +1715,12 @@ def Mesh "Triangle" {
         assert!(err.to_string().contains("`path` must be a string or null"));
         let err = crate::execute(&mut session, "file.reimportMesh", &json!({"path": "", "meshUnitCentimeters": "invalid"})).unwrap_err();
         assert!(err.to_string().contains("`meshUnitCentimeters` must be a finite positive number or null"));
-        assert_eq!(session.mesh_id, mesh_id, "invalid reimport options must not reload the mesh");
+
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.obj");
+        let err = crate::execute(&mut session, "file.changeMesh", &json!({"path": missing, "meshUnitCentimeters": "invalid"})).unwrap_err();
+        assert!(err.to_string().contains("`meshUnitCentimeters` must be a finite positive number or null"));
+        assert_eq!(session.mesh_id, mesh_id, "invalid options must not reload or replace the mesh");
         assert_eq!(session.doc.project.mesh_unit_centimeters, Some(2.0));
 
         crate::execute(&mut session, "file.reimportMesh", &json!({})).unwrap();
