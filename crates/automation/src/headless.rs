@@ -295,9 +295,20 @@ impl Headless {
 
     /// A new project from a mesh file: one texture set per material.
     pub fn import_mesh(&mut self, path: &str, resolution: Option<u32>, name: Option<&str>) -> Result<Value, AutomationError> {
+        self.import_mesh_with_units(path, resolution, name, None)
+    }
+
+    pub(crate) fn import_mesh_with_units(
+        &mut self,
+        path: &str,
+        resolution: Option<u32>,
+        name: Option<&str>,
+        unit_scale: Option<f64>,
+    ) -> Result<Value, AutomationError> {
         let f = self.read_mesh(path)?;
         let stem = Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled");
         let mut next = Session::from_mesh_bytes(&f.name, &f.bytes, resolution.unwrap_or(2048), name.unwrap_or(stem))?;
+        next.initialize_mesh_unit_scale(unit_scale)?;
         next.log.warnings("Importer", f.warnings);
         Ok(self.replace(next))
     }
@@ -327,9 +338,18 @@ impl Headless {
 
     /// Reimport the mesh from `path`, or from the project's own copy, keeping the project.
     pub fn reimport_mesh(&mut self, path: Option<&str>, preserve_strokes: bool) -> Result<Value, AutomationError> {
+        self.reimport_mesh_with_unit_scale(path, preserve_strokes, None)
+    }
+
+    pub(crate) fn reimport_mesh_with_unit_scale(
+        &mut self,
+        path: Option<&str>,
+        preserve_strokes: bool,
+        unit_scale: Option<Option<f64>>,
+    ) -> Result<Value, AutomationError> {
         self.require_project()?;
         let file = path.map(|p| self.read_mesh(p)).transpose()?;
-        Ok(self.session.reimport_mesh(file, preserve_strokes)?)
+        Ok(self.session.reimport_mesh_with_unit_scale(file, preserve_strokes, unit_scale)?)
     }
 
     /// Export the working mesh to `path` (obj, glb, usda, usdc or usdz, from `format` or the

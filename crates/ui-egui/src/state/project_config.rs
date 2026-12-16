@@ -11,6 +11,7 @@ pub struct ProjectConfig {
     pub draft_name: Option<String>,
     /// The selected normal map format when it differs from the project's
     pub normal_format: Option<texturecraft_engine::core::NormalFormat>,
+    pub(crate) unit_scale: crate::project_form::UnitScaleDraft,
     /// Color management as chosen in the window; nothing is applied (the project stays Legacy)
     pub color_management: crate::project_form::ColorManagement,
     /// Whether Enter requested confirmation in the next frame

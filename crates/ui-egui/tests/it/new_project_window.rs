@@ -166,13 +166,13 @@ fn settings_not_available_yet_are_disabled_with_a_hint() {
     let unavailable = [
         (Role::CheckBox, "Compute tangent space per fragment"),
         (Role::RadioButton, "Use a separate texture set for each tile"),
-        (Role::RadioButton, "Custom unit scale"),
         (Role::CheckBox, "Scale material fills in real-world units"),
     ];
     for (role, label) in unavailable {
         assert!(disabled(&h, role, label), "{label} is disabled");
     }
     assert!(!disabled(&h, Role::RadioButton, "Use the mesh file’s unit scale"));
+    assert!(!disabled(&h, Role::RadioButton, "Custom unit scale"));
 
     for (role, label) in unavailable {
         let center = h.get_by_role_and_label(role, label).rect().center();
@@ -183,6 +183,35 @@ fn settings_not_available_yet_are_disabled_with_a_hint() {
         h.run_steps(30);
         assert!(h.query_by_label(NOT_AVAILABLE).is_some(), "hovering {label} says it is not available yet");
     }
+}
+
+#[test]
+fn custom_unit_scale_requires_positive_input_before_creation() {
+    let mut h = harness();
+    let dir = TempDir::new("new-project-unit-scale");
+    h.state_mut().ui.new_project.file = Some(mesh_file(&dir, TILE_1002_QUAD));
+    h.run_steps(2);
+
+    let custom = h.get_by_role_and_label(Role::RadioButton, "Custom unit scale");
+    custom.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(2);
+    let scale = h.get_by_role_and_label(Role::TextInput, "1 unit =");
+    assert!(!scale.accesskit_node().is_disabled());
+    scale.focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::TextInput, "1 unit =").type_text("0");
+    h.run_steps(2);
+    assert!(disabled(&h, Role::Button, "Create"));
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::TextInput, "1 unit =").type_text("2.5");
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Create").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.doc.project.mesh_unit_centimeters, Some(2.5));
 }
 
 #[test]

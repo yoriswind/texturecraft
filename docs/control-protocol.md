@@ -19,6 +19,12 @@ templates and returns `{name}` with the trimmed value. The name must contain 1�
 characters after trimming and contain no control characters. Renaming is undoable.
 Submitting the current name leaves history unchanged. The project file keeps its own name.
 
+`project.unitScale {meshUnitCentimeters?}` reads or changes the saved physical size of one
+source mesh unit. Pass a positive number to override it or `null` to use the file scale.
+Omit the field to read the current override, the source's scale (`sourceUnitCentimeters`),
+and the physical size of one editor coordinate unit (`meshCoordinateCentimeters`).
+A setting change is undoable. Physical-size fill controls and mesh exports use this scale.
+
 `effect.histogram {effect, channel?, bins?}` counts the values an effect reads (a levels
 effect's input), so an agent can pick its input range from the data. `effect.move {effect,
 index}` reorders an effect within its stack (0 = bottom) and `effect.duplicate {effect}` copies
@@ -562,6 +568,9 @@ The desktop control channel accepts `rebuildUvs: true` on `file.new` to generate
 The default keeps a complete authored layout and unwraps meshes that need UVs, including on reopen.
 With `rebuildUvs: true`, the project file saves the generated layout. Reopening or calling
 `file.reimportMesh` without a path reuses it. Reimporting from a mesh file on disk rebuilds its UVs.
+`file.new` also accepts `meshUnitCentimeters` to set a custom source unit when creating a
+project. `file.changeMesh` and `file.reimportMesh` keep the saved override when that field
+is omitted. Pass a number or `null` to change it together with the mesh.
 
 | Tool | Params | Notes |
 |---|---|---|
@@ -572,8 +581,8 @@ With `rebuildUvs: true`, the project file saves the generated layout. Reopening 
 | `project_new` | `{mesh?, resolution?, name?, template?}` | Built-in mesh: material_ball, sphere, cube, rounded_cube, cylinder, torus, plane, crate; `template` names a project template (`project.templates`, listed as `{name, label, builtin, ...}`; the label the New project list shows is "Default (OpenPBR)", "<name> (starter_assets)" or "<name> (your_assets)", and `template` takes the name or the label) |
 | `project_open` | `{path}` | `.tcraft` or a mesh file, relative to the read root |
 | `project_save` | `{path?}` | `.tcraft` (appended if missing), relative to the write root |
-| `mesh_import` | `{path, resolution?}` | New project from .glb/.gltf/.fbx/.dae/.usd/.usda/.usdc/.usdz/.abc/.obj/.ply/.stl; a .gltf's buffers and images and a loose USD layer's textures are read from its folder |
-| `mesh_reimport` | `{path?, preserveStrokes?}` | Reimport the mesh from a file, or (no path) from the project's own copy; bridge mode supports only the latter |
+| `mesh_import` | `{path, resolution?, meshUnitCentimeters?}` | New project from .glb/.gltf/.fbx/.dae/.usd/.usda/.usdc/.usdz/.abc/.obj/.ply/.stl; a .gltf's buffers and images and a loose USD layer's textures are read from its folder |
+| `mesh_reimport` | `{path?, preserveStrokes?, meshUnitCentimeters?}` | Reimport from a file or from the project's own copy (required in bridge mode). Omit the scale to keep the current override, pass a number to change it, or pass `null` to use the file scale |
 | `mesh_export` | `{path, format?, recomputeNormals?}` | The mesh as obj, glb, usda, usdc or usdz below the write root; `recomputeNormals: true` writes smooth area-weighted normals on the exported copy (default false) (obj: its .mtl and textures, usda / usdc: textures next to it) → `{path, textures?}` |
 | `bake_mesh_add` | `{path, cage?}` | Add a high-definition mesh for baking, or set the cage → `{name, meshes}` |
 | `resource_import` | `{path}` | Image resource (png, jpg, tga, tif, bmp, webp, exr, hdr) → its name, for `layer.add.image` / `tool.stencil`, or as a mesh map instead of baking it: `textureSet.meshMap.set {ts?, map, image}` (`textureSet.meshMap.clear {ts?, map}` empties the slot); call it once per baked map file (the desktop app's `textureSet.meshMap.import`, which takes host paths, is refused through `command_run`) |
@@ -703,8 +712,8 @@ File access follows `--read-root` / `--write-root` as for MCP.
 | `command.batch` | `{steps: [{id, params?}]}` |
 | `project.open` | `{path}` |
 | `project.save` | `{path?}` |
-| `mesh.import` | `{path, resolution?, name?}` |
-| `mesh.reimport` | `{path?, preserveStrokes?}` |
+| `mesh.import` | `{path, resolution?, name?, meshUnitCentimeters?}` |
+| `mesh.reimport` | `{path?, preserveStrokes?, meshUnitCentimeters?}` |
 | `mesh.export` | `{path, format?, recomputeNormals?}` |
 | `bake.mesh.add` | `{path, cage?}` |
 | `resource.import` | `{path}` |

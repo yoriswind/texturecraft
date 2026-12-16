@@ -3,6 +3,7 @@
 //! yet (shown disabled, with a hover hint that says so).
 
 use egui::{Response, RichText, Sense, Ui};
+use texturecraft_engine::core::project::{CENTIMETERS_PER_METER, valid_mesh_unit_centimeters};
 
 pub use crate::color_management::ColorManagement;
 use crate::dock::info_icon;
@@ -170,23 +171,70 @@ pub(crate) fn auto_unwrap_row(ui: &mut Ui) {
     );
 }
 
-/// The Physical size section: the mesh file's own unit scale is what TextureCraft uses; a custom
-/// scale and physical-size fill layers are not available yet.
-pub(crate) fn physical_size(ui: &mut Ui, id: &str, default_open: bool) {
+/// A physical-size choice being edited in either project dialog.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnitScaleDraft {
+    initial: Option<f64>,
+    custom: bool,
+    centimeters: String,
+}
+
+impl Default for UnitScaleDraft {
+    fn default() -> Self {
+        Self::new(None, CENTIMETERS_PER_METER)
+    }
+}
+
+impl UnitScaleDraft {
+    pub(crate) fn new(override_centimeters: Option<f64>, source_centimeters: f64) -> Self {
+        Self {
+            initial: override_centimeters,
+            custom: override_centimeters.is_some(),
+            centimeters: override_centimeters.unwrap_or(source_centimeters).to_string(),
+        }
+    }
+
+    pub(crate) fn change(&self) -> Result<Option<Option<f64>>, &'static str> {
+        self.amount().map(|amount| (amount != self.initial).then_some(amount))
+    }
+
+    pub(crate) fn amount(&self) -> Result<Option<f64>, &'static str> {
+        if !self.custom {
+            return Ok(None);
+        }
+
+        self.centimeters
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|&value| valid_mesh_unit_centimeters(value))
+            .map(Some)
+            .ok_or_else(|| n_("Enter a positive number of centimeters for one mesh unit"))
+    }
+}
+
+/// The source mesh's unit scale or a custom size in centimeters.
+pub(crate) fn physical_size(ui: &mut Ui, id: &str, default_open: bool, draft: &mut UnitScaleDraft) {
     const UNIT_FIELD_WIDTH_POINTS: f32 = 60.0;
 
     collapsible(ui, id, tr("Physical size"), default_open, Some(tr("The real-world size of one unit of the mesh")), |ui| {
-        check_row(ui, Some(tr("Use the unit scale stored in the mesh file")), |ui| ui.radio(true, tr("Use the mesh file’s unit scale")), |_| {});
+        check_row(
+            ui,
+            Some(tr("Use the unit scale stored in the mesh file")),
+            |ui| ui.radio_value(&mut draft.custom, false, tr("Use the mesh file’s unit scale")),
+            |_| {},
+        );
         check_row(
             ui,
             Some(tr("Set the size of one unit yourself")),
-            |ui| unavailable(ui.add_enabled(false, egui::RadioButton::new(false, tr("Custom unit scale")))),
+            |ui| ui.radio_value(&mut draft.custom, true, tr("Custom unit scale")),
             |_| {},
         );
         ui.horizontal(|ui| {
             ui.add_space(3.0 * ROW_INDENT_POINTS);
-            ui.label(tr("1 unit ="));
-            unavailable(ui.add_enabled(false, egui::TextEdit::singleline(&mut String::new()).desired_width(UNIT_FIELD_WIDTH_POINTS)));
+            let label = ui.label(tr("1 unit ="));
+            ui.add_enabled(draft.custom, egui::TextEdit::singleline(&mut draft.centimeters).desired_width(UNIT_FIELD_WIDTH_POINTS))
+                .labelled_by(label.id);
             ui.label(tr("cm"));
         });
         check_row(
@@ -195,6 +243,9 @@ pub(crate) fn physical_size(ui: &mut Ui, id: &str, default_open: bool) {
             |ui| unavailable(ui.add_enabled(false, egui::Checkbox::new(&mut false, tr("Scale material fills in real-world units")))),
             |_| {},
         );
+        if let Err(message) = draft.amount() {
+            note(ui, &tr(message));
+        }
     });
 }
 

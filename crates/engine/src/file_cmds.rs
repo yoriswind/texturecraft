@@ -10,9 +10,10 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 #[cfg(not(target_arch = "wasm32"))]
 use texturecraft_core::{NormalFormat, PROJECT_EXT};
+use texturecraft_core::project::CENTIMETERS_PER_METER;
 use texturecraft_core::{Project, TextureSet};
 use texturecraft_formats::PlannedFile;
-use texturecraft_formats::mesh_import::{MeshUvSource, import_mesh_geometry};
+use texturecraft_formats::mesh_import::{MeshUvSource, import_mesh_geometry_with_units};
 use texturecraft_formats::{ExportInput, ExportOptions, ExportedFile, FileFormat, MapOverride, MapPreview, Padding, ProjectFile};
 use texturecraft_geom::glam::Vec2;
 use texturecraft_geom::{Mesh, UvGBuffer, primitives};
@@ -69,7 +70,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New project from a mesh file",
             [],
             None,
-            "{mesh: path to .glb/.gltf/.fbx/.dae/.usd/.usda/.usdc/.usdz/.abc/.obj/.ply/.stl, resolution?: 2048, name?, uvTiles?: bool (UDIM; default: when the UVs leave tile 1001), rebuildUvs?: bool (default false: auto-unwrap where needed), template?: project template name, importCameras?: bool (default true: keep the cameras stored in the file)}",
+            "{mesh: path to .glb/.gltf/.fbx/.dae/.usd/.usda/.usdc/.usdz/.abc/.obj/.ply/.stl, resolution?: 2048, name?, uvTiles?: bool (UDIM; default: when the UVs leave tile 1001), rebuildUvs?: bool (default false: auto-unwrap where needed), template?: project template name, importCameras?: bool (default true: keep the cameras stored in the file), meshUnitCentimeters?: positive number or null}",
             always,
             new_from_mesh
         ),
@@ -83,7 +84,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Reimport mesh",
             ["Edit"],
             None,
-            "{path?, preserveStrokes?: bool (painted pixels follow the surface when the UVs changed; default false)} → {preserved?: texels re-projected}",
+            "{path?, preserveStrokes?: bool (painted pixels follow the surface when the UVs changed; default false), meshUnitCentimeters?: positive number or null} → {preserved?: texels re-projected}",
             always,
             reimport
         ),
@@ -92,7 +93,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change mesh",
             [],
             None,
-            "{path: the new mesh file, preserveStrokes?: bool (painted pixels follow the surface where the UVs differ; default true)} → {preserved?: texels re-projected}. Keeps layers, texture sets and settings; texture sets map to the new mesh by material index",
+            "{path: the new mesh file, preserveStrokes?: bool (painted pixels follow the surface where the UVs differ; default true), meshUnitCentimeters?: positive number or null} → {preserved?: texels re-projected}. Keeps layers, texture sets and settings; texture sets map to the new mesh by material index",
             always,
             change_mesh
         ),
@@ -155,14 +156,37 @@ fn leaf_of(name: &str) -> String {
 /// Read the project's stored mesh `bytes` (extension `ext`) under the name it was imported
 /// with, so its unnamed parts keep their names (and the geometry masks that use them). A saved
 /// UV layout replaces the file's UVs and the automatic unwrap.
-fn read_stored_mesh(project: &Project, ext: &str, bytes: &[u8], saved_layout: Option<&[Vec2]>) -> Result<Mesh> {
+fn read_stored_mesh(project: &Project, ext: &str, bytes: &[u8], saved_layout: Option<&[Vec2]>) -> Result<(Mesh, f64)> {
     let stem = std::path::Path::new(&project.mesh_file).file_stem().and_then(|stem| stem.to_str()).filter(|stem| !stem.is_empty()).unwrap_or("mesh");
     let file_name = format!("{stem}.{ext}");
 
-    import_mesh_geometry(&file_name, bytes, saved_layout.map_or(MeshUvSource::FromFile, MeshUvSource::Saved)).map_err(fe)
+    import_mesh_geometry_with_units(&file_name, bytes, saved_layout.map_or(MeshUvSource::FromFile, MeshUvSource::Saved)).map_err(fe)
 }
 
 impl Session {
+    /// Apply the explicit physical dimensions to an output copy in the writer's coordinate units.
+    fn export_mesh_units<'a>(&self, mut mesh: Cow<'a, Mesh>, meters_per_output_unit: f64) -> Result<Cow<'a, Mesh>> {
+        if self.doc.project.mesh_unit_centimeters.is_none() {
+            return Ok(mesh);
+        }
+
+        let factor = self.centimeters_per_mesh_unit() / (CENTIMETERS_PER_METER * meters_per_output_unit);
+        if factor == 1.0 {
+            return Ok(mesh);
+        }
+
+        for position in &mut mesh.to_mut().positions {
+            let scaled = (position.as_dvec3() * factor).as_vec3();
+            let lost_coordinate = position.to_array().into_iter().zip(scaled.to_array()).any(|(before, after)| before != 0.0 && after == 0.0);
+            if !scaled.is_finite() || lost_coordinate {
+                return Err(bad("file.exportMesh", "mesh coordinates are outside the target format's range at the selected unit scale"));
+            }
+
+            *position = scaled;
+        }
+        Ok(mesh)
+    }
+
     /// The working mesh as Wavefront OBJ (with its own UVs, UDIM tiles included).
     pub fn mesh_obj_bytes(&self) -> Result<Vec<u8>> {
         self.mesh_obj_bytes_with_normals(false)
@@ -174,6 +198,7 @@ impl Session {
         if recompute_normals {
             mesh.compute_smooth_normals();
         }
+        let mesh = self.export_mesh_units(Cow::Owned(mesh), 1.0)?;
         texturecraft_formats::obj_bytes(&mesh, &self.doc.project.name).map_err(fe)
     }
 
@@ -198,6 +223,7 @@ impl Session {
         }
 
         let files = self.material_files(texturecraft_formats::usd_export_options(), false, mesh.materials.len())?;
+        let mesh = self.export_mesh_units(Cow::Owned(mesh), 1.0)?;
         texturecraft_formats::obj_with_mtl(&mesh, &self.doc.project.name, stem, &files).map_err(fe)
     }
 
@@ -217,6 +243,7 @@ impl Session {
             mesh.to_mut().compute_smooth_normals();
         }
 
+        let mesh = self.export_mesh_units(mesh, 1.0)?;
         texturecraft_formats::glb_bytes(&mesh, &self.doc.project.name, &textures).map_err(fe)
     }
 
@@ -234,6 +261,8 @@ impl Session {
             mesh.to_mut().compute_smooth_normals();
         }
 
+        // The writer's stage leaves metersPerUnit at the USD centimeter default
+        let mesh = self.export_mesh_units(mesh, 1.0 / CENTIMETERS_PER_METER)?;
         texturecraft_formats::usd_bytes(&mesh, &self.doc.project.name, &files, format).map_err(fe)
     }
 
@@ -277,6 +306,7 @@ impl Session {
         session.doc.project.mesh_file = leaf_of(file_name);
         session.doc.project.mesh_rebuild_uvs = rebuild_uvs;
         session.doc.project.cameras = imported.cameras;
+        session.source_meters_per_unit = imported.source_meters_per_unit;
 
         session.log.warnings("Importer", imported.report.warnings);
         session.log.info(
@@ -308,8 +338,8 @@ impl Session {
         let start = Instant::now();
         project_file.validate_mesh_uvs().map_err(fe)?;
 
-        let mesh = match (&project_file.mesh, project_file.project.mesh.strip_prefix("builtin:")) {
-            (_, Some(id)) => primitives::builtin(id).ok_or_else(|| EngineError::Other(format!("unknown built-in mesh `{id}`")))?,
+        let (mesh, source_meters_per_unit) = match (&project_file.mesh, project_file.project.mesh.strip_prefix("builtin:")) {
+            (_, Some(id)) => (primitives::builtin(id).ok_or_else(|| EngineError::Other(format!("unknown built-in mesh `{id}`")))?, 1.0),
             (Some((ext, bytes)), None) => read_stored_mesh(&project_file.project, ext, bytes, project_file.mesh_uvs.as_deref())?,
             (None, None) => return Err(EngineError::Other("the project has no mesh".into())),
         };
@@ -334,6 +364,9 @@ impl Session {
             mesh,
             project_file.mesh,
         )?;
+
+        session.source_meters_per_unit = source_meters_per_unit;
+        session.validate_mesh_unit_scale(session.doc.project.mesh_unit_centimeters)?;
 
         let cache_time = Instant::now();
         let (stroke_replays, ignored_replays) = project_file
@@ -829,8 +862,7 @@ mod save_task;
 #[cfg(not(target_arch = "wasm32"))]
 pub use {save_output::SaveOutput, save_task::SaveTask};
 
-/// `file.new {mesh, name?, resolution?, uvTiles?, rebuildUvs?, template?, importCameras?}`: a new project from the
-/// mesh file `mesh`, remembering its path for Reimport mesh.
+/// `file.new`: a new project from the mesh file at `mesh`, remembering its path for Reimport mesh.
 #[cfg(not(target_arch = "wasm32"))]
 fn new_from_mesh(session: &mut Session, params: &Value) -> Result<Value> {
     const DEFAULT_RESOLUTION_PX: u64 = 2048;
@@ -841,10 +873,12 @@ fn new_from_mesh(session: &mut Session, params: &Value) -> Result<Value> {
     let name = strp(params, "name").map(str::to_string).unwrap_or_else(|| stem_of(path));
     let uv_tiles = crate::commands::boolp(params, "uvTiles");
     let rebuild_uvs = crate::commands::boolp(params, "rebuildUvs").unwrap_or(false);
+    let unit_scale = crate::project_cmds::mesh_unit_centimeters_param(params, "file.new")?;
     let mesh_file = native::read_mesh("file.new", path)?;
 
     let mut next =
         Session::from_mesh_source(&mesh_file.name, Cow::Owned(mesh_file.bytes), u32::try_from(resolution).unwrap_or(0), &name, uv_tiles, rebuild_uvs)?;
+    next.initialize_mesh_unit_scale(unit_scale)?;
     next.doc.project.mesh_path = native::absolute(path);
     next.log.warnings("Importer", mesh_file.warnings);
     if crate::commands::boolp(params, "importCameras") == Some(false) {
@@ -888,7 +922,7 @@ fn save_copy(s: &mut Session, p: &Value) -> Result<Value> {
     native::save_to(s, &path, false)
 }
 
-/// `file.reimportMesh {path?, preserveStrokes?}`: reimport from `path`, or from the project's own
+/// `file.reimportMesh`: reimport from `path`, or from the project's own
 /// copy of the mesh when there is none. A path given is remembered as the project's mesh path.
 /// The remembered path is never read implicitly (a project file could point it anywhere on the
 /// host); callers that may read host files pass [`Session::remembered_mesh_path`] as `path`.
@@ -896,7 +930,8 @@ fn save_copy(s: &mut Session, p: &Value) -> Result<Value> {
 fn reimport(s: &mut Session, p: &Value) -> Result<Value> {
     let path = strp(p, "path");
     let file = path.map(|path| native::read_mesh("file.reimportMesh", path)).transpose()?;
-    let reply = s.reimport_mesh(file, crate::commands::boolp(p, "preserveStrokes").unwrap_or(false))?;
+    let unit_scale = crate::project_cmds::mesh_unit_centimeters_change(p, "file.reimportMesh")?;
+    let reply = s.reimport_mesh_with_unit_scale(file, crate::commands::boolp(p, "preserveStrokes").unwrap_or(false), unit_scale)?;
     if let Some(path) = path {
         s.doc.project.mesh_path = native::absolute(path);
     }
@@ -907,7 +942,8 @@ fn reimport(s: &mut Session, p: &Value) -> Result<Value> {
 fn change_mesh(s: &mut Session, p: &Value) -> Result<Value> {
     let path = native::path_param(p, "path", "file.changeMesh")?;
     let file = native::read_mesh("file.changeMesh", path)?;
-    let reply = s.replace_mesh(Some(file), crate::commands::boolp(p, "preserveStrokes").unwrap_or(true), false)?;
+    let unit_scale = crate::project_cmds::mesh_unit_centimeters_change(p, "file.changeMesh")?.unwrap_or(s.doc.project.mesh_unit_centimeters);
+    let reply = s.replace_mesh(Some(file), crate::commands::boolp(p, "preserveStrokes").unwrap_or(true), false, unit_scale)?;
 
     // Keep following the original path if the swap fails
     s.doc.project.mesh_path = native::absolute(path);
@@ -926,13 +962,31 @@ impl Session {
     /// With `preserve_strokes`, painted pixels follow the surface. The reply includes
     /// `preserved` when preservation was requested.
     pub fn reimport_mesh(&mut self, file: Option<texturecraft_formats::MeshFile>, preserve_strokes: bool) -> Result<Value> {
-        self.replace_mesh(file, preserve_strokes, self.doc.project.mesh_rebuild_uvs)
+        self.reimport_mesh_with_unit_scale(file, preserve_strokes, None)
     }
 
-    fn replace_mesh(&mut self, file: Option<texturecraft_formats::MeshFile>, preserve_strokes: bool, rebuild_uvs: bool) -> Result<Value> {
-        let (mesh, replacement_source, warnings, mesh_file) = match file {
+    /// Reimport and apply a requested unit scale only if replacement succeeds.
+    /// Omission retains the saved scale, while an explicit unset uses the file scale.
+    pub fn reimport_mesh_with_unit_scale(
+        &mut self,
+        file: Option<texturecraft_formats::MeshFile>,
+        preserve_strokes: bool,
+        unit_scale: Option<Option<f64>>,
+    ) -> Result<Value> {
+        let unit_scale = unit_scale.unwrap_or(self.doc.project.mesh_unit_centimeters);
+        self.replace_mesh(file, preserve_strokes, self.doc.project.mesh_rebuild_uvs, unit_scale)
+    }
+
+    fn replace_mesh(
+        &mut self,
+        file: Option<texturecraft_formats::MeshFile>,
+        preserve_strokes: bool,
+        rebuild_uvs: bool,
+        unit_scale: Option<f64>,
+    ) -> Result<Value> {
+        let ((mesh, source_meters_per_unit), replacement_source, warnings, mesh_file) = match file {
             Some(file) => {
-                let mesh = import_mesh_geometry(&file.name, &file.bytes, MeshUvSource::from_rebuild_setting(rebuild_uvs)).map_err(fe)?;
+                let mesh = import_mesh_geometry_with_units(&file.name, &file.bytes, MeshUvSource::from_rebuild_setting(rebuild_uvs)).map_err(fe)?;
                 (mesh, Some((ext_of(&file.name), file.bytes)), file.warnings, leaf_of(&file.name))
             }
             None => match &self.mesh_source {
@@ -955,6 +1009,8 @@ impl Session {
         }
 
         let mut next = Session::new_for_project(doc, mesh, replacement_source, self.project_id)?;
+        next.source_meters_per_unit = source_meters_per_unit;
+        next.initialize_mesh_unit_scale(unit_scale)?;
         next.log.warnings("Importer", warnings);
         next.path = self.path.clone();
         next.sync_images();
@@ -1174,6 +1230,7 @@ fn build_usd_asset(session: &Session, dir: &std::path::Path, exports: &[UsdAsset
     }
     let bindings: Vec<_> =
         (0..mesh.materials.len()).map(|material| session.texture_set_of_material(material).and_then(|set| by_set.remove(&set)).unwrap_or_default()).collect();
+    let mesh = session.export_mesh_units(Cow::Owned(mesh), 1.0 / CENTIMETERS_PER_METER)?;
     let layer = usd_layer_with_textures(&mesh, &project.name, &bindings).map_err(fe)?;
     let path = dir.join(format!("{}.usd", texturecraft_formats::export::sanitize_file_stem(&mesh_name)));
     texturecraft_formats::write_atomic(&path, &layer).map_err(fe)?;
@@ -1583,6 +1640,69 @@ fn close(s: &mut Session, _: &Value) -> Result<Value> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mesh_unit_override_replaces_authored_scale_on_export_and_survives_embedded_reload() {
+        // Original one-unit triangle with a deliberately wrong source scale of 2 cm per unit
+        let usd = br#"#usda 1.0
+(
+    metersPerUnit = 0.02
+    upAxis = "Y"
+)
+def Mesh "Triangle" {
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+}
+"#;
+        let mut session = Session::from_mesh_bytes("triangle.usda", usd, 128, "Triangle").unwrap();
+        let original = session.mesh.bounds();
+        let legacy = Session::from_project_bytes(&session.to_project_bytes().unwrap()).unwrap();
+        assert_eq!(legacy.doc.project.mesh_unit_centimeters, None);
+        assert_eq!(legacy.mesh.bounds(), original);
+
+        crate::execute(&mut session, "project.unitScale", &json!({"meshUnitCentimeters": 10.0})).unwrap();
+        assert_eq!(session.mesh.bounds(), original, "unit edits must preserve authoring coordinates");
+        let bytes = session.to_project_bytes().unwrap();
+        let mut reopened = Session::from_project_bytes(&bytes).unwrap();
+        crate::execute(&mut reopened, "file.reimportMesh", &Value::Null).unwrap();
+        assert_eq!(reopened.doc.project.mesh_unit_centimeters, Some(10.0));
+        assert_eq!(reopened.mesh.bounds(), original);
+
+        // OBJ coordinates are emitted in meters. The USD writer emits centimeter coordinates.
+        let obj = reopened.mesh_obj_bytes().unwrap();
+        let usda = reopened.mesh_usd(texturecraft_formats::UsdFormat::Usda).unwrap().bytes;
+        for (name, bytes) in [("out.obj", obj), ("out.usda", usda)] {
+            let mesh = texturecraft_formats::import_mesh_bytes(name, &bytes).unwrap().mesh;
+            let (lo, hi) = mesh.bounds();
+            assert!(((hi.x - lo.x) - 0.1).abs() < 1e-5, "{name} must encode the 10 cm override once");
+        }
+    }
+
+    #[test]
+    fn unitless_mesh_replacement_keeps_the_override_and_invalid_updates_are_atomic() {
+        let obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n";
+        let mut session = Session::from_mesh_bytes("initial.obj", obj, 128, "Initial").unwrap();
+        let update = |value| json!({"meshUnitCentimeters": value});
+        crate::execute(&mut session, "project.unitScale", &update(json!(2.0))).unwrap();
+        for invalid in [json!(0), json!("2"), json!(1.0e300)] {
+            assert!(crate::execute(&mut session, "project.unitScale", &update(invalid)).is_err());
+        }
+
+        let file = texturecraft_formats::MeshFile { name: "replacement.obj".into(), bytes: obj.to_vec(), warnings: Vec::new() };
+        session.reimport_mesh(Some(file), false).unwrap();
+        let object = reopened_obj_width(&session);
+        assert!((object - 0.02).abs() < 1e-5, "replacement inherits the saved scale");
+        crate::execute(&mut session, "project.unitScale", &update(Value::Null)).unwrap();
+        assert!((reopened_obj_width(&session) - 1.0).abs() < 1e-5, "clearing the override restores the source scale");
+    }
+
+    fn reopened_obj_width(session: &Session) -> f32 {
+        let bytes = session.mesh_obj_bytes().unwrap();
+        let mesh = texturecraft_formats::import_mesh_bytes("out.obj", &bytes).unwrap().mesh;
+        let (lo, hi) = mesh.bounds();
+        hi.x - lo.x
+    }
 
     #[test]
     fn reimporting_an_identical_mesh_keeps_world_strokes_for_resize() {

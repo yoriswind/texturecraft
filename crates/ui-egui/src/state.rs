@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use texturecraft_engine::core::{BakedMap, Channel, ChannelBlend, NormalFormat};
 
+pub use crate::project_form::UnitScaleDraft;
+
 use crate::docking::Dock;
 use crate::keymap::Keymap;
 use crate::saved_search::SavedSearch;
@@ -363,6 +365,8 @@ pub struct NewProject {
     /// Import settings > Rebuild mesh UVs.
     #[serde(default)]
     pub rebuild_uvs: bool,
+    #[serde(skip)]
+    pub unit_scale: UnitScaleDraft,
     /// Color management as chosen in the window (the project is always created as Legacy)
     #[serde(skip)]
     pub color_management: crate::project_form::ColorManagement,
@@ -401,6 +405,7 @@ impl Default for NewProject {
             normal_format: None,
             import_cameras: true,
             rebuild_uvs: false,
+            unit_scale: Default::default(),
             color_management: crate::project_form::ColorManagement::Legacy,
             baked_maps: Vec::new(),
         }

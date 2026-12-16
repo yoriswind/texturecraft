@@ -167,8 +167,10 @@ Everything TextureCraft does today, by area. What's still missing is in [`ROADMA
 - **File › New project...** opens a setup form with BASIC SETTINGS (*Select...* a mesh file,
   the project template, the document resolution; Create waits for a mesh) and ADVANCED SETTINGS (normal
   map format, *Use UV Tile workflow*, *Import cameras*, *Rebuild mesh UVs*, *Import baked maps*, physical size, color
-  management). The project is named after the mesh file. Settings TextureCraft does not have yet
-  (tangent space per fragment, UV tiles as separate texture sets, a custom unit scale, OpenColorIO)
+  management). The project is named after the mesh file. Set a custom unit scale in centimeters
+  under *Physical size* here or in Project Configuration. The scale is saved with the project
+  and used for physical-size fill controls and mesh export. Settings TextureCraft does not have yet
+  (tangent space per fragment, UV tiles as separate texture sets, OpenColorIO)
   are shown disabled with a hint; projects use Legacy color
   management. In the browser, *Select...* opens the browser's file picker.
 - **UDIM / UV tiles:** detected on import or switched on later, with a resolution per tile (blurs,

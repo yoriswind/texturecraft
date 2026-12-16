@@ -49,6 +49,10 @@ pub(crate) fn open(app: &mut TextureCraftApp) {
         preserve: true,
         draft_name: None,
         normal_format: None,
+        unit_scale: crate::project_form::UnitScaleDraft::new(
+            app.session.doc.project.mesh_unit_centimeters,
+            app.session.source_unit_centimeters(),
+        ),
         color_management: crate::project_form::ColorManagement::Legacy,
         confirm: false,
         project: app.session.project_id,
@@ -308,7 +312,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
                     auto_unwrap_row(ui);
 
                     ui.add_space(4.0);
-                    physical_size(ui, "project_config_physical_size", false);
+                    physical_size(ui, "project_config_physical_size", true, &mut config.unit_scale);
                     color_management(ui, "project_config_color_management", &mut config.color_management);
                 });
             });
@@ -339,6 +343,14 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
         return;
     }
 
+    let unit_scale = config.unit_scale.change();
+    if confirming && let Err(message) = unit_scale {
+        app.toast(tr(message), true);
+        app.announce_latest_toast();
+        app.ui.windows.project_config = Some(config);
+        return;
+    }
+
     // Apply the mesh first so a failed mesh change leaves the remaining settings untouched
     let mut mesh_applied = false;
     let done = confirming && {
@@ -350,7 +362,12 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
             false
         } else {
             match mesh_command(chosen_mesh, reimport.as_deref(), config.preserve) {
-                Some((command, params)) => app.run(command, params).is_some(),
+                Some((command, mut params)) => {
+                    if let Ok(Some(amount)) = unit_scale {
+                        params["meshUnitCentimeters"] = json!(amount);
+                    }
+                    app.run(command, params).is_some()
+                }
                 None => true,
             }
         };
@@ -358,6 +375,12 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
         // Another panel may have set the same format while this dialog was open
         let format = config.normal_format.filter(|format| *format != app.session.doc.project.normal_format);
         mesh_applied
+            && unit_scale.is_ok_and(|change| {
+                change.is_none_or(|amount| {
+                    amount == app.session.doc.project.mesh_unit_centimeters
+                        || app.run("project.unitScale", json!({ "meshUnitCentimeters": amount })).is_some()
+                })
+            })
             && match format {
                 Some(format) => {
                     app.run("textureSet.settings", json!({"normalFormat": if format == NormalFormat::DirectX { "directX" } else { "openGl" }})).is_some()

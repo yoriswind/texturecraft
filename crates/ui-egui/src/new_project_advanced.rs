@@ -88,12 +88,16 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             // Lay out the actual footer first so it cannot make the window grow each frame
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                let can_create = app.ui.new_project.file.is_some();
+                let disabled_hint = if app.ui.new_project.file.is_none() {
+                    Some(tr("Select a 3D mesh first"))
+                } else {
+                    app.ui.new_project.unit_scale.amount().err().map(tr)
+                };
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         create = ui
-                            .add_enabled(can_create, primary_button(ui, tr("Create")).min_size(vec2(BUTTON_WIDTH_POINTS, 0.0)))
-                            .on_disabled_hover_text(tr("Select a 3D mesh first"))
+                            .add_enabled(disabled_hint.is_none(), primary_button(ui, tr("Create")).min_size(vec2(BUTTON_WIDTH_POINTS, 0.0)))
+                            .on_disabled_hover_text(disabled_hint.unwrap_or_default())
                             .clicked();
                         cancel = ui.add(egui::Button::new(tr("Cancel")).min_size(vec2(BUTTON_WIDTH_POINTS, 0.0))).clicked();
                     });
@@ -151,6 +155,7 @@ pub fn create_command(new_project: &NewProject) -> Option<Value> {
         "template": new_project.template,
         "importCameras": new_project.import_cameras,
         "rebuildUvs": new_project.rebuild_uvs,
+        "meshUnitCentimeters": new_project.unit_scale.amount().ok()?,
     }))
 }
 
@@ -166,6 +171,7 @@ fn create_project(app: &mut TextureCraftApp) -> bool {
 fn create_project(app: &mut TextureCraftApp) -> bool {
     let new_project = &app.ui.new_project;
     let (Some(name), Some(bytes)) = (new_project.file.as_deref(), new_project.file_bytes.as_deref()) else { return false };
+    let Ok(unit_scale) = new_project.unit_scale.amount() else { return false };
 
     let stem = std::path::Path::new(name).file_stem().and_then(|stem| stem.to_str()).unwrap_or("Untitled").to_string();
     let template = app.session.template(&new_project.template);
@@ -178,6 +184,11 @@ fn create_project(app: &mut TextureCraftApp) -> bool {
         new_project.rebuild_uvs,
     ) {
         Ok(mut next) => {
+            if let Err(error) = next.initialize_mesh_unit_scale(unit_scale) {
+                app.toast(trf("Couldn't open {name}: {error}", &[("name", &name), ("error", &error)]), true);
+                return false;
+            }
+
             if !new_project.import_cameras {
                 next.doc.project.cameras.clear();
             }
@@ -285,7 +296,7 @@ fn advanced_settings(app: &mut TextureCraftApp, ui: &mut Ui) {
                 ask_baked_map_files(app);
             }
         });
-        physical_size(ui, "np_physical_size", true);
+        physical_size(ui, "np_physical_size", true, &mut new_project.unit_scale);
         color_management(ui, "np_color_management", &mut app.ui.new_project.color_management);
     });
 }

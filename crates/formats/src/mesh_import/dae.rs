@@ -93,6 +93,7 @@ fn read_inner(bytes: &[u8]) -> Result<RawMesh> {
     }
 
     let mut raw = sink.finish();
+    raw.source_meters_per_unit = Some(f64::from(doc.meter as f32));
     raw.cameras = cameras;
 
     Ok(raw)

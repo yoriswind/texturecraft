@@ -21,6 +21,15 @@ pub const TANGENT_BENT_NORMAL_VERSION: u32 = 3;
 /// First format that can reopen a project using rebuilt mesh UVs.
 pub const REBUILT_MESH_UVS_VERSION: u32 = 4;
 
+/// Centimeters in one meter.
+pub const CENTIMETERS_PER_METER: f64 = 100.0;
+
+/// Whether a physical scale can be represented without overflow or underflow in the editor.
+pub fn valid_mesh_unit_centimeters(centimeters: f64) -> bool {
+    let amount = centimeters as f32;
+    amount.is_normal() && amount > 0.0
+}
+
 /// Maximum folder nesting: adding or moving a layer deeper is refused with a message, and the
 /// layer stack shows every level
 pub const MAX_DEPTH: usize = 16;
@@ -624,6 +633,9 @@ pub struct Project {
     /// reopening; reimporting the mesh from a file rebuilds them again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mesh_rebuild_uvs: bool,
+    /// Physical size of one unit in the original mesh file, when overriding its unit scale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_unit_centimeters: Option<f64>,
     /// Where the mesh file was imported from (the project's "3D mesh path"). Reimport mesh reads
     /// it again from there, so edits made to the file since are picked up. Empty when unknown
     /// (built-in meshes, web imports, projects saved before it was kept).
@@ -654,6 +666,7 @@ impl Project {
             mesh: mesh.into(),
             mesh_file: String::new(),
             mesh_rebuild_uvs: false,
+            mesh_unit_centimeters: None,
             mesh_path: String::new(),
             normal_format: NormalFormat::OpenGl,
             texture_sets: Vec::new(),
@@ -957,6 +970,10 @@ impl Project {
 
         if let Some(t) = self.texture_sets.iter().find(|t| !t.uv_tiles.is_empty() && (t.tile_grid().is_none() || !t.uv_tiles.is_sorted_by(|a, b| a < b))) {
             return Err(CoreError::Invalid(format!("texture set \"{}\" has invalid UV tiles {:?}", t.name, t.uv_tiles)));
+        }
+
+        if self.mesh_unit_centimeters.is_some_and(|value| !valid_mesh_unit_centimeters(value)) {
+            return Err(CoreError::Invalid("mesh unit scale must be a finite positive number of centimeters".into()));
         }
 
         let bad_tile_res = |t: &TextureSet| {

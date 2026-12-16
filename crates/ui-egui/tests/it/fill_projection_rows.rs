@@ -87,6 +87,25 @@ fn changing_one_physical_size_preserves_the_other_axes_tiling() {
 }
 
 #[test]
+fn the_project_unit_scale_changes_the_tiling_for_the_same_physical_fill_size() {
+    let tiling_for_centimeters = |centimeters_per_unit| {
+        let (mut harness, layer) = app_with_fill("planar");
+        harness.state_mut().run("project.unitScale", json!({"meshUnitCentimeters": centimeters_per_unit}));
+        harness.run_steps(SETTLE_FRAMES);
+        click_label(&mut harness, "Physical size");
+        let track = harness.get_by_role_and_label(egui::Role::Slider, "Size (cm)").rect();
+        click_at(&mut harness, track.center());
+        let Projection::Planar { uv, .. } = projection(&harness, layer) else { panic!("still planar") };
+
+        uv.tiling[0]
+    };
+
+    let a = tiling_for_centimeters(100.0);
+    let b = tiling_for_centimeters(200.0);
+    assert!((b / a - 2.0).abs() < 1e-4, "twice the physical mesh size needs twice the repeats");
+}
+
+#[test]
 fn culling_toggles_change_the_projection() {
     let (mut harness, layer) = app_with_fill("planar");
     click_label(&mut harness, "Depth culling");

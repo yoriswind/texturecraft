@@ -63,7 +63,6 @@ pub(crate) fn package(file_name: &str, bytes: &[u8], found: &mut dyn FnMut(&str)
 
 fn read_inner(bytes: &[u8], files: &mut Files) -> Result<RawMesh> {
     const MAX_PLACED_CONTROL_POINTS: usize = 200_000_000;
-    const CENTIMETERS_PER_METER: f64 = 100.0;
 
     let limits = limits();
     let doc = craft_mesh::fbx::read_document_strict(bytes, &limits).map_err(convert)?;
@@ -80,7 +79,8 @@ fn read_inner(bytes: &[u8], files: &mut Files) -> Result<RawMesh> {
         )
         .map_err(convert)?;
     let to_mat = |m: craft_mesh::Mat4| Mat4::from_cols_array(&m.map(|v| v as f32));
-    let global = to_mat(doc.axes_to_y_up()) * Mat4::from_scale(Vec3::splat((doc.unit_scale().unwrap_or(1.0) / CENTIMETERS_PER_METER) as f32));
+    let meters_per_unit = (doc.unit_scale().unwrap_or(1.0) / texturecraft_core::project::CENTIMETERS_PER_METER) as f32;
+    let global = to_mat(doc.axes_to_y_up()) * Mat4::from_scale(Vec3::splat(meters_per_unit));
     let mut sink = PolygonSink::default();
     let mut cameras = Vec::new();
     cameras.resize_with(scene.cameras.len(), || None);
@@ -179,6 +179,7 @@ fn read_inner(bytes: &[u8], files: &mut Files) -> Result<RawMesh> {
         sink.warn(warning);
     }
     let mut raw = sink.finish();
+    raw.source_meters_per_unit = Some(f64::from(meters_per_unit));
     raw.cameras = cameras.into_iter().flatten().collect();
     raw.base_colors = colors.into_iter().map(|c| RawBaseColor { material: c.name, factor: Vec4::from_array(c.factor), image: c.image }).collect();
 

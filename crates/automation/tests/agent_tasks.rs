@@ -510,6 +510,26 @@ async fn mesh_import_reads_files_next_to_the_mesh() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn mesh_reimport_distinguishes_setting_retaining_and_clearing_unit_scale() {
+    let base = tempfile::tempdir().unwrap();
+    // Original one-unit triangle in a unitless OBJ
+    let obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n";
+    std::fs::write(base.path().join("triangle.obj"), obj).unwrap();
+    let (c, server) = connect(workspace(base.path())).await;
+    tool(&c, "mesh_import", json!({"path": "triangle.obj", "resolution": 128})).await;
+
+    tool(&c, "mesh_reimport", json!({"path": "triangle.obj", "meshUnitCentimeters": 25})).await;
+    assert_eq!(run(&c, "project.unitScale", json!({})).await["meshUnitCentimeters"], 25.0);
+    tool(&c, "mesh_reimport", json!({})).await;
+    tool_err(&c, "mesh_reimport", json!({"path": "../triangle.obj", "meshUnitCentimeters": null})).await;
+    assert_eq!(run(&c, "project.unitScale", json!({})).await["meshUnitCentimeters"], 25.0);
+
+    tool(&c, "mesh_reimport", json!({"meshUnitCentimeters": null})).await;
+    assert!(run(&c, "project.unitScale", json!({})).await["meshUnitCentimeters"].is_null());
+    shutdown(c, server).await;
+}
+
 /// The mesh round trip an agent does over MCP: export the mesh (with its textures) into the
 /// workspace, bake from it as a high poly and a cage, and reimport the project from it.
 #[tokio::test(flavor = "multi_thread")]

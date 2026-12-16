@@ -134,6 +134,31 @@ fn unsupported_project_settings_are_disabled() {
 }
 
 #[test]
+fn project_configuration_unit_scale_commits_only_on_ok_and_can_be_undone() {
+    let dir = temp_dir("project-unit-scale");
+    let mut h = app_on_a_quad(&dir);
+    h.set_size(egui::vec2(1600.0, 2000.0));
+
+    for button in ["Cancel", "OK"] {
+        open_window(&mut h);
+        h.get_by_role_and_label(Role::RadioButton, "Custom unit scale").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::TextInput, "1 unit =").focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_role_and_label(Role::TextInput, "1 unit =").type_text("2.5");
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, button).click();
+        h.run_steps(3);
+
+        assert_eq!(h.state().session.doc.project.mesh_unit_centimeters, (button == "OK").then_some(2.5));
+    }
+
+    h.state_mut().run("edit.undo", serde_json::Value::Null);
+    assert_eq!(h.state().session.doc.project.mesh_unit_centimeters, None);
+}
+
+#[test]
 fn opencolorio_can_be_looked_at_but_changes_nothing() {
     let dir = temp_dir("ocio");
     let mut h = app_on_a_quad(&dir);

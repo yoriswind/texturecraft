@@ -131,6 +131,9 @@ pub struct ImportParams {
     /// Texture set resolution (default 2048).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<u32>,
+    /// Override the size of one source mesh unit in centimeters.
+    #[serde(default, rename = "meshUnitCentimeters", skip_serializing_if = "Option::is_none")]
+    pub mesh_unit_centimeters: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -151,6 +154,14 @@ pub struct ReimportParams {
     /// Painted pixels follow the surface where the new mesh's UVs changed.
     #[serde(default, rename = "preserveStrokes", skip_serializing_if = "Option::is_none")]
     pub preserve_strokes: Option<bool>,
+    /// Centimeters per source mesh unit. Omit to retain the saved override; null uses the file scale.
+    #[serde(default, rename = "meshUnitCentimeters", deserialize_with = "deserialize_mesh_unit_change", skip_serializing_if = "Option::is_none")]
+    pub mesh_unit_centimeters: Option<Option<f64>>,
+}
+
+fn deserialize_mesh_unit_change<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Option<f64>>, D::Error> {
+    // The field's default handles omission. A supplied null is an explicit reset
+    Option::<f64>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -401,7 +412,8 @@ impl TexturecraftMcp {
                 }
                 "project.save" if p.get("path").is_none() => b.call("ui.menu.invoke", json!({"id": "file.save"})).await,
                 "mesh.reimport" if p.get("path").is_none() => {
-                    b.call("command.run", json!({"id": "file.reimportMesh", "params": {"preserveStrokes": p.get("preserveStrokes")}})).await
+                    authorize_command("file.reimportMesh", &p)?;
+                    b.call("command.run", json!({"id": "file.reimportMesh", "params": p})).await
                 }
                 "project.save" | "project.open" | "mesh.import" | "mesh.reimport" | "mesh.export" | "bake.mesh.add" | "resource.import" | "material.save"
                 | "material.load" | "textures.export" | "command.batch" | "render" => {
@@ -555,7 +567,7 @@ impl TexturecraftMcp {
 
     #[tool(description = "Reimport the project's mesh from a file (path relative to the read root) or, without a path, from \
         the project's own copy. Texture sets map by material index; `preserveStrokes` re-projects painted pixels where the UVs \
-        changed. Returns {preserved?}.")]
+        changed. `meshUnitCentimeters` sets a custom source unit, null uses the file scale, and omission keeps the saved choice. Returns {preserved?}.")]
     async fn mesh_reimport(&self, Parameters(p): Parameters<ReimportParams>) -> Result<CallToolResult, McpError> {
         to_result(self.call("mesh.reimport", params(&p)).await)
     }

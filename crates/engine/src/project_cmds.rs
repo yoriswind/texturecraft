@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 use texturecraft_compose::BakedMaps;
+use texturecraft_core::project::{CENTIMETERS_PER_METER, valid_mesh_unit_centimeters};
 use texturecraft_core::{BakeResolution, CurvatureMethod};
 use texturecraft_geom::primitives;
 use web_time::Instant;
@@ -26,6 +27,15 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("project.sample", "Open sample project", ["File"], None, "{}", always, sample),
         cmd!("project.inspect", "Inspect project", [], None, "{}", always, |s, _| Ok(crate::inspect::session(s))),
+        cmd!(
+            "project.unitScale",
+            "Project unit scale",
+            [],
+            None,
+            "{meshUnitCentimeters?: positive number or null} — centimeters per source unit; null uses mesh units, omitted reads the setting",
+            always,
+            unit_scale
+        ),
         cmd!(
             "project.rename",
             "Rename project",
@@ -62,6 +72,66 @@ fn new(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.switch_to(next);
     Ok(crate::inspect::session(s))
+}
+
+/// Read an optional override in centimeters per original mesh coordinate unit.
+pub fn mesh_unit_centimeters_param(params: &Value, command: &str) -> Result<Option<f64>> {
+    match params.get("meshUnitCentimeters") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_f64()
+            .filter(|&amount| valid_mesh_unit_centimeters(amount))
+            .map(Some)
+            .ok_or_else(|| bad(command, "`meshUnitCentimeters` must be a finite positive number or null")),
+    }
+}
+
+/// Parse a change without treating an omitted parameter as a reset.
+pub fn mesh_unit_centimeters_change(params: &Value, command: &str) -> Result<Option<Option<f64>>> {
+    params.get("meshUnitCentimeters").map(|_| mesh_unit_centimeters_param(params, command)).transpose()
+}
+
+impl Session {
+    /// Centimeters implied by one original source coordinate under the reader's conversion.
+    pub fn source_unit_centimeters(&self) -> f64 {
+        self.source_meters_per_unit * CENTIMETERS_PER_METER
+    }
+
+    /// Conversion used by physical dimensions. Authoring coordinates keep their imported geometry.
+    pub fn centimeters_per_mesh_unit(&self) -> f64 {
+        self.doc.project.mesh_unit_centimeters.map_or(CENTIMETERS_PER_METER, |amount| amount / self.source_meters_per_unit)
+    }
+
+    /// Set the option while constructing a session, before switching it into view.
+    pub fn initialize_mesh_unit_scale(&mut self, amount: Option<f64>) -> Result<()> {
+        self.validate_mesh_unit_scale(amount)?;
+        self.doc.project.mesh_unit_centimeters = amount;
+        Ok(())
+    }
+
+    pub(crate) fn validate_mesh_unit_scale(&self, amount: Option<f64>) -> Result<()> {
+        if amount.is_some_and(|value| {
+            !valid_mesh_unit_centimeters(value) || !valid_mesh_unit_centimeters(value / self.source_meters_per_unit)
+        }) {
+            return Err(bad("project.unitScale", "the custom unit scale is outside the range supported by this mesh"));
+        }
+
+        Ok(())
+    }
+}
+
+fn unit_scale(session: &mut Session, params: &Value) -> Result<Value> {
+    if let Some(amount) = mesh_unit_centimeters_change(params, "project.unitScale")?
+        && amount != session.doc.project.mesh_unit_centimeters
+    {
+        session.edit("Change unit scale", |session| session.initialize_mesh_unit_scale(amount))?;
+    }
+
+    Ok(json!({
+        "meshUnitCentimeters": session.doc.project.mesh_unit_centimeters,
+        "sourceUnitCentimeters": session.source_unit_centimeters(),
+        "meshCoordinateCentimeters": session.centimeters_per_mesh_unit(),
+    }))
 }
 
 /// Trim and validate a proposed name without changing the project.

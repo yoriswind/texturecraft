@@ -4,8 +4,8 @@
 //!
 //! Methods: the app's `ping`, `command.run {id, params?}`, `command.list {filter?}`,
 //! `session.inspect`, plus `command.batch {steps}`, `project.open {path}`,
-//! `project.save {path?}`, `mesh.import {path, resolution?, name?}`,
-//! `mesh.reimport {path?, preserveStrokes?}`, `mesh.export {path, format?, recomputeNormals?}`,
+//! `project.save {path?}`, `mesh.import {path, resolution?, name?, meshUnitCentimeters?}`,
+//! `mesh.reimport {path?, preserveStrokes?, meshUnitCentimeters?}`, `mesh.export {path, format?, recomputeNormals?}`,
 //! `bake.mesh.add {path, cage?}`,
 //! `resource.import {path}`, `material.save {path, layer?, name?}`, `material.load {path}`
 //! (workspace-scoped versions of the engine commands),
@@ -97,8 +97,17 @@ impl Headless {
             }
             "project.open" => self.open(required(p, "path")?),
             "project.save" => self.save(str_of(p, "path")),
-            "mesh.import" => self.import_mesh(required(p, "path")?, u32_of(p, "resolution")?, str_of(p, "name")),
-            "mesh.reimport" => self.reimport_mesh(str_of(p, "path"), bool_of(p, "preserveStrokes")?),
+            "mesh.import" => self.import_mesh_with_units(
+                required(p, "path")?,
+                u32_of(p, "resolution")?,
+                str_of(p, "name"),
+                texturecraft_engine::project_cmds::mesh_unit_centimeters_param(p, "mesh.import")?,
+            ),
+            "mesh.reimport" => self.reimport_mesh_with_unit_scale(
+                str_of(p, "path"),
+                bool_of(p, "preserveStrokes")?,
+                texturecraft_engine::project_cmds::mesh_unit_centimeters_change(p, "mesh.reimport")?,
+            ),
             "mesh.export" => self.export_mesh(required(p, "path")?, str_of(p, "format"), bool_of(p, "recomputeNormals")?),
             "bake.mesh.add" => self.add_bake_mesh(required(p, "path")?, bool_of(p, "cage")?),
             "resource.import" => self.import_resource(required(p, "path")?),

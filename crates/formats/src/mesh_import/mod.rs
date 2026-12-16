@@ -50,6 +50,8 @@ pub const MESH_EXTENSIONS: [&str; 12] = ["gltf", "glb", "fbx", "dae", "usd", "us
 pub struct ImportedMesh {
     pub mesh: Mesh,
     pub report: MeshReport,
+    /// Meters used per file unit when positioning this mesh and its cameras.
+    pub source_meters_per_unit: f64,
     /// Cameras of the file (glTF, FBX, COLLADA, USD), as orbit cameras around the mesh.
     pub cameras: Vec<texturecraft_core::Camera>,
 }
@@ -134,6 +136,7 @@ pub struct MeshReport {
 #[derive(Default)]
 pub(crate) struct RawMesh {
     pub positions: Vec<Vec3>,
+    pub source_meters_per_unit: Option<f64>,
     /// Per-vertex normals for every vertex, or None to compute smooth (welded) normals.
     pub normals: Option<Vec<Vec3>>,
     /// Per-vertex UVs (glTF convention) for every vertex, or None to auto-unwrap.
@@ -316,8 +319,15 @@ pub fn import_mesh_bytes_with_layout(file_name: &str, bytes: &[u8], corner_uvs: 
 /// Read validated geometry for project open and mesh replacement, which keep the project's cameras
 /// and do not need the import dialog's UV coverage report.
 pub fn import_mesh_geometry(file_name: &str, bytes: &[u8], uv_source: MeshUvSource<'_>) -> Result<Mesh> {
-    let (mesh, _, _) = complete_mesh(read(file_name, bytes)?, uv_source)?;
-    Ok(mesh)
+    import_mesh_geometry_with_units(file_name, bytes, uv_source).map(|(mesh, _)| mesh)
+}
+
+/// As [`import_mesh_geometry`], with the conversion the reader applied to source coordinates.
+pub fn import_mesh_geometry_with_units(file_name: &str, bytes: &[u8], uv_source: MeshUvSource<'_>) -> Result<(Mesh, f64)> {
+    let raw = read(file_name, bytes)?;
+    let source_meters_per_unit = raw.source_meters_per_unit.unwrap_or(1.0);
+    let (mesh, _, _) = complete_mesh(raw, uv_source)?;
+    Ok((mesh, source_meters_per_unit))
 }
 
 /// The UV of every triangle corner, in index order: a layout that [`import_mesh_bytes_with_layout`]
@@ -528,12 +538,13 @@ pub(crate) fn finish(raw: RawMesh, rebuild_uvs: bool) -> Result<ImportedMesh> {
 
 fn finish_with_layout(mut raw: RawMesh, uv_source: MeshUvSource<'_>) -> Result<ImportedMesh> {
     let raw_cameras = std::mem::take(&mut raw.cameras);
+    let source_meters_per_unit = raw.source_meters_per_unit.unwrap_or(1.0);
     let (mesh, warnings, uvs_generated) = complete_mesh(raw, uv_source)?;
 
     let report = report(&mesh, uvs_generated, warnings);
     let cameras = orbit_cameras(&raw_cameras, &mesh);
 
-    Ok(ImportedMesh { mesh, report, cameras })
+    Ok(ImportedMesh { mesh, report, source_meters_per_unit, cameras })
 }
 
 fn complete_mesh(raw: RawMesh, uv_source: MeshUvSource<'_>) -> Result<(Mesh, Vec<String>, bool)> {
