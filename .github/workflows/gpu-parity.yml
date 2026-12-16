@@ -1,6 +1,8 @@
 name: GPU parity
 
 on:
+  push:
+    branches: [codex/texturecraft-validation-1191]
   pull_request:
   workflow_dispatch:
 
