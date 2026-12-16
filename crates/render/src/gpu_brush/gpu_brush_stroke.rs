@@ -74,6 +74,17 @@ impl GpuBrushStroke {
     /// World dabs; without `use_view` they skip the camera's visibility test and backface
     /// culling, as the CPU paints a 3D path's surface samples
     pub fn append_world_with(&mut self, stamps: &[Stamp], use_view: bool) -> Result<Tiles, String> {
+        self.append_world_with_opacity(stamps, use_view, 1.0)
+    }
+
+    pub fn append_world_with_opacity(&mut self, stamps: &[Stamp], use_view: bool, opacity: f32) -> Result<Tiles, String> {
+        if opacity <= 0.0 {
+            return Ok(Tiles::new());
+        }
+        if opacity != 1.0 && self.params.path_opacity == 0 {
+            return Err("The GPU brush was started without Path point opacity.".into());
+        }
+
         if self.uv_coverage_only {
             return Err("World dabs require a stroke with surface geometry.".into());
         }
@@ -96,7 +107,8 @@ impl GpuBrushStroke {
                 tangent: stamp.tangent.extend(stamp.flow).to_array(),
                 bitangent: stamp.bitangent.extend(stamp.hardness).to_array(),
                 seed: stamp.seed,
-                padding: [0; 3],
+                point_opacity: opacity,
+                padding: [0; 2],
                 source,
                 to_source,
             };
@@ -122,6 +134,17 @@ impl GpuBrushStroke {
     }
 
     pub fn append_uv(&mut self, stamps: &[UvStamp]) -> Result<Tiles, String> {
+        self.append_uv_with_opacity(stamps, 1.0)
+    }
+
+    pub fn append_uv_with_opacity(&mut self, stamps: &[UvStamp], opacity: f32) -> Result<Tiles, String> {
+        if opacity <= 0.0 {
+            return Ok(Tiles::new());
+        }
+        if opacity != 1.0 && self.params.path_opacity == 0 {
+            return Err("The GPU brush was started without Path point opacity.".into());
+        }
+
         let mut batch = DabBatch::new(self.smudge.is_some());
         let size = Vec2::new(self.input.uv.width as f32, self.input.uv.height as f32);
         for stamp in stamps {
@@ -138,7 +161,8 @@ impl GpuBrushStroke {
                 tangent: [cos, sin, 0.0, stamp.flow],
                 bitangent: [0.0, 0.0, 0.0, stamp.hardness],
                 seed: stamp.seed,
-                padding: [0; 3],
+                point_opacity: opacity,
+                padding: [0; 2],
                 source: [0.0; 4],
                 to_source: [[0.0; 4]; 3],
             };
@@ -302,6 +326,7 @@ impl GpuBrushStroke {
             buffer(device, "tc_brush_read_alpha", tiles.len().min(CHUNK) as u64 * TILE_BYTES, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ)
         })?;
         let coords: Vec<_> = tiles.iter().copied().collect();
+        let texel_bytes = super::alpha_texel_bytes(&self.alpha);
         for chunk in coords.chunks(CHUNK) {
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("tc_brush_read_alpha") });
             for (i, &(x, y)) in chunk.iter().enumerate() {
@@ -317,7 +342,7 @@ impl GpuBrushStroke {
                         .as_chunks::<{ ROW_BYTES as usize }>()
                         .0
                         .iter()
-                        .flat_map(|row| row[..(TILE * 2) as usize].as_chunks::<2>().0.iter().map(|&value| u16::from_le_bytes(value)))
+                        .flat_map(|row| row[..TILE as usize * texel_bytes].chunks_exact(texel_bytes).map(|value| u16::from_le_bytes([value[0], value[1]])))
                         .collect();
                     if samples.iter().any(|&a| a != 0) {
                         alpha.set_tile(x, y, Some(Arc::new(samples)));

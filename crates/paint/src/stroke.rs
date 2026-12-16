@@ -167,7 +167,7 @@ impl Stroke {
         self.add_scaled(ctx, screen, pressure, DabScales::NEUTRAL)
     }
 
-    /// Feed a visible sample from a path, with the point's brush size and opacity.
+    /// Feed a visible sample from a path with the point's brush size.
     pub fn add_path_sample(&mut self, ctx: &PickCtx, screen: Vec2, scales: DabScales) -> Vec<Stamp> {
         self.add_scaled(ctx, screen, 1.0, scales)
     }
@@ -644,7 +644,7 @@ mod tests {
     }
 
     #[test]
-    fn path_dab_size_and_opacity_are_independent_of_pressure() {
+    fn path_dab_size_is_independent_of_pressure_and_opacity_does_not_change_flow() {
         let (mesh, bvh, camera) = ctx_parts();
         let ctx = PickCtx { mesh: &mesh, bvh: &bvh, camera: &camera, viewport: Vec2::splat(400.0) };
         let settings = BrushSettings { size_pressure: false, ..Default::default() };
@@ -658,7 +658,7 @@ mod tests {
         assert_eq!(narrow[0].radius, neutral[0].radius * 0.5);
         assert_eq!(narrow[0].flow, neutral[0].flow);
         assert_eq!(faded[0].radius, neutral[0].radius);
-        assert_eq!(faded[0].flow, neutral[0].flow * 0.25);
+        assert_eq!(faded[0].flow, neutral[0].flow);
     }
 
     #[test]

@@ -46,6 +46,14 @@ pub trait DeviceStroke: Send + Sync {
 
     fn append_uv(&mut self, stamps: &[UvStamp]) -> std::result::Result<BrushTiles, String>;
 
+    fn append_world_with_opacity(&mut self, stamps: &[Stamp], use_view: bool, opacity: f32) -> std::result::Result<BrushTiles, String> {
+        if opacity == 1.0 { self.append_world(stamps, use_view) } else { Err("This brush device does not support Path point opacity.".into()) }
+    }
+
+    fn append_uv_with_opacity(&mut self, stamps: &[UvStamp], opacity: f32) -> std::result::Result<BrushTiles, String> {
+        if opacity == 1.0 { self.append_uv(stamps) } else { Err("This brush device does not support Path point opacity.".into()) }
+    }
+
     fn read_alpha(&self, tiles: &BrushTiles) -> std::result::Result<TileImage, String>;
 
     fn release_reader(&self) -> Option<AlphaReader> {

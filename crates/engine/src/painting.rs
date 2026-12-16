@@ -218,7 +218,7 @@ impl Session {
     }
 
     /// Set up a stroke and use `first_uv` as the Clone tool's destination anchor.
-    fn start_stroke(&mut self, viewport: Vec2, uv_mode: bool, first_uv: Option<Vec2>, ignore_stencil: bool) -> Result<()> {
+    fn start_stroke(&mut self, viewport: Vec2, uv_mode: bool, first_uv: Option<Vec2>, ignore_stencil: bool, path_opacity: bool) -> Result<()> {
         // Texture size a stroke paints at before the texture set has a cache
         const FALLBACK_TEXTURE_SIZE: (u32, u32) = (1024, 1024);
 
@@ -302,7 +302,7 @@ impl Session {
             (bvh, Some(depth))
         };
         let stroke = Stroke::new(&self.tool.brush, &self.mesh);
-        let mut canvas = StrokeCanvas::new(size.0, size.1).with_stamp_blending(stroke.settings.stamp_blending);
+        let mut canvas = StrokeCanvas::new(size.0, size.1).with_stamp_blending(stroke.settings.stamp_blending).with_path_opacity(path_opacity);
         if !quick_mask {
             canvas.limit = self.stroke_limit(ts, size);
         }
@@ -421,6 +421,7 @@ impl Session {
                 alpha_image: image_alpha.clone(),
                 stencil: stencil.clone(),
                 limit: canvas.limit.clone(),
+                path_opacity,
                 clone,
                 smudge,
             };
@@ -631,16 +632,16 @@ impl Session {
             _ => {}
         }
         let first_uv = if self.tool.tool == Tool::Clone { self.pick(screen, viewport).map(|h| h.uv) } else { None };
-        self.start_stroke(viewport, false, first_uv, ignore_stencil)?;
+        self.start_stroke(viewport, false, first_uv, ignore_stencil, false)?;
         Ok(self.continue_stroke(screen, pressure))
     }
 
     /// Start a stroke in the 2D view at texture coordinate `uv` (polygon fill fills there).
     pub fn begin_stroke_uv(&mut self, uv: Vec2, pressure: f32) -> Result<()> {
-        self.begin_stroke_uv_scaled(uv, pressure, DabScales::NEUTRAL)
+        self.begin_stroke_uv_scaled(uv, pressure, DabScales::NEUTRAL, false)
     }
 
-    fn begin_stroke_uv_scaled(&mut self, uv: Vec2, pressure: f32, scales: DabScales) -> Result<()> {
+    fn begin_stroke_uv_scaled(&mut self, uv: Vec2, pressure: f32, scales: DabScales, path_opacity: bool) -> Result<()> {
         self.prepare_stroke_start()?;
         match self.tool.tool {
             Tool::PolygonFill => return self.polygon_fill_uv(uv).map(|_| ()),
@@ -648,7 +649,7 @@ impl Session {
             _ => {}
         }
 
-        self.start_stroke(self.viewport, true, Some(uv), false)?;
+        self.start_stroke(self.viewport, true, Some(uv), false, path_opacity)?;
         self.continue_stroke_uv_scaled(uv, pressure, scales);
         Ok(())
     }
@@ -678,6 +679,9 @@ impl Session {
             .flatten();
         let _ = progress.sample_scaled(settings, uv, pressure, scales, |batch| {
             record_uv_dabs(&mut active.replay, batch);
+            if scales.opacity <= 0.0 || scales.size <= 0.0 {
+                return Ok(());
+            }
             if let Some(mirror) = &mirror {
                 for index in 0..batch.len() {
                     if let Some(stamp) = batch.get(index).copied() {
@@ -686,7 +690,7 @@ impl Session {
                 }
             }
             if let Some(device) = &mut active.device {
-                match device.append_uv(batch) {
+                match device.append_uv_with_opacity(batch, scales.opacity) {
                     Ok(tiles) => {
                         active.display_tiles.extend(&tiles);
                         active.canvas.dirty.extend(tiles);
@@ -698,6 +702,7 @@ impl Session {
                     }
                 }
             } else {
+                active.canvas.set_path_sample_opacity(scales.opacity);
                 texturecraft_paint::rasterize_uv(&mut active.canvas, &cache.gbuf, shape, batch);
             }
 
@@ -708,11 +713,11 @@ impl Session {
 
     /// Add a pointer sample to the active stroke. Returns whether it hit the mesh.
     pub fn continue_stroke(&mut self, screen: Vec2, pressure: f32) -> bool {
-        self.continue_stroke_with(true, |stroke, context| stroke.add(context, screen, pressure))
+        self.continue_stroke_with(true, 1.0, |stroke, context| stroke.add(context, screen, pressure))
     }
 
     /// Generate a batch with the same view policy, then rasterize it.
-    fn continue_stroke_with(&mut self, use_view: bool, add: impl FnOnce(&mut Stroke, &PickCtx) -> Vec<Stamp>) -> bool {
+    fn continue_stroke_with(&mut self, use_view: bool, opacity: f32, add: impl FnOnce(&mut Stroke, &PickCtx) -> Vec<Stamp>) -> bool {
         let Some(active) = self.stroke.as_mut().filter(|s| !s.releasing) else { return false };
         let Some(cache) = self.caches.get_mut(active.ts) else { return false };
         let material = self.doc.project.texture_sets.get(active.ts).map(|set| set.material).unwrap_or(0);
@@ -720,7 +725,7 @@ impl Session {
         let stamps = add(&mut active.stroke, &pick_context);
         let hit = active.stroke.last_hit().is_some();
 
-        if stamps.is_empty() {
+        if stamps.is_empty() || opacity <= 0.0 {
             return hit;
         }
 
@@ -742,7 +747,7 @@ impl Session {
         };
 
         if let Some(device) = &mut active.device {
-            match device.append_world(&stamps, use_view) {
+            match device.append_world_with_opacity(&stamps, use_view, opacity) {
                 Ok(tiles) => {
                     active.display_tiles.extend(&tiles);
                     active.canvas.dirty.extend(tiles);
@@ -761,6 +766,7 @@ impl Session {
         } else if active.device_error.is_some() {
             return hit;
         } else {
+            active.canvas.set_path_sample_opacity(opacity);
             texturecraft_paint::raster::rasterize_with_stencil(&mut active.canvas, &raster_context, &stamps, active.stencil.as_mut());
         }
 
@@ -1228,22 +1234,28 @@ impl Session {
     }
 
     /// Paint a 3D path in one stroke, using camera visibility only for screen-space samples.
-    pub(crate) fn stroke_surface_points(&mut self, samples: impl Iterator<Item = (SurfaceSample, DabScales)>, viewport: Vec2) -> Result<usize> {
+    pub(crate) fn stroke_surface_points(
+        &mut self,
+        samples: impl Iterator<Item = (SurfaceSample, DabScales)>,
+        viewport: Vec2,
+        path_opacity: bool,
+    ) -> Result<usize> {
         self.prepare_stroke_start()?;
 
         // Surface samples may be hidden from the camera
-        self.start_stroke(viewport, false, None, false)?;
+        self.start_stroke(viewport, false, None, false, path_opacity)?;
         if let Some(active) = &mut self.stroke {
             active.stroke.set_path_up_axis(self.tool.path.up_axis);
         }
         let mut stamp_count = 0usize;
         for (sample, scales) in samples {
+            let opacity = if scales.size > 0.0 { scales.opacity } else { 0.0 };
             match sample {
                 SurfaceSample::Screen(screen) => {
-                    self.continue_stroke_with(true, |stroke, context| stroke.add_path_sample(context, screen, scales));
+                    self.continue_stroke_with(true, opacity, |stroke, context| stroke.add_path_sample(context, screen, scales));
                 }
                 SurfaceSample::World(Some(hit)) => {
-                    self.continue_stroke_with(false, |stroke, context| stroke.add_path_surface_sample(context, hit, scales));
+                    self.continue_stroke_with(false, opacity, |stroke, context| stroke.add_path_surface_sample(context, hit, scales));
                 }
                 SurfaceSample::World(None) => {
                     if let Some(active) = self.stroke.as_mut() {
@@ -1268,13 +1280,13 @@ impl Session {
 
     /// Paint a whole 2D view stroke through texture coordinates. Returns the touched tiles.
     pub fn stroke_uv_points(&mut self, points: &[Vec2]) -> Result<usize> {
-        self.stroke_uv_points_scaled(points.iter().copied().map(|point| (point, DabScales::NEUTRAL)))
+        self.stroke_uv_points_scaled(points.iter().copied().map(|point| (point, DabScales::NEUTRAL)), false)
     }
 
     /// Paint UV samples through the ordinary stroke and device commit.
-    pub(crate) fn stroke_uv_points_scaled(&mut self, mut samples: impl Iterator<Item = (Vec2, DabScales)>) -> Result<usize> {
+    pub(crate) fn stroke_uv_points_scaled(&mut self, mut samples: impl Iterator<Item = (Vec2, DabScales)>, path_opacity: bool) -> Result<usize> {
         let Some((first, scales)) = samples.next() else { return Err(EngineError::Other("a stroke needs at least one point".into())) };
-        self.begin_stroke_uv_scaled(first, 1.0, scales)?;
+        self.begin_stroke_uv_scaled(first, 1.0, scales, path_opacity)?;
         for (point, scales) in samples {
             self.continue_stroke_uv_scaled(point, 1.0, scales);
         }

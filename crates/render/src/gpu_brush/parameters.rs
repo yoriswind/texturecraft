@@ -16,4 +16,6 @@ pub(super) struct Parameters {
     /// A clone stroke's source offset in texels and its mode (`CLONE_*` in brush.wgsl)
     pub(super) clone_offset: [i32; 2],
     pub(super) clone_mode: u32,
+    pub(super) path_opacity: u32,
+    pub(super) padding: [u32; 3],
 }

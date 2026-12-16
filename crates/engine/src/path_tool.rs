@@ -1704,6 +1704,7 @@ impl Session {
     fn paint_path(&mut self, viewport: Vec2) -> Result<Value> {
         let (uv, closed) = (self.tool.path.uv, self.tool.path.closed);
         let fill = closed && self.tool.path.fill;
+        let path_opacity = self.tool.path.stored_point_styles().iter().any(|style| style.opacity_scale.is_finite() && style.opacity_scale < 1.0);
         if !uv && !fill {
             if self.tool.path.points.is_empty() {
                 return Err(EngineError::Other("the path has no points: click the surface to add some".into()));
@@ -1723,7 +1724,7 @@ impl Session {
                 let styles = &styles;
                 samples.map(move |sample| (sample.position, path_dab_scales(styles, index, next, sample.t)))
             });
-            return Ok(json!({ "stamps": self.stroke_surface_points(first.into_iter().chain(samples), viewport)? }));
+            return Ok(json!({ "stamps": self.stroke_surface_points(first.into_iter().chain(samples), viewport, path_opacity)? }));
         }
 
         let path = &self.tool.path;
@@ -1762,7 +1763,7 @@ impl Session {
                 samples.map(move |sample| (sample.position, path_dab_scales(styles, index, next, sample.t)))
             });
             let first = std::iter::once((first, path_dab_scales(&styles, 0, 0, 0.0)));
-            Ok(json!({ "tiles": self.stroke_uv_points_scaled(first.chain(samples))? }))
+            Ok(json!({ "tiles": self.stroke_uv_points_scaled(first.chain(samples), path_opacity)? }))
         }
     }
 

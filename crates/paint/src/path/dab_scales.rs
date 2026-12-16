@@ -20,6 +20,6 @@ impl DabScales {
     }
 
     pub fn flow(self, flow: f32) -> f32 {
-        if self.size > 0.0 { flow * self.opacity } else { 0.0 }
+        if self.size > 0.0 && self.opacity > 0.0 { flow } else { 0.0 }
     }
 }
