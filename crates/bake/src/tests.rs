@@ -1353,7 +1353,7 @@ fn skew_correction_preserves_uniform_mesh_normals_and_rejects_invalid_values() {
     assert!((plain - expect(0.8)).abs() < 1e-3, "leaning rays: {plain} vs {}", expect(0.8));
     assert!((height(Some(&BakePaintMap::constant(0.0))) - plain).abs() < 1e-6, "black leaves the rays alone");
     assert!((height(Some(&BakePaintMap::constant(1.0))) - plain).abs() < 1e-4);
-    let bad = BakePaintMap { values: vec![f32::NAN], ..BakePaintMap::constant(0.0) };
+    let bad = BakePaintMap::constant(f32::NAN);
     let req = BakeRequest {
         low_base_color: &[],
         mesh: &low,

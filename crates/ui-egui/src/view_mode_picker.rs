@@ -62,7 +62,9 @@ pub(crate) fn show(app: &mut TextureCraftApp, child: &mut Ui, id_salt: &str, wid
     // Bake mode lights the project mesh with the neutral material unless the painted one is asked for
     let baking = app.ui.mode == crate::state::Mode::Baking;
     let neutral = crate::viewport::neutral_shown(app);
+    let paint_amount = crate::viewport::bake_amount_shown(app);
     let label = match app.session.view {
+        _ if paint_amount => tr("Painted amount").to_owned(),
         _ if neutral => tr("Neutral Material").to_owned(),
         ViewMode::MeshMap(map) if baking => tr(crate::i18n::baked_map_label(map)).to_owned(),
         ViewMode::MeshMap(map) => tr(map_label(map)).to_owned(),
@@ -81,10 +83,12 @@ pub(crate) fn show(app: &mut TextureCraftApp, child: &mut Ui, id_salt: &str, wid
                     section(ui, "Lighting");
                 }
                 if baking && ui.selectable_label(neutral, tr("Neutral Material")).clicked() {
+                    app.ui.bake_paint_brush.amount_view = false;
                     app.ui.bake_visualization.neutral_shown = true;
                     app.run("viewport.view", json!({"mode": "material"}));
                 }
-                if ui.selectable_label(app.session.view == ViewMode::Material && !neutral, tr("Material")).clicked() && project_open {
+                if ui.selectable_label(app.session.view == ViewMode::Material && !neutral && !paint_amount, tr("Material")).clicked() && project_open {
+                    app.ui.bake_paint_brush.amount_view = false;
                     // Keep the bake material choice when switching to Material in Painting mode
                     app.ui.bake_visualization.neutral_shown &= !baking;
                     app.run("viewport.view", json!({"mode": "material"}));
@@ -96,10 +100,14 @@ pub(crate) fn show(app: &mut TextureCraftApp, child: &mut Ui, id_salt: &str, wid
                 }
 
                 if baking {
+                    if app.ui.bake_paint_brush.on && ui.selectable_label(paint_amount, tr("Painted amount")).clicked() {
+                        app.ui.bake_paint_brush.amount_view = true;
+                    }
                     ui.separator();
                     for map in BakedMap::ALL {
                         let label = trf("Mesh map: {map}", &[("map", &tr(crate::i18n::baked_map_label(map)))]);
-                        if ui.selectable_label(app.session.view == ViewMode::MeshMap(map), label).clicked() {
+                        if ui.selectable_label(!paint_amount && app.session.view == ViewMode::MeshMap(map), label).clicked() {
+                            app.ui.bake_paint_brush.amount_view = false;
                             app.run("viewport.view", json!({"mode": format!("map:{}", map.id())}));
                         }
                     }

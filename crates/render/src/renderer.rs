@@ -3396,12 +3396,25 @@ impl Renderer {
     /// Upload the aux (mesh map / mask / debug) texture of a set produced on the CPU: RGBA8 at
     /// its [`aux_extent`]. The first upload allocates it.
     pub fn upload_aux(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, texture_set: usize, extent: (u32, u32), rgba: &[u8]) {
+        if self.sets.get(texture_set).is_some_and(|set| extent == aux_extent(set.size, set.shift)) {
+            self.upload_aux_data(device, queue, texture_set, extent, rgba);
+        }
+    }
+
+    /// The Bake paint visualization is a bounded normalized lookup, independent of the material resolution.
+    pub fn upload_bake_paint_aux(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, texture_set: usize, extent: (u32, u32), rgba: &[u8]) {
+        let (width, height) = extent;
+        if (1..=512).contains(&width) && (1..=512).contains(&height) {
+            self.upload_aux_data(device, queue, texture_set, extent, rgba);
+        }
+    }
+
+    fn upload_aux_data(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, texture_set: usize, extent: (u32, u32), rgba: &[u8]) {
         let Some(set) = self.sets.get_mut(texture_set) else { return };
         let aux_index = set.tex.len().saturating_sub(1);
         let Some(texture) = set.tex.last() else { return };
         let (width, height) = extent;
-        let known = extent == aux_extent(set.size, set.shift);
-        if !known || rgba.len() < (width as usize) * (height as usize) * 4 {
+        if rgba.len() < (width as usize) * (height as usize) * 4 {
             return;
         }
 

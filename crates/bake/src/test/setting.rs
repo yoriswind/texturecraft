@@ -157,6 +157,43 @@ fn painted_cage_limits_frontal_projection() {
 }
 
 #[test]
+fn an_outward_stroke_reaches_beyond_the_original_frontal_distance() {
+    let low = quad();
+    let mut high = quad();
+    high.positions.iter_mut().for_each(|position| position.y = 0.14);
+    let (low_bvh, high_bvh) = (Bvh::new(&low), Bvh::new(&high));
+    let mut parameters = settings(16, &[BakedMap::Opacity]);
+    parameters.cage.max_frontal = 0.1;
+    parameters.cage.relative_to_bounding_box = false;
+    let mut cage = BakePaintMap::constant(1.0);
+    let mut request = BakeRequest {
+        low_base_color: &[],
+        mesh: &low,
+        bvh: &low_bvh,
+        material: 0,
+        settings: &parameters,
+        high: Some(HighPoly { mesh: &high, bvh: &high_bvh, base_color: &[], file_ids: &[] }),
+        cage: None,
+        skew: None,
+        cage_paint: None,
+        tiles: (1, 1),
+    };
+    let before = bake(&request, &Progress::new()).unwrap();
+    cage.paint_cage_tiles(
+        &[texturecraft_geom::glam::Vec2::splat(0.5)],
+        crate::CageBrush { strength: 1.0, radius: 1.0, hardness: 0.9, flow: 1.0, spacing: 0.25, dabs_only: false, blend: crate::CageBlend::Add },
+        [16, 16],
+        &texturecraft_core::BlockScales::default(),
+    )
+    .unwrap();
+
+    request.cage_paint = Some(&cage);
+    let after = bake(&request, &Progress::new()).unwrap();
+    assert!(before.maps[&BakedMap::Opacity].iter().all(|value| *value == 0.0));
+    assert!(after.maps[&BakedMap::Opacity].contains(&1.0));
+}
+
+#[test]
 fn position_axis_and_material_bounds_change_only_the_requested_space() {
     let mut mesh = quad();
     let mut distant = quad();

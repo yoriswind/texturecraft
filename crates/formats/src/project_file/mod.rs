@@ -74,7 +74,7 @@ mod bake_paint_data;
 mod recovery;
 mod stroke_replay_data;
 mod stroke_replay_source;
-pub use bake_paint_data::BakePaintData;
+pub use bake_paint_data::{BakePaintData, CagePaintData};
 pub use stroke_replay_data::StrokeReplayData;
 
 /// Everything a project file holds.
@@ -233,7 +233,13 @@ fn entries(project_file: &ProjectFile<impl Borrow<Vec<u8>>, impl Borrow<Vec<u8>>
     let mut project = Cow::Borrowed(&project_file.project);
 
     // Callers can supply a document directly instead of a versioned save snapshot
-    let version = project.save_format_version();
+    let mut version = project.save_format_version();
+    if project_file.bake_paint.values().any(|map| map.cage_overlay.is_some()) {
+        let floor = bake_paint_data::CAGE_COVERAGE_FORMAT
+            .filter(|floor| *floor <= FORMAT_VERSION)
+            .ok_or_else(|| FormatError::Invalid("cage paint with authored coverage requires a newer project format".into()))?;
+        version = version.max(floor);
+    }
     if project.format_version != version {
         project.to_mut().format_version = version;
     }
@@ -292,6 +298,17 @@ fn entries(project_file: &ProjectFile<impl Borrow<Vec<u8>>, impl Borrow<Vec<u8>>
             weight: map.values.len() as u64 * 4,
             body: Box::new(move |w| write_baked(w, map.width, map.height, 1, &map.values)),
         });
+        if let Some(overlay) = &map.cage_overlay {
+            if *target != BakePaintTarget::Cage {
+                return Err(FormatError::Invalid("cage paint coverage requires a cage map".into()));
+            }
+            out.push(Entry {
+                name: format!("bake_paint/{texture_set}_cage_coverage.bin"),
+                options: deflate,
+                weight: overlay.entry_bytes(),
+                body: Box::new(move |writer| overlay.write(writer)),
+            });
+        }
     }
 
     let mut layers: Vec<_> = project_file.pixels.layers.iter().collect();

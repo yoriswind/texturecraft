@@ -184,6 +184,9 @@ pub fn enabled(app: &TextureCraftApp, id: &str) -> bool {
         return app.session.project_open && app.session.doc.project.texture_sets.len() > 1;
     }
 
+    if id == "ui.bake.invertPaint" || matches!(id, "ui.toggleSymmetry" | "ui.brush.smaller" | "ui.brush.larger") && app.ui.mode == Mode::Baking {
+        return app.session.project_open && app.ui.mode == Mode::Baking && app.ui.bake_paint_brush.on;
+    }
     if matches!(id, "ui.toggleSymmetry" | "ui.toggleLazy" | "ui.brush.smaller" | "ui.brush.larger") {
         return app.session.project_open && app.ui.mode == Mode::Painting;
     }
@@ -290,6 +293,13 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
         // The viewport reads the resolved key for the duration of the hold
         "ui.pickLayer" | "ui.hold.stencil" | "ui.hold.clone" | "ui.hold.ignoreStencil" | "ui.hold.resume" => {}
         key if key.starts_with("ui.manipulator.") => app.ui.warp_toolbar.shortcut(key),
+        "ui.bake.invertPaint" => {
+            let command = match app.ui.bake_paint_brush.target {
+                texturecraft_engine::core::BakePaintTarget::Cage => "bake.cage.invert",
+                texturecraft_engine::core::BakePaintTarget::Skew => "bake.skew.invert",
+            };
+            app.run(command, serde_json::json!({}));
+        }
         "ui.toggleSymmetry" => crate::symmetry::toggle_brush(app),
         "ui.toggleLazy" => {
             let lazy = crate::toolbar::toggled_lazy_distance(app.session.tool.brush.lazy);
@@ -298,12 +308,22 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
         "ui.brush.smaller" | "ui.brush.larger" => {
             const STEP: f32 = 1.15;
             let scale = if id == "ui.brush.larger" { STEP } else { 1.0 / STEP };
-            let size = (app.session.tool.brush.size * scale).clamp(MIN_BRUSH_SIZE, MAX_BRUSH_SIZE);
-            app.run("tool.brush", serde_json::json!({"size": size * 100.0 / MAX_BRUSH_SIZE}));
+            if app.ui.mode == Mode::Baking && app.ui.bake_paint_brush.on {
+                let brush = &mut app.ui.bake_paint_brush;
+                brush.radius = (brush.radius * scale).clamp(0.002, 0.2);
+            } else {
+                let size = (app.session.tool.brush.size * scale).clamp(MIN_BRUSH_SIZE, MAX_BRUSH_SIZE);
+                app.run("tool.brush", serde_json::json!({"size": size * 100.0 / MAX_BRUSH_SIZE}));
+            }
         }
         "ui.mode.bake" => app.ui.mode = Mode::Baking,
-        "ui.mode.paint" => app.ui.mode = Mode::Painting,
-        "ui.mode.render" => app.ui.mode = Mode::Rendering,
+        "ui.mode.paint" | "ui.mode.render" => {
+            if app.ui.mode == Mode::Baking {
+                app.ui.bake_paint_brush.retire_gesture();
+                app.session.finish_bake_paint_gesture();
+            }
+            app.ui.mode = if id == "ui.mode.paint" { Mode::Painting } else { Mode::Rendering };
+        }
         "ui.hideUi" => app.ui.hide_ui = !app.ui.hide_ui,
         "ui.wireframe" => app.ui.mesh_wireframe = !app.ui.mesh_wireframe,
         "ui.navButtons" => app.ui.nav_buttons = !app.ui.nav_buttons,

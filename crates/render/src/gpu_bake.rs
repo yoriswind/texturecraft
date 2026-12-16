@@ -136,6 +136,59 @@ mod tests {
         }
     }
 
+    #[test]
+    fn painted_cage_reaches_a_tilted_high_surface_on_cpu_and_gpu() {
+        use texturecraft_bake::{BakePaintMap, CageBlend, CageBrush};
+        use texturecraft_core::{BakeResolution, BakedMap, BlockScales};
+        use texturecraft_geom::glam::Vec2;
+
+        let _turn = crate::headless::TestGpuTurn::take();
+        let Some(gpu) = gpu() else { return };
+        let low = primitives::plane(1.0, 1);
+        let mut high = low.clone();
+        for vertex in &mut high.positions {
+            vertex.y = 0.14 + 0.08 * vertex.x;
+        }
+        high.compute_normals();
+        high.compute_tangents();
+        let (lb, hb) = (Bvh::new(&low), Bvh::new(&high));
+        let mut settings = BakeSettings::default();
+        settings.common.resolution = BakeResolution::R32;
+        settings.common.dilation = 0;
+        settings.cage.max_frontal = 0.09;
+        settings.cage.relative_to_bounding_box = false;
+        settings.maps.select([BakedMap::Normal, BakedMap::Opacity]);
+        let mut request = BakeRequest {
+            low_base_color: &[],
+            mesh: &low,
+            bvh: &lb,
+            material: 0,
+            settings: &settings,
+            high: Some(HighPoly { mesh: &high, bvh: &hb, base_color: &[], file_ids: &[] }),
+            cage: None,
+            skew: None,
+            cage_paint: None,
+            tiles: (1, 1),
+        };
+        let before = bake(&request, &Progress::new()).unwrap();
+        let mut cage = BakePaintMap::constant(1.0);
+        cage.paint_cage_tiles(
+            &[Vec2::splat(0.5)],
+            CageBrush { strength: 1.0, radius: 1.0, hardness: 0.9, flow: 1.0, spacing: 0.25, dabs_only: false, blend: CageBlend::Add },
+            [32, 32],
+            &BlockScales::default(),
+        )
+        .unwrap();
+
+        request.cage_paint = Some(&cage);
+        let cpu = bake(&request, &Progress::new()).unwrap();
+        let gpu = bake_on(&request, &Progress::new(), &gpu).unwrap();
+        assert!(before.maps[&BakedMap::Opacity].iter().all(|opacity| *opacity == 0.0));
+        assert!(cpu.maps[&BakedMap::Opacity].contains(&1.0));
+        assert_ne!(cpu.maps[&BakedMap::Normal], before.maps[&BakedMap::Normal]);
+        assert_agree(&cpu, &gpu);
+    }
+
     fn hemisphere_passes() -> [Hemisphere; 2] {
         let occlusion = Hemisphere {
             kind: RayKind::Occlusion,

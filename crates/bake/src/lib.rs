@@ -46,7 +46,7 @@ use texturecraft_texel::dilate::DilationError;
 
 mod bake_paint_map;
 use crate::tracing::{RayScene, Tracer};
-pub use bake_paint_map::BakePaintMap;
+pub use bake_paint_map::{BakePaintMap, BakeTip, CageBlend, CageBrush};
 
 pub const MAX_RAYS: u32 = 4096;
 // Bound each supersampled G-buffer to roughly 200 MB

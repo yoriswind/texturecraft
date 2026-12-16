@@ -3,7 +3,7 @@
 use egui::{PointerButton, Pos2, Response, Ui};
 use serde_json::json;
 use texturecraft_engine::Session;
-use texturecraft_engine::core::{BakePaintTarget, BlockScales};
+use texturecraft_engine::core::BlockScales;
 use texturecraft_engine::geom::{
     Mesh,
     glam::{Mat4, Vec2},
@@ -15,11 +15,8 @@ use crate::state::Mode;
 
 pub(super) fn paint(app: &mut TextureCraftApp, paths: &[Vec<[f32; 2]>], merge: bool) -> bool {
     let brush = app.ui.bake_paint_brush;
-    let command = match brush.target {
-        BakePaintTarget::Skew => "bake.skew.paint",
-        BakePaintTarget::Cage => "bake.cage.paint",
-    };
-    let mut params = json!({"radius": brush.radius, "value": brush.value, "hardness": brush.hardness, "continue": merge});
+    let (command, mut params) = brush.stroke_command(Vec::new(), 1.0, (false, false, 0.0), merge);
+    params.as_object_mut().expect("stroke parameters are an object").remove("points");
     if let [points] = paths {
         params["points"] = json!(points);
     } else {

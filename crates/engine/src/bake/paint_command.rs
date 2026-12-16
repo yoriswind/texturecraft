@@ -1,8 +1,8 @@
 use crate::commands::{CommandSpec, always, bad, boolp, f32p, strp, u64p};
-use crate::{Result, Session, cmd};
-use serde_json::Value;
+use crate::{FillMode, Result, Session, cmd};
+use serde_json::{Value, json};
 use std::sync::Arc;
-use texturecraft_bake::BakePaintMap;
+use texturecraft_bake::{BakePaintMap, BakeTip, CageBlend, CageBrush};
 use texturecraft_core::{BakePaintTarget, BakedMap};
 use texturecraft_geom::glam::Vec2;
 
@@ -18,7 +18,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Paint Skew Correction",
             [],
             None,
-            "{ts?, points: [[u,v],...] | paths: [[[u,v],...],...], radius?: 0.03, value?: 1, hardness?: 0.5, strength?: 1, size?: 1024, continue?: false}",
+            "{ts?, points: [[u,v],...], radius?: 0.03, value?: 1, spacing?: 0.25, hardness?: 0.5, strength?: 1, size?: 1024, strokeOpacity?: 1, tip?: string, tipAngle?: radians, dabsOnly?: false, symmetry?: false, continue?: false}",
             always,
             |session, parameters| paint(session, parameters, BakePaintTarget::Skew)
         ),
@@ -28,11 +28,21 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Paint Cage",
             [],
             None,
-            "{ts?, points: [[u,v],...] | paths: [[[u,v],...],...], radius?: 0.03, value?: 1 (frontal distance multiplier, 0..1), hardness?: 0.5, strength?: 1, size?: 1024, continue?: false}",
+            "{ts?, points: [[u,v],...], radius?: 0.03, value?: 1 (legacy multiplier, 0..1), signedStrength?: -1..1, blend?: add|normal|lighten, spacing?: 0.25, hardness?: 0.5, strength?: 1, size?: 1024, strokeOpacity?: 1, tip?: string, tipAngle?: radians, dabsOnly?: false, symmetry?: false, continue?: false}",
             always,
             |session, parameters| paint(session, parameters, BakePaintTarget::Cage)
         ),
         cmd!("bake.cage.reset", "Reset Painted Cage", [], None, "{ts?}", always, |session, parameters| clear(session, parameters, BakePaintTarget::Cage)),
+        cmd!("bake.cage.invert", "Invert Cage Paint", [], None, "{ts?}", always, |session, parameters| invert(session, parameters, BakePaintTarget::Cage)),
+        cmd!("bake.skew.invert", "Invert Skew Paint", [], None, "{ts?}", always, |session, parameters| invert(session, parameters, BakePaintTarget::Skew)),
+        cmd!(
+            "bake.cage.fill", "Fill Cage Paint", [], None, "{ts?, triangle, scope?: face|island|part, strength: -1..1, adjust?: false}",
+            always, |session, parameters| fill(session, parameters, BakePaintTarget::Cage)
+        ),
+        cmd!(
+            "bake.skew.fill", "Fill Skew Paint", [], None, "{ts?, triangle, scope?: face|island|part, strength: 0..1, adjust?: false}",
+            always, |session, parameters| fill(session, parameters, BakePaintTarget::Skew)
+        ),
     ]
 }
 
@@ -85,6 +95,124 @@ fn clear(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
     Ok(super::meshes_json(session))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct BakeFill {
+    project_id: u64,
+    mesh_id: u64,
+    texture_set: usize,
+    target: BakePaintTarget,
+    triangle: u32,
+    mode: FillMode,
+    revision: u64,
+}
+
+impl Session {
+    pub fn finish_bake_paint_gesture(&mut self) {
+        self.bake_fill = None;
+        self.finish_bake_stroke();
+    }
+
+    pub fn finish_bake_stroke(&mut self) {
+        self.bake_stroke = None;
+    }
+}
+
+fn fill(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> Result<Value> {
+    let texture_set = texture_set(session, parameters)?;
+    let material = session.doc.project.texture_set(texture_set)?.material;
+    let triangle = u64p(parameters, "triangle")
+        .and_then(|triangle| u32::try_from(triangle).ok())
+        .filter(|&triangle| session.mesh.material_of(triangle as usize) == Some(material))
+        .ok_or_else(|| bad("bake.fill", "triangle must belong to the target texture set"))?;
+    let mode = match parameters.get("scope") {
+        None => FillMode::Polygon,
+        Some(value) => match value.as_str() {
+            Some("face") => FillMode::Polygon,
+            Some("island") => FillMode::UvIsland,
+            Some("part") => FillMode::Mesh,
+            _ => return Err(bad("bake.fill", "scope must be face, island, or part")),
+        },
+    };
+    let cage = target == BakePaintTarget::Cage;
+    let strength = number(parameters, "strength", 1.0, if cage { -1.0 } else { 0.0 }, 1.0)?;
+    let adjust = boolp(parameters, "adjust") == Some(true);
+    let identity = BakeFill { project_id: session.project_id, mesh_id: session.mesh_id, texture_set, target, triangle, mode, revision: session.revision };
+    let key = (texture_set, target);
+    let label = if cage { "Fill Cage Paint" } else { "Fill Skew Paint" };
+    let base = if adjust {
+        if session.bake_fill != Some(identity) {
+            return Err(bad("bake.fill", "the last fill is no longer available for adjustment"));
+        }
+        session
+            .undo
+            .back()
+            .filter(|(previous_label, _)| previous_label == label)
+            .ok_or_else(|| bad("bake.fill", "the fill's previous map is no longer in undo history"))?
+            .1
+            .bake_paint
+            .get(&key)
+            .cloned()
+    } else {
+        session.doc.bake_paint.get(&key).cloned()
+    };
+    let mut map = base.as_deref().cloned().unwrap_or_else(|| BakePaintMap::constant(if cage { 1.0 } else { 0.0 }));
+    let size = map.cage_overlay_size().unwrap_or_else(|| {
+        if map.values.len() == 1 { [DEFAULT_PAINT_SIZE_TEXELS as u32; 2] } else { [map.width, map.height] }
+    });
+    let uv_buffer = texturecraft_geom::UvGBuffer::try_new(&session.mesh, material, size[0], size[1])
+        .map_err(|error| bad("bake.fill", error.to_string()))?;
+    let triangles = session.bake_fill_triangles(material, triangle, mode);
+    let texels = || uv_buffer.tri.iter().enumerate().filter(|(_, triangle)| triangles.contains(*triangle)).map(|(index, _)| index);
+    if texels().next().is_none() {
+        return Err(bad("bake.fill", "the selected face has no covered texels"));
+    }
+
+    if cage {
+        map.fill_cage(size, texels(), strength).map_err(|error| bad("bake.fill", error.to_string()))?;
+    } else {
+        if [map.width, map.height] != size {
+            map = map.resized(size[0], size[1]).map_err(|error| bad("bake.fill", error.to_string()))?;
+        }
+        for index in texels() {
+            if let Some(value) = map.values.get_mut(index) {
+                *value = strength;
+            }
+        }
+    }
+
+    session.edit_merging(label, adjust, |session| {
+        session.doc.bake_paint.insert(key, Arc::new(map));
+        let set = session.doc.project.texture_set_mut(texture_set)?;
+        if set.auto_rebake.is_none() {
+            set.auto_rebake = Some(BakedMap::Normal);
+        }
+        Ok(())
+    })?;
+    session.note_bake_paint(texture_set, None);
+    session.bake_fill = Some(BakeFill { revision: session.revision, ..identity });
+    Ok(json!({"revision": session.revision, "triangles": triangles.len()}))
+}
+
+fn invert(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> Result<Value> {
+    let texture_set = texture_set(session, parameters)?;
+    let key = (texture_set, target);
+    if target == BakePaintTarget::Cage && !session.doc.bake_paint.contains_key(&key) {
+        return Ok(super::meshes_json(session));
+    }
+
+    session.edit("Invert Bake Paint", |session| {
+        let map = session.doc.bake_paint.entry(key).or_insert_with(|| Arc::new(BakePaintMap::constant(0.0)));
+        let map = Arc::make_mut(map);
+        match target {
+            BakePaintTarget::Cage => map.invert_cage(),
+            BakePaintTarget::Skew => map.values.iter_mut().for_each(|value| *value = 1.0 - *value),
+        }
+        Ok(())
+    })?;
+    session.note_bake_paint(texture_set, None);
+    Ok(super::meshes_json(session))
+}
+
 /// Brush radius in UV units: the default, and the smallest that still paints
 const DEFAULT_RADIUS: f32 = 0.03;
 const MIN_RADIUS: f32 = 0.00001;
@@ -110,6 +238,16 @@ fn parse_path(points: &Value) -> Result<Vec<Vec2>> {
         .collect()
 }
 
+#[derive(Clone)]
+pub(crate) struct BakeStroke {
+    key: (usize, BakePaintTarget),
+    project_id: u64,
+    mesh_id: u64,
+    revision: u64,
+    base: Arc<BakePaintMap>,
+    working: Arc<BakePaintMap>,
+}
+
 fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> Result<Value> {
     let texture_set = texture_set(session, parameters)?;
     let mut paths = match (parameters.get("points"), parameters.get("paths")) {
@@ -122,6 +260,44 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
     let radius = number(parameters, "radius", DEFAULT_RADIUS, MIN_RADIUS, 1.0)?;
     let hardness = number(parameters, "hardness", DEFAULT_HARDNESS, 0.0, 1.0)?;
     let strength = number(parameters, "strength", 1.0, 0.0, 1.0)?;
+    let opacity = number(parameters, "strokeOpacity", 1.0, 0.0, 1.0)?;
+    if opacity == 0.0 || strength == 0.0 {
+        return Ok(super::meshes_json(session));
+    }
+    let dabs_only = boolp(parameters, "dabsOnly") == Some(true);
+    let spacing = number(parameters, "spacing", 0.25, 0.01, 8.0)?;
+    let alpha = parameters
+        .get("tip")
+        .map(|value| value.as_str().and_then(texturecraft_paint::BrushAlpha::parse).ok_or_else(|| bad("bake.paint", "unknown brush tip")))
+        .transpose()?;
+    let angle = number(parameters, "tipAngle", 0.0, -std::f32::consts::PI, std::f32::consts::PI)?;
+    let (sin, cos) = angle.sin_cos();
+    let sample_tip = |point: Vec2, hardness, seed| {
+        alpha.map_or(0.0, |alpha| alpha.sample(point.x * cos + point.y * sin, point.y * cos - point.x * sin, hardness, seed))
+    };
+    let tip = alpha.filter(|alpha| *alpha != texturecraft_paint::BrushAlpha::Round).map(|_| &sample_tip as BakeTip<'_>);
+    let cage_brush = if target == BakePaintTarget::Cage && parameters.get("signedStrength").is_some() {
+        let blend = match parameters.get("blend") {
+            None => CageBlend::Add,
+            Some(blend) => match blend.as_str() {
+                Some("add") => CageBlend::Add,
+                Some("normal") => CageBlend::Normal,
+                Some("lighten") => CageBlend::Lighten,
+                _ => return Err(bad("bake.cage.paint", "blend must be add, normal, or lighten")),
+            },
+        };
+        Some(CageBrush {
+            strength: number(parameters, "signedStrength", 0.0, -1.0, 1.0)?,
+            radius,
+            hardness,
+            flow: strength,
+            spacing,
+            dabs_only,
+            blend,
+        })
+    } else {
+        None
+    };
     let size = match parameters.get("size") {
         None => DEFAULT_PAINT_SIZE_TEXELS,
         Some(_) => u64p(parameters, "size").ok_or_else(|| bad("bake.paint", "size must be an integer"))?,
@@ -139,7 +315,25 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
         BakePaintTarget::Skew => "Paint Skew Correction",
     };
 
-    let layout = session.doc.project.texture_set(texture_set)?.block_scales();
+    let set = session.doc.project.texture_set(texture_set)?;
+    let layout = set.block_scales();
+    if dabs_only && boolp(parameters, "symmetry") == Some(true) {
+        let (low, high) = session.mesh.bounds();
+        let brush = session.tool.brush.sanitized();
+        if let Some(mirror) = session.caches.get(texture_set).and_then(|cache| {
+            crate::uv_symmetry::UvMirror::new(&brush.symmetry, (low + high) * 0.5, &session.mesh, &session.bvh, &cache.gbuf, set.material)
+        }) {
+            let mut copies = Vec::new();
+            for &center in paths.iter().flatten() {
+                let stamp = texturecraft_paint::UvStamp { center, radius, angle: 0.0, flow: strength, hardness, seed: 0, source: None, clip: None };
+                let full_view = layout.view_uv(center.to_array(), center.to_array());
+                let (_, tile_scale) = layout.atlas_uv_with_scale(full_view);
+                mirror.add_copies(&stamp, radius * tile_scale, &mut copies);
+            }
+            if !copies.is_empty() { paths.push(copies.into_iter().map(|copy| copy.center).collect()); }
+        }
+    }
+
     let has_scaled_tiles = !layout.layout().2.is_empty();
     if has_scaled_tiles {
         for point in paths.iter_mut().flatten() {
@@ -147,24 +341,86 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
         }
     }
 
-    session.edit_merging(label, boolp(parameters, "continue") == Some(true), |session| {
-        // Default to the Normal map so skew edits show in the rebake
-        let first_skew = target == BakePaintTarget::Skew && !session.doc.bake_paint.contains_key(&(texture_set, target));
-        let set = session.doc.project.texture_set_mut(texture_set)?;
-        if first_skew && set.auto_rebake.is_none() {
-            set.auto_rebake = Some(BakedMap::Normal);
+    let key = (texture_set, target);
+    let continued = boolp(parameters, "continue") == Some(true);
+    let previous = session.bake_stroke.clone().filter(|previous| {
+        continued
+            && previous.key == key
+            && previous.project_id == session.project_id
+            && previous.mesh_id == session.mesh_id
+            && previous.revision == session.revision
+    });
+    let mut recorded = None;
+    let painted = session.edit_if_changed(label, previous.is_some(), |session| {
+        let first_stroke = !session.doc.bake_paint.contains_key(&key);
+        let map = session.doc.bake_paint.entry(key).or_insert_with(|| Arc::new(BakePaintMap::constant(default)));
+        let base = previous.as_ref().map_or_else(|| Arc::clone(map), |stroke| Arc::clone(&stroke.base));
+        if let Some(stroke) = &previous {
+            *map = Arc::clone(&stroke.working);
+        }
+        let first_cage_overlay = cage_brush.is_some() && !map.has_cage_overlay();
+        let signed = cage_brush.or_else(|| {
+            map.has_cage_overlay().then_some(CageBrush {
+                strength: value - 1.0,
+                radius,
+                hardness,
+                flow: strength,
+                spacing,
+                dabs_only,
+                blend: CageBlend::Normal,
+            })
+        });
+
+        let painted = if let Some(brush) = signed {
+            let map = Arc::make_mut(map);
+            let overlay_size = [map.width.max(size as u32), map.height.max(size as u32)];
+            paths.iter().try_for_each(|points| map.paint_cage_samples(points, brush, overlay_size, &layout, tip)).map(|()| map.has_cage_overlay())
+        } else {
+            if map.values.len() == 1 {
+                *map = Arc::new(map.resized(size as u32, size as u32).map_err(|error| bad("bake.paint", error.to_string()))?);
+            }
+            paths.iter().try_for_each(|points| Arc::make_mut(map).paint_samples(points, radius, [value, hardness, strength], (!dabs_only).then_some(spacing), &layout, tip)).map(|()| true)
+        }
+        .map_err(|error| bad("bake.paint", error.to_string()))?;
+
+        if !painted {
+            if first_stroke {
+                session.doc.bake_paint.remove(&key);
+            }
+            return Ok((false, false));
         }
 
-        let map = session.doc.bake_paint.entry((texture_set, target)).or_insert_with(|| Arc::new(BakePaintMap::constant(default)));
-        if map.values.len() == 1 {
-            *map = Arc::new(map.resized(size as u32, size as u32).map_err(|error| bad("bake.paint", error.to_string()))?);
+        let working = Arc::clone(map);
+        if opacity < 1.0 {
+            Arc::make_mut(map).apply_stroke_opacity(&base, opacity).map_err(|error| bad("bake.paint", error.to_string()))?;
         }
-        Arc::make_mut(map).paint_paths(&paths, radius, value, hardness, strength, &layout).map_err(|error| bad("bake.paint", error.to_string()))
+        recorded = Some((base, working));
+
+        let set = session.doc.project.texture_set_mut(texture_set)?;
+        if (first_stroke || first_cage_overlay) && set.auto_rebake.is_none() {
+            set.auto_rebake = Some(BakedMap::Normal);
+        }
+        Ok((true, true))
     })?;
+
+    if !painted {
+        return Ok(super::meshes_json(session));
+    }
+    session.bake_stroke = recorded.map(|(base, working)| BakeStroke {
+        key,
+        project_id: session.project_id,
+        mesh_id: session.mesh_id,
+        revision: session.revision,
+        base,
+        working,
+    });
 
     let region = (!has_scaled_tiles).then(|| {
         // Bilinear sampling extends each dab's reach by one paint texel
-        let paint_texel = session.doc.bake_paint.get(&(texture_set, target)).map_or(0.0, |map| 1.0 / map.width.min(map.height).max(1) as f32);
+        let paint_texel = session.doc.bake_paint.get(&(texture_set, target)).map_or(0.0, |map| {
+            let [width, height] = map.cage_overlay_size().unwrap_or([map.width, map.height]);
+            1.0 / width.min(height).max(1) as f32
+        });
         let reach = Vec2::splat(radius + paint_texel);
         let (uv_min, uv_max) = paths.iter().flatten().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(min, max), point| (min.min(*point), max.max(*point)));
         (uv_min - reach, uv_max + reach)
@@ -194,7 +450,7 @@ fn load_image_within(path: &str, budget: u64) -> Result<BakePaintMap> {
         .map_err(|_| bad("bake.paint", format!("not enough memory for a {} x {} paint map", image.width, image.height)))?;
     values.extend(image.rgba.iter().map(|pixel| ((pixel[0] + pixel[1] + pixel[2]) / 3.0).clamp(0.0, 1.0)));
 
-    Ok(BakePaintMap { width: image.width, height: image.height, values })
+    Ok(BakePaintMap::from_values(image.width, image.height, values))
 }
 
 #[cfg(target_arch = "wasm32")]

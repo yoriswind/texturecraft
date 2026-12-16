@@ -6,6 +6,7 @@ use texturecraft_core::{BakePaintTarget, BakedMap, Channel, LayerId, Project};
 use texturecraft_geom::glam::Vec2;
 use texturecraft_texel::TileImage;
 
+use super::bake_paint_data::{CAGE_COVERAGE_FORMAT, CagePaintData};
 use super::uv_layout::{MAX_UV_LAYOUT_BYTES, UV_LAYOUT_ENTRY, read_uv_layout};
 use super::{
     BakePaintData, Charged, KIND, LoadBudget, MAX_THUMBNAIL, ProjectFile, STROKE_REPLAY_ENTRY, StrokeReplayData, read_all, read_baked, read_tiles, recovery,
@@ -22,6 +23,7 @@ pub(super) enum DecodedEntry {
     Resource(String, Vec<u8>),
     BakeMesh { cage: bool, name: String, bytes: Vec<u8> },
     BakePaint((usize, BakePaintTarget), BakePaintData),
+    CageCoverage(usize, CagePaintData),
     Mesh(String, Vec<u8>),
     UvLayout(Vec<Vec2>),
     Layer((LayerId, Channel), TileImage),
@@ -78,6 +80,16 @@ pub(super) fn decode_entry(
             return bad(format!("unknown texture set in {name}"));
         }
 
+        if target == "cage_coverage" {
+            if CAGE_COVERAGE_FORMAT.is_none_or(|floor| version < floor) {
+                return bad(format!("{name} requires a newer project format"));
+            }
+            if declared_bytes > budget.remaining() {
+                return (declared_bytes, Ok(DecodedEntry::Skip));
+            }
+            return (declared_bytes, CagePaintData::read(&mut entry, declared_bytes).map(|data| DecodedEntry::CageCoverage(texture_set, data)));
+        }
+
         let target = match target {
             "cage" => BakePaintTarget::Cage,
             "skew" => BakePaintTarget::Skew,
@@ -85,7 +97,7 @@ pub(super) fn decode_entry(
         };
 
         let (bytes, result) = read_baked(&mut entry, declared_bytes, 1, budget, &name);
-        (bytes, result.map(|(width, height, values)| DecodedEntry::BakePaint((texture_set, target), BakePaintData { width, height, values })))
+        (bytes, result.map(|(width, height, values)| DecodedEntry::BakePaint((texture_set, target), BakePaintData { width, height, values, cage_overlay: None })))
     } else if let Some(ext) = name.strip_prefix("mesh.").filter(|e| !e.contains('/')) {
         let (bytes, result) = read_all(&mut entry, u64::MAX, budget, &name);
         (bytes, result.map(|data| DecodedEntry::Mesh(ext.to_string(), data)))
@@ -155,7 +167,19 @@ impl DecodedEntry {
             Self::BakeMesh { cage: true, name, bytes } => project_file.cage = Some((name, bytes)),
             Self::BakeMesh { cage: false, name, bytes } => project_file.high_poly.push((name, bytes)),
             Self::BakePaint(key, data) => {
+                if project_file.bake_paint.get(&key).is_some_and(|paint| paint.cage_overlay.is_some()) {
+                    return Err(malformed(KIND, "cage paint base cannot replace decoded coverage"));
+                }
                 project_file.bake_paint.insert(key, data);
+            }
+            Self::CageCoverage(texture_set, data) => {
+                let paint = project_file
+                    .bake_paint
+                    .get_mut(&(texture_set, BakePaintTarget::Cage))
+                    .ok_or_else(|| malformed(KIND, "cage coverage has no base cage map"))?;
+                if paint.cage_overlay.replace(data).is_some() {
+                    return Err(malformed(KIND, "duplicate cage paint coverage"));
+                }
             }
             Self::Mesh(ext, bytes) => project_file.mesh = Some((ext, bytes)),
             Self::UvLayout(layout) => project_file.mesh_uvs = Some(layout),

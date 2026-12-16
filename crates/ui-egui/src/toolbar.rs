@@ -90,6 +90,25 @@ fn other_mode_bar(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
     projection_dropdown(app, ui);
     let baking = app.ui.mode == Mode::Baking;
     ui.add_enabled_ui(baking, |ui| layout_dropdown(app, ui)).inner.on_disabled_hover_text(tr("Rendering mode shows the 3D view only"));
+    if baking && app.ui.bake_paint_brush.on {
+        ui.add(egui::Separator::default().spacing(BAR_SEPARATOR_WIDTH));
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            egui::ScrollArea::horizontal().id_salt("bake_paint_top_bar").show(ui, |ui| {
+                let before = app.ui.bake_paint_brush;
+                let mut brush = before.top_bar(ui);
+                if brush.retire_if_tool_changed(before) {
+                    app.session.finish_bake_paint_gesture();
+                }
+                app.ui.bake_paint_brush = brush;
+                if ui.selectable_label(app.session.tool.brush.symmetry.any(), tr("Symmetry")).clicked() {
+                    crate::menus::invoke(app, ui.ctx(), "ui.toggleSymmetry");
+                }
+                if ui.button(tr("Invert")).on_hover_text(app.bindings.tip(tr("Invert bake paint"), "ui.bake.invertPaint")).clicked() {
+                    crate::menus::invoke(app, ui.ctx(), "ui.bake.invertPaint");
+                }
+            });
+        });
+    }
 }
 
 /// Width of `view_buttons`, so the bar knows when to move them into the scrolling strip

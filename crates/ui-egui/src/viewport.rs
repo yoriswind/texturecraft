@@ -55,6 +55,11 @@ pub fn set_focus_picking(ctx: &egui::Context, on: bool) {
 
 /// What the views' aux texture shows: the quick mask being edited, a mesh map, the image a pending ID pick reads instead of the ID mesh map, or a mask
 fn aux_view(app: &TextureCraftApp) -> Option<crate::gpu::AuxView> {
+    if bake_amount_shown(app) {
+        let brush = app.ui.bake_paint_brush;
+        return Some(crate::gpu::AuxView::BakePaint(brush.target, (brush.amount_opacity.clamp(0.0, 1.0) * 255.0).round() as u8));
+    }
+
     match (app.session.view, app.picking_id_color) {
         _ if quick_mask_shown(app) => Some(crate::gpu::AuxView::QuickMask),
         (ViewMode::MeshMap(BakedMap::Id), Some(pick)) => Some(crate::gpu::AuxView::IdMask(pick.effect)),
@@ -104,6 +109,10 @@ pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
                 }
             }
         });
+    if app.ui.bake_paint_brush.on && !bake_painting {
+        app.ui.bake_paint_brush.retire_gesture();
+        app.session.finish_bake_paint_gesture();
+    }
     app.ui.bake_paint_brush.on = bake_painting;
     app.ui.bake_visualization.follow_bake_painting(bake_painting);
 
@@ -200,6 +209,9 @@ pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
         }
     }
 
+    if bake_painting && !ui.input(|input| input.pointer.primary_down()) {
+        app.session.finish_bake_stroke();
+    }
     sync.finish(app, ui, aux_view);
 
     // The bake bar anchors the notices and warnings above it
@@ -308,7 +320,7 @@ fn split_divider_x(app: &mut TextureCraftApp, ui: &Ui, full: Rect) -> f32 {
 /// Lowest 2D zoom, for the wheel and the divider: a tile of about 2 px, as measured in the reference app
 pub(crate) const UV_VIEW_MIN_ZOOM: f32 = texturecraft_render::UV_VIEW_MIN_ZOOM;
 
-/// Highest 2D zoom, for the wheel and the divider: about ×220 of the fit, as measured in the reference app
+/// Highest 2D zoom, for the wheel and the divider: about Ã—220 of the fit, as measured in the reference app
 pub(crate) const UV_VIEW_MAX_ZOOM: f32 = texturecraft_render::UV_VIEW_MAX_ZOOM;
 
 /// 2D view turn per point of an Alt+left drag (radians): the 3D orbit's speed
@@ -420,8 +432,9 @@ fn shade(app: &TextureCraftApp) -> Shade {
 }
 
 fn shade_for_view(app: &TextureCraftApp, texture_set_index: Option<usize>) -> Shade {
+    let amount_view = bake_amount_shown(app);
     let (view_mode, channel) = match app.session.view {
-        _ if quick_mask_shown(app) => (VIEW_MODE_AUX_TEXTURE, 0),
+        _ if amount_view || quick_mask_shown(app) => (VIEW_MODE_AUX_TEXTURE, 0),
         ViewMode::Material => (VIEW_MODE_MATERIAL, 0),
         ViewMode::Channel(selected_channel) => (VIEW_MODE_CHANNEL, selected_channel.index() as u32),
         ViewMode::MeshMap(_) | ViewMode::Mask(_) | ViewMode::Image => (VIEW_MODE_AUX_TEXTURE, 0),
@@ -444,12 +457,18 @@ fn shade_for_view(app: &TextureCraftApp, texture_set_index: Option<usize>) -> Sh
         height_to_normal,
         view_mode,
         channel,
-        wireframe: wireframe_shown(&app.ui, polygon_fill_tool),
-        wireframe_3d: wireframe_shown(&app.ui, polygon_fill_tool),
+        wireframe: if amount_view { app.ui.bake_paint_brush.amount_grid > 0.0 } else { wireframe_shown(&app.ui, polygon_fill_tool) },
+        wireframe_3d: if amount_view { app.ui.bake_paint_brush.amount_grid > 0.0 } else { wireframe_shown(&app.ui, polygon_fill_tool) },
         background: app.ui.prefs.background,
 
         // Polygon fill's own wireframe keeps its look when the user's opacity hides the switch's wireframe
-        wireframe_opacity: if app.ui.mesh_wireframe { app.ui.wireframe_opacity / 100.0 } else { POLYGON_FILL_WIREFRAME_OPACITY },
+        wireframe_opacity: if amount_view {
+            app.ui.bake_paint_brush.amount_grid
+        } else if app.ui.mesh_wireframe {
+            app.ui.wireframe_opacity / 100.0
+        } else {
+            POLYGON_FILL_WIREFRAME_OPACITY
+        },
         ..Shade::from_project(&app.session.doc.project)
     }
 }
@@ -467,9 +486,14 @@ fn shade_2d(app: &TextureCraftApp) -> Shade {
 
 /// Whether Bake mode's view list has Neutral Material picked
 pub(crate) fn neutral_shown(app: &TextureCraftApp) -> bool {
+    app.ui.mode == crate::state::Mode::Baking && !bake_amount_shown(app) && app.session.view == ViewMode::Material && app.ui.bake_visualization.neutral_shown
+        && !app.session.bake_preview_takes_view()
+}
+
+pub(crate) fn bake_amount_shown(app: &TextureCraftApp) -> bool {
     app.ui.mode == crate::state::Mode::Baking
-        && app.session.view == ViewMode::Material
-        && app.ui.bake_visualization.neutral_shown
+        && app.ui.bake_paint_brush.on
+        && app.ui.bake_paint_brush.amount_view
         && !app.session.bake_preview_takes_view()
 }
 
@@ -511,7 +535,7 @@ fn gpu_report_toasts(app: &mut TextureCraftApp, reports: crate::gpu::GpuReports)
         }
         let text = match sets.as_slice() {
             [one] => trf(
-                "Not enough GPU memory to show texture set \"{name}\" fully: lower the Texture resolution in Display Settings › Render settings. Painting and export are not affected.",
+                "Not enough GPU memory to show texture set \"{name}\" fully: lower the Texture resolution in Display Settings â€º Render settings. Painting and export are not affected.",
                 &[("name", one)],
             ),
             many => {
@@ -524,7 +548,7 @@ fn gpu_report_toasts(app: &mut TextureCraftApp, reports: crate::gpu::GpuReports)
                     list.push_str(", ...");
                 }
                 trf(
-                    "Not enough GPU memory to show {count} texture sets fully ({names}): lower the Texture resolution in Display Settings › Render settings. Painting and export are not affected.",
+                    "Not enough GPU memory to show {count} texture sets fully ({names}): lower the Texture resolution in Display Settings â€º Render settings. Painting and export are not affected.",
                     &[("count", &many.len()), ("names", &list)],
                 )
             }
@@ -923,8 +947,8 @@ fn line_anchor_screen(app: &TextureCraftApp, rect: Rect) -> Option<Vec2> {
     Some(Vec2::new(screen.x - rect.left(), screen.y - rect.top()))
 }
 
-/// Alt+Shift+left drag: orbit in 90° steps. The drag's own yaw and pitch follow the pointer; the
-/// camera takes the nearest step, with the pitch held inside the orbit's ±89° limit.
+/// Alt+Shift+left drag: orbit in 90Â° steps. The drag's own yaw and pitch follow the pointer; the
+/// camera takes the nearest step, with the pitch held inside the orbit's Â±89Â° limit.
 fn snapped_orbit(app: &mut TextureCraftApp, delta: egui::Vec2) {
     let step = std::f32::consts::FRAC_PI_2;
     let limit = 89f32.to_radians();
@@ -1171,6 +1195,16 @@ fn view_3d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     // Dismissing the colour picker must leave paint and projections untouched
     let picker = crate::color_picker::blocks_view_press(ui.ctx());
     let popup = app.properties_popup.is_some() || crate::layer_pick_list::blocks_view_input(app) || rail_popup || picker;
+    let bake_painting = app.ui.mode == crate::state::Mode::Baking && app.ui.bake_paint_brush.on;
+    let tip_panel = bake_painting && !reserved && bake_tip_panel(app, &response);
+    if bake_painting && !tip_panel && !popup && !focus_pick && !reserved && !navigating && !holding && !adjusting {
+        let hit = |app: &TextureCraftApp, pointer| {
+            app.session.pick(local(pointer), app.session.viewport).filter(|hit| app.session.texture_set_of_material(hit.material) == Some(app.session.ts()))
+        };
+        if app.ui.bake_paint_brush.filling {
+            bake_fill_input(app, ui, &response, |app, pointer| hit(app, pointer).map(|hit| hit.tri));
+        }
+    }
 
     // A pending ID color pick or eyedropper takes the next click instead of the brush
     let picking = app.picking_id_color.is_some() || app.picking_color.is_some();
@@ -1342,7 +1376,11 @@ fn view_3d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
         camera: app.session.camera,
         shade: Shade { highlight: drop_highlight(app, ui, &response), set_hover, ..shade_for_view(app, None) },
         visible: app.session.doc.project.texture_sets.iter().map(|texture_set| texture_set.visible).collect(),
-        overlay: crate::symmetry::scene_overlay(app, ui, rect),
+        overlay: {
+            let mut overlay = crate::symmetry::scene_overlay(app, ui, rect);
+            overlay.extend(crate::bake_scene::skew_overlay(app, ui));
+            overlay
+        },
     };
     add_callback(app, ui, rect, frame, sync);
     polygon_fill_box_overlay(ui, rect, fill_box);
@@ -1439,7 +1477,7 @@ const QUICK_MASK_NOTICE_COLOR: Color32 = Color32::from_rgb(0xe8, 0x6a, 0x6a);
 /// What bake mode's 3D view draws besides the low poly (nothing in the other modes)
 fn bake_visualization(app: &TextureCraftApp) -> Option<texturecraft_render::BakeVisualization> {
     // Setup meshes can cover the low-poly map preview; keep the switches for when setup resumes
-    if app.ui.mode != crate::state::Mode::Baking || app.session.bake_preview_takes_view() {
+    if app.ui.mode != crate::state::Mode::Baking || app.session.bake_preview_takes_view() || bake_amount_shown(app) {
         return None;
     }
 
@@ -1615,7 +1653,7 @@ fn stored_surface(app: &TextureCraftApp, ui: &Ui, eid: texturecraft_engine::core
     ui.memory_mut(|memory| memory.caches.cache::<PathSurfaceCache>().get(&app.session, eid, index))
 }
 
-/// The point of the segment `a`–`b` nearest to `p`
+/// The point of the segment `a`â€“`b` nearest to `p`
 fn closest_on_line(a: Pos2, b: Pos2, p: Pos2) -> Pos2 {
     let ab = b - a;
     let t = if ab.length_sq() > 0.0 { ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
@@ -2263,7 +2301,7 @@ fn brush_readout(app: &TextureCraftApp, ui: &Ui, response: &egui::Response, adju
     let text = if right_drag {
         format!("{} {:.1}   {} {:.0}", tr("Size"), brush.size / 0.25 * 100.0, tr("Hardness"), brush.hardness * 100.0)
     } else {
-        format!("{} {:.0}   {} {:.0}°", tr("Flow"), brush.flow * 100.0, tr("Angle"), brush.angle)
+        format!("{} {:.0}   {} {:.0}Â°", tr("Flow"), brush.flow * 100.0, tr("Angle"), brush.angle)
     };
 
     let tokens = Tokens::get(ui.ctx());
@@ -2583,8 +2621,13 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     }
 
     let bake_paint_on = app.ui.mode == crate::state::Mode::Baking && app.ui.bake_paint_brush.on && !navigating_left;
-    if bake_paint_on {
-        bake_paint_input(app, ui, &response, &to_uv);
+    let tip_panel = bake_paint_on && !clone_held && bake_tip_panel(app, &response);
+    if bake_paint_on && !tip_panel {
+        if app.ui.bake_paint_brush.filling {
+            bake_fill_input(app, ui, &response, |app, pointer| app.session.fill_triangle_in_view(view_map.to_uv(pointer)).ok());
+        } else {
+            bake_paint_input(app, ui, &response, false, |_, pointer| Some(to_uv(pointer)));
+        }
     }
 
     crate::properties_popup::open_on_right_click(app, ui, &response, rect, clone_held);
@@ -2631,7 +2674,7 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     } else if painting {
         paint_2d_input(app, ui, &response, (line, snap), &to_uv, &to_screen);
     }
-    if response.double_clicked() && !(painting && path_tool) {
+    if response.double_clicked() && !bake_paint_on && !(painting && (path_tool || brush_tool(app.session.tool.tool) || app.session.tool.tool == Tool::PolygonFill)) && !clone_held && !picking_id_color {
         app.ui.uv_zoom = 1.0;
         app.ui.uv_pan = [0.0, 0.0];
         app.ui.uv_rotation = 0.0;
@@ -2711,9 +2754,13 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     }
 
     if app.ui.mode == crate::state::Mode::Baking {
-        bake_paint_overlay(app, ui, &painter, &layout, &|u, v| view_map.to_screen(u, v));
-        if bake_paint_on && let Some(hover) = response.hover_pos() {
-            let radius = (view_map.to_screen(app.ui.bake_paint_brush.radius, 0.0) - view_map.to_screen(0.0, 0.0)).length().max(BAKE_PAINT_CURSOR_MIN_RADIUS);
+        if !bake_amount_shown(app) {
+            bake_paint_overlay(app, ui, &painter, &layout, &|u, v| view_map.to_screen(u, v));
+        }
+        if bake_paint_on && !app.ui.bake_paint_brush.filling && let Some(hover) = response.hover_pos() {
+            let radius = (view_map.to_screen(app.ui.bake_paint_brush.dab_radius(pen_pressure(ui)), 0.0) - view_map.to_screen(0.0, 0.0))
+                .length()
+                .max(BAKE_PAINT_CURSOR_MIN_RADIUS);
             painter.circle_stroke(hover, radius, Stroke::new(BAKE_PAINT_CURSOR_STROKE, Color32::from_white_alpha(BAKE_PAINT_CURSOR_ALPHA)));
         }
     }
@@ -2855,21 +2902,139 @@ fn paint_2d_input(
     }
 }
 
-/// Paint the cage or skew map under the pointer in the 2D view
-fn bake_paint_input(app: &mut TextureCraftApp, ui: &Ui, resp: &egui::Response, to_uv: &dyn Fn(egui::Pos2) -> Vec2) {
-    let last = ui.scope_id().with(("bake_paint_last", app.session.ts(), app.ui.bake_paint_brush.target as u8));
-    let started = resp.drag_started_by(PointerButton::Primary) || resp.clicked_by(PointerButton::Primary);
-    if !(started || resp.dragged_by(PointerButton::Primary)) {
+fn bake_tip_panel(app: &mut TextureCraftApp, response: &egui::Response) -> bool {
+    response.context_menu(|ui| app.ui.bake_paint_brush.tip_panel(ui)).is_some()
+}
+
+#[derive(Clone, Copy)]
+struct BakeFillEdit {
+    triangle: u32,
+    revision: u64,
+    gesture_generation: u64,
+    strength: f32,
+    pointer: Pos2,
+}
+
+impl BakeFillEdit {
+    fn is_current(self, revision: u64, gesture_generation: u64) -> bool {
+        self.revision == revision && self.gesture_generation == gesture_generation
+    }
+}
+
+fn bake_fill_input(
+    app: &mut TextureCraftApp,
+    ui: &Ui,
+    response: &egui::Response,
+    triangle_at: impl Fn(&TextureCraftApp, Pos2) -> Option<u32>,
+) {
+    let brush = app.ui.bake_paint_brush;
+    let id = response.id.with(("bake_fill", app.session.project_id, app.session.ts(), brush.target as u8, brush.fill_scope as u8));
+    if response.clicked_by(PointerButton::Primary)
+        && let Some(pointer) = response.interact_pointer_pos()
+        && let Some(triangle) = triangle_at(app, pointer)
+    {
+        let (command, parameters) = brush.fill_command(triangle, brush.value, false);
+        if let Some(revision) = app.run(command, parameters).and_then(|value| value.get("revision").and_then(serde_json::Value::as_u64)) {
+            ui.data_mut(|data| {
+                data.insert_temp(id, BakeFillEdit { triangle, revision, gesture_generation: brush.gesture_generation, strength: brush.value, pointer });
+            });
+        }
+    }
+
+    let Some(mut fill) = ui
+        .data(|data| data.get_temp::<BakeFillEdit>(id))
+        .filter(|fill| fill.is_current(app.session.revision, brush.gesture_generation))
+    else {
+        return;
+    };
+    egui::Area::new(id.with("strength")).order(egui::Order::Foreground).fixed_pos(fill.pointer + vec2(14.0, 12.0)).constrain_to(response.rect).show(ui.ctx(), |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            if ui.add(egui::Slider::new(&mut fill.strength, brush.fill_strength()).text(tr("Strength"))).changed() {
+                let (command, parameters) = brush.fill_command(fill.triangle, fill.strength, true);
+                if let Some(revision) = app.run(command, parameters).and_then(|value| value.get("revision").and_then(serde_json::Value::as_u64)) {
+                    fill.revision = revision;
+                    ui.data_mut(|data| data.insert_temp(id, fill));
+                }
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn leaving_and_returning_to_fill_retires_an_edit_at_the_same_document_revision() {
+    let mut brush = crate::bake_mode::BakePaintBrush { filling: true, ..Default::default() };
+    let fill = BakeFillEdit { triangle: 0, revision: 43, gesture_generation: brush.gesture_generation, strength: 0.3, pointer: Pos2::ZERO };
+    assert!(fill.is_current(43, brush.gesture_generation));
+
+    let before = brush;
+    brush.filling = false;
+    assert!(brush.retire_if_tool_changed(before));
+    let before = brush;
+    brush.filling = true;
+    assert!(brush.retire_if_tool_changed(before));
+    assert!(!fill.is_current(43, brush.gesture_generation));
+}
+
+#[derive(Clone, Default)]
+struct BakePaintGesture {
+    previous: Option<[f32; 2]>,
+    pointer: Option<Pos2>,
+    applied: bool,
+}
+
+fn bake_paint_input(
+    app: &mut TextureCraftApp,
+    ui: &Ui,
+    response: &egui::Response,
+    projected: bool,
+    to_uv: impl Fn(&TextureCraftApp, egui::Pos2) -> Option<Vec2>,
+) {
+    let brush = app.ui.bake_paint_brush;
+    let id = response.id.with(("bake_paint_gesture", app.session.ts(), brush.gesture_generation));
+    let started = response.drag_started_by(PointerButton::Primary) || response.clicked_by(PointerButton::Primary);
+    if !(started || response.dragged_by(PointerButton::Primary)) {
         return;
     }
 
-    let Some(p) = resp.interact_pointer_pos() else { return };
-    let uv = to_uv(p);
-    let previous: Option<[f32; 2]> = if started { None } else { ui.data(|d| d.get_temp(last)) };
-    let points: Vec<[f32; 2]> = previous.into_iter().chain([[uv.x, uv.y]]).collect();
-    if bake_brush::paint(app, &[points], !started) {
-        ui.data_mut(|d| d.insert_temp(last, [uv.x, uv.y]));
+    let mut gesture = if started { BakePaintGesture::default() } else { ui.data(|data| data.get_temp(id)).unwrap_or_default() };
+    let Some(pointer) = response.interact_pointer_pos() else { return };
+    let pressure = pen_pressure(ui);
+    let symmetry = app.session.tool.brush.symmetry.any();
+    let dabs = projected || symmetry;
+    let points = if dabs {
+        // Sample real 3D hits or mirrorable 2D dabs. Never bridge packed UV gaps in the 3D view.
+        let previous = gesture.pointer.replace(pointer);
+        let from = previous.unwrap_or(pointer);
+        let step = (brush.radius * response.rect.height() * brush.spacing).clamp(1.0, 8.0);
+        let count = if previous == Some(pointer) { 0 } else { ((pointer - from).length() / step).ceil().clamp(1.0, 1024.0) as u32 };
+        (1..=count)
+            .filter_map(|index| to_uv(app, from + (pointer - from) * (index as f32 / count as f32)))
+            .map(|uv| uv.to_array())
+            .collect::<Vec<_>>()
+    } else if let Some(uv) = to_uv(app, pointer) {
+        gesture.previous.replace(uv.to_array()).into_iter().chain([uv.to_array()]).collect()
+    } else {
+        gesture.previous = None;
+        Vec::new()
+    };
+
+    if pressure > 0.0 && !points.is_empty() {
+        let angle = if brush.alignment == texturecraft_engine::paint::Alignment::Camera {
+            to_uv(app, pointer)
+                .zip(to_uv(app, pointer + vec2(2.0, 0.0)))
+                .map(|(start, end)| end - start)
+                .filter(|delta| delta.is_finite() && delta.length() < brush.radius)
+                .map_or(0.0, |delta| delta.y.atan2(delta.x))
+        } else {
+            0.0
+        };
+        let (command, parameters) = brush.stroke_command(points, pressure, (dabs, symmetry, angle), gesture.applied);
+        if app.run(command, parameters).is_some() {
+            gesture.applied = true;
+        }
     }
+    ui.data_mut(|data| data.insert_temp(id, gesture));
 }
 
 /// The skew map as a translucent orange layer over the UV square from `top_left` to `bottom_right`.
@@ -2880,7 +3045,7 @@ fn bake_paint_overlay(
     layout: &texturecraft_engine::core::BlockScales,
     to_screen: &dyn Fn(f32, f32) -> egui::Pos2,
 ) {
-    let Some(k) = app.session.doc.bake_paint.get(&(app.session.ts(), app.ui.bake_paint_brush.target)).filter(|k| k.values.len() > 1) else { return };
+    let Some(k) = app.session.doc.bake_paint.get(&(app.session.ts(), app.ui.bake_paint_brush.target)) else { return };
 
     let key = (app.session.revision, std::sync::Arc::as_ptr(k) as usize);
     let id = ui.scope_id().with("bake_paint_overlay_texture");
@@ -2889,17 +3054,22 @@ fn bake_paint_overlay(
         Some((c, t)) if c == key => t,
         _ => {
             // At most 256 texels a side: the overlay is a guide, not the map
-            let (w, h) = (k.width as usize, k.height as usize);
-            let (ow, oh) = (w.min(256), h.min(256));
+            let [width, height] = k.cage_overlay_size().unwrap_or([k.width, k.height]);
+            let (ow, oh) = (width.clamp(1, 256) as usize, height.clamp(1, 256) as usize);
             let mut rgba = Vec::with_capacity(ow * oh * 4);
             for y in 0..oh {
                 for x in 0..ow {
-                    let v = k.values.get((y * h / oh) * w + x * w / ow).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-                    let v = match app.ui.bake_paint_brush.target {
-                        texturecraft_engine::core::BakePaintTarget::Skew => v,
-                        texturecraft_engine::core::BakePaintTarget::Cage => 1.0 - v,
+                    let uv = Vec2::new((x as f32 + 0.5) / ow as f32, (y as f32 + 0.5) / oh as f32);
+                    let amount = k.sample(uv);
+                    let color = match app.ui.bake_paint_brush.target {
+                        texturecraft_engine::core::BakePaintTarget::Skew => [255, 140, 40, (amount * 170.0) as u8],
+                        texturecraft_engine::core::BakePaintTarget::Cage => {
+                            let strength = amount - 1.0;
+                            let alpha = (strength.abs() * 170.0) as u8;
+                            if strength >= 0.0 { [64, 202, 107, alpha] } else { [84, 151, 255, alpha] }
+                        }
                     };
-                    rgba.extend_from_slice(&[255, 140, 40, (v * 170.0) as u8]);
+                    rgba.extend_from_slice(&color);
                 }
             }
             let tex = ui.ctx().load_texture("bake_paint_overlay", egui::ColorImage::from_rgba_unmultiplied([ow, oh], &rgba), egui::TextureOptions::NEAREST);

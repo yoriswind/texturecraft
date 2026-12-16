@@ -28,7 +28,7 @@ mod tests {
 
     #[test]
     fn maps_sample_bilinearly_and_bad_ones_are_refused() {
-        let map = BakePaintMap { width: 2, height: 1, values: vec![0.0, 1.0] };
+        let map = BakePaintMap::from_values(2, 1, vec![0.0, 1.0]);
         assert!(map.validate().is_ok());
         assert!(
             map.sample(Vec2::new(0.0, 0.5)).abs() < 1e-6
@@ -37,10 +37,10 @@ mod tests {
         );
         assert!(map.sample(Vec2::new(-3.0, 9.0)).is_finite() && map.sample(Vec2::new(f32::NAN, 0.0)) == 0.0);
         for bad in [
-            BakePaintMap { values: vec![0.0], ..map.clone() },
-            BakePaintMap { width: 0, values: vec![], ..map.clone() },
-            BakePaintMap { values: vec![0.0, f32::NAN], ..map.clone() },
-            BakePaintMap { width: u32::MAX, height: u32::MAX, ..map.clone() },
+            BakePaintMap::from_values(2, 1, vec![0.0]),
+            BakePaintMap::from_values(0, 1, vec![]),
+            BakePaintMap::from_values(2, 1, vec![0.0, f32::NAN]),
+            BakePaintMap::from_values(u32::MAX, u32::MAX, map.values.clone()),
         ] {
             assert!(bad.validate().is_err());
         }

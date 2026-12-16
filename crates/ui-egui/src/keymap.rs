@@ -121,6 +121,7 @@ const LISTED_SHORTCUTS: &[ShortcutListEntry] = &[
     ShortcutListEntry::new("viewport.frame", "Show entire mesh/path", Some("F")),
     ShortcutListEntry::new("camera.next", "Select next camera", None),
     ShortcutListEntry::new("camera.previous", "Select previous camera", None),
+    ShortcutListEntry::new("ui.bake.invertPaint", "Invert bake paint", Some("X")),
     ShortcutListEntry::new("ui.brush.smaller", "Decrease brush size", Some("OpenBracket")),
     ShortcutListEntry::new("ui.brush.larger", "Increase brush size", Some("CloseBracket")),
     ShortcutListEntry::new("ui.selectAllLayers", "Select all visible layer rows", None),
@@ -308,6 +309,7 @@ fn yields_to_saved(id: &str) -> bool {
         || id.starts_with("ui.hold.")
         || id.starts_with("viewport.quickMask.")
         || id.starts_with("tool.clone.")
+        || id == "ui.bake.invertPaint"
         || matches!(id, "ui.soloTextureSet" | "ui.toggleSymmetry" | "ui.toggleLazy" | "ui.brush.smaller" | "ui.brush.larger" | "file.close" | "ui.quit")
 }
 

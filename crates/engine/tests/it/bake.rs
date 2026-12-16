@@ -599,7 +599,7 @@ fn the_skew_map_is_saved_with_the_project() {
 
     // Invalid saved skew is skipped without preventing project load
     let mut pf = s.project_file();
-    pf.bake_paint.insert((0, texturecraft_core::BakePaintTarget::Skew), texturecraft_formats::BakePaintData { width: 1, height: 1, values: vec![f32::NAN] });
+    pf.bake_paint.insert((0, texturecraft_core::BakePaintTarget::Skew), texturecraft_formats::BakePaintData { width: 1, height: 1, values: vec![f32::NAN], cage_overlay: None });
     let opened = Session::from_project_file(pf).unwrap();
     assert!(
         !opened.doc.bake_paint.contains_key(&(0, texturecraft_core::BakePaintTarget::Skew))
@@ -725,6 +725,69 @@ fn cage_paint_is_scoped_saved_and_undoable() {
     execute(&mut session, "edit.redo", &Value::Null).unwrap();
     assert_eq!(session.doc.bake_paint[&key], painted);
     execute(&mut session, "bake.cage.reset", &json!({"ts": 1})).unwrap();
+    assert!(!session.doc.bake_paint.contains_key(&key));
+}
+
+#[test]
+fn a_signed_cage_stroke_adds_reach_and_undo_restores_the_legacy_state() {
+    use texturecraft_core::BakePaintTarget;
+    use texturecraft_geom::glam::Vec2;
+
+    let mut session = plane_session();
+    let key = (0, BakePaintTarget::Cage);
+    execute(
+        &mut session,
+        "bake.cage.paint",
+        &json!({"points": [[0.5, 0.5]], "radius": 0.2, "signedStrength": 1.0, "size": 32}),
+    )
+    .unwrap();
+
+    assert!(session.doc.bake_paint[&key].sample(Vec2::splat(0.5)) > 1.0);
+    assert_eq!(session.doc.project.texture_sets[0].auto_rebake, Some(BakedMap::Normal));
+    assert!(session.to_project_bytes().is_err(), "the old archive format must refuse authored coverage");
+    session.undo().unwrap();
+    assert!(!session.doc.bake_paint.contains_key(&key));
+    assert_eq!(session.doc.project.texture_sets[0].auto_rebake, None);
+    assert!(session.to_project_bytes().is_ok());
+}
+
+#[test]
+fn adjusting_a_bake_fill_replaces_the_last_fill_as_one_step() {
+    use texturecraft_engine::core::BakePaintTarget;
+    use texturecraft_geom::glam::Vec2;
+
+    let mut session = plane_session();
+    let key = (0, BakePaintTarget::Cage);
+    execute(&mut session, "bake.cage.fill", &json!({"triangle": 0, "scope": "part", "strength": 0.75})).unwrap();
+    let stronger = session.doc.bake_paint[&key].sample(Vec2::splat(0.5));
+    execute(&mut session, "bake.cage.fill", &json!({"triangle": 0, "scope": "part", "strength": 0.2, "adjust": true})).unwrap();
+    let adjusted = session.doc.bake_paint[&key].sample(Vec2::splat(0.5));
+    assert!(adjusted > 1.0 && adjusted < stronger);
+
+    let revision = session.revision;
+    session.finish_bake_paint_gesture();
+    assert_eq!(session.revision, revision);
+    assert!(execute(&mut session, "bake.cage.fill", &json!({"triangle": 0, "scope": "part", "strength": -1, "adjust": true})).is_err());
+    session.undo().unwrap();
+    assert!(!session.doc.bake_paint.contains_key(&key));
+}
+
+#[test]
+fn cage_stroke_opacity_survives_overlapping_dabs_and_continuation() {
+    use texturecraft_engine::core::BakePaintTarget;
+    use texturecraft_geom::glam::Vec2;
+
+    let mut session = plane_session();
+    let key = (0, BakePaintTarget::Cage);
+    let stroke = |continued| {
+        json!({"points": [[0.5, 0.5]], "radius": 0.25, "signedStrength": 1.0, "size": 32, "strokeOpacity": 0.4, "continue": continued})
+    };
+    execute(&mut session, "bake.cage.paint", &stroke(false)).unwrap();
+    execute(&mut session, "bake.cage.paint", &stroke(true)).unwrap();
+
+    let amount = session.doc.bake_paint[&key].sample(Vec2::splat(0.5));
+    assert!((amount - 1.4).abs() < 1e-5);
+    session.undo().unwrap();
     assert!(!session.doc.bake_paint.contains_key(&key));
 }
 

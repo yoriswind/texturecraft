@@ -289,11 +289,20 @@ fn remap_bake_paint(
         values.par_chunks_mut(width as usize).enumerate().for_each(|(y, row)| {
             for (x, value) in row.iter_mut().enumerate() {
                 if let Some(uv) = map([(x as f32 + 0.5) / width as f32, (y as f32 + 0.5) / height as f32]) {
-                    *value = painted.sample(texturecraft_geom::glam::Vec2::from_array(uv));
+                    *value = painted.sample_legacy(texturecraft_geom::glam::Vec2::from_array(uv));
                 }
             }
         });
-        *painted = Arc::new(BakePaintMap { width, height, values });
+        let mut remapped = BakePaintMap::from_values(width, height, values);
+        if painted.has_cage_overlay() {
+            let [width, height] = painted.cage_overlay_size().unwrap_or([painted.width, painted.height]);
+            let (width, height) = remapped_size((width, height), old, new)
+                .ok_or_else(|| bad("textureSet.uvTiles", "painted cage overlay would be wider than its size can record"))?;
+            remapped
+                .copy_cage_overlay_from(painted, [width, height], |uv| map(uv.to_array()).map(texturecraft_geom::glam::Vec2::from_array))
+                .map_err(|error| bad("textureSet.uvTiles", error.to_string()))?;
+        }
+        *painted = Arc::new(remapped);
     }
 
     Ok(())

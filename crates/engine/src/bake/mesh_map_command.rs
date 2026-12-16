@@ -435,8 +435,12 @@ impl Session {
                 continue;
             }
 
-            let map = BakePaintMap { width: data.width, height: data.height, values: data.values };
-            match map.validate() {
+            let mut map = BakePaintMap::from_values(data.width, data.height, data.values);
+            let validated = map.validate().and_then(|()| match data.cage_overlay {
+                Some(overlay) => map.restore_cage_overlay(overlay.size, overlay.inverted, overlay.tiles),
+                None => Ok(()),
+            });
+            match validated {
                 Ok(()) => {
                     self.doc.bake_paint.insert(key, Arc::new(map));
                 }

@@ -3,7 +3,7 @@ use crate::{BakeError, BakeRequest, MeshExtent};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use texturecraft_geom::glam::Vec3;
-use texturecraft_geom::surface_at;
+use texturecraft_geom::{NO_TRI, UvGBuffer, surface_at};
 
 /// Barycentric coordinates of a triangle's three corners
 pub(crate) const CORNERS: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
@@ -88,6 +88,28 @@ impl CageShell {
         };
 
         Ok(CageShell { positions, starts, edges: sorted(edge_corners), missing_seams: sorted(seam_corners), cage_units: ray_frame.cage_units })
+    }
+
+    /// Low-poly positions, actual transfer directions, and skew paint amounts on a bounded UV grid.
+    pub fn skew_vectors(request: &BakeRequest<'_>, density: u32) -> Result<Vec<(Vec3, Vec3, f32)>, BakeError> {
+        let density = density.clamp(4, 36);
+        let buffer = UvGBuffer::try_new(request.mesh, request.material, density, density)
+            .map_err(|error| BakeError::Invalid(error.to_string()))?;
+        let frame = RayFrame::new(request, MeshExtent::of(request.mesh)?)?;
+        Ok(buffer
+            .tri
+            .into_iter()
+            .zip(buffer.bary)
+            .filter_map(|(triangle, [u, v])| {
+                if triangle == NO_TRI {
+                    return None;
+                }
+                let surface = surface_at(request.mesh, triangle, u, v)?;
+                let (direction, _, _) = frame.start(&surface, [u, v]).span(1.0, 0.0);
+                let strength = request.skew.map_or(0.0, |paint| paint.sample(surface.uv));
+                Some((surface.pos, direction, strength))
+            })
+            .collect())
     }
 
     /// Each corner's cage position at `max_frontal`, the setting before relative-to-bounding-box scaling

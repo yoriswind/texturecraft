@@ -38,6 +38,11 @@ impl Session {
     /// Fill the triangle at a position in the full-size 2D view grid.
     pub fn polygon_fill_view_uv(&mut self, uv: Vec2) -> Result<usize> {
         self.refuse_while_baking()?;
+        let triangle = self.fill_triangle_in_view(uv)?;
+        self.fill_group_of(triangle)
+    }
+
+    pub fn fill_triangle_in_view(&self, uv: Vec2) -> Result<u32> {
         let set = self.doc.project.texture_set(self.ts())?;
         let cache = self.caches.get(self.ts()).ok_or_else(|| EngineError::Other("texture set not ready".into()))?;
         let layout = &cache.composite.block_scales;
@@ -70,9 +75,7 @@ impl Session {
         } else {
             hit
         };
-        let triangle = triangle.ok_or_else(|| EngineError::Other("nothing under the cursor".into()))?;
-
-        self.fill_group_of(triangle)
+        triangle.ok_or_else(|| EngineError::Other("nothing under the cursor".into()))
     }
 
     /// Fill what the box between viewport pixels `corner` and `opposite` selects (one undo step)
@@ -223,12 +226,22 @@ impl Session {
 
     /// The triangles the current fill mode fills together, for `material`
     fn fill_partition(&self, material: usize) -> TrianglePartition {
-        match self.tool.fill_mode {
+        self.fill_partition_for(material, self.tool.fill_mode)
+    }
+
+    fn fill_partition_for(&self, material: usize, mode: FillMode) -> TrianglePartition {
+        match mode {
             FillMode::Triangle => TrianglePartition::new(&self.mesh, material, |_, _| Vec::<u32>::new()),
             FillMode::Polygon => TrianglePartition::new(&self.mesh, material, polygon_edges),
             FillMode::UvIsland => TrianglePartition::uv_islands(&self.mesh, material),
             FillMode::Mesh => TrianglePartition::new(&self.mesh, material, position_edges),
         }
+    }
+
+    pub(crate) fn bake_fill_triangles(&self, material: usize, triangle: u32, mode: FillMode) -> BTreeSet<u32> {
+        let groups = self.fill_partition_for(material, mode);
+        let triangles = groups.group(triangle).unwrap_or_default().iter().copied().collect();
+        self.with_symmetry_copies(&groups, triangles)
     }
 
     /// Fill the fill-mode group holding `triangle` and its symmetry copies (one undo step)

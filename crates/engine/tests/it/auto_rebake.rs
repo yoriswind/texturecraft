@@ -228,9 +228,6 @@ fn a_failed_bake_keeps_the_painted_box_of_the_sets_it_rolled_back() {
 fn the_first_skew_stroke_turns_auto_rebake_on_for_the_normal_map_once() {
     let mut session = super::bake::leaning_session(true);
     let stroke = json!({ "points": [[0.5, 0.5]], "radius": 0.05, "size": 64 });
-    execute(&mut session, "bake.cage.paint", &stroke).unwrap();
-    assert_eq!(session.doc.project.texture_sets[0].auto_rebake, None, "cage painting leaves it alone");
-
     execute(&mut session, "bake.skew.paint", &stroke).unwrap();
     assert_eq!(session.doc.project.texture_sets[0].auto_rebake, Some(BakedMap::Normal));
     execute(&mut session, "edit.undo", &json!({})).unwrap();

@@ -58,7 +58,14 @@ fn prepare_archive<Bytes>(archive: &mut ProjectFile<Bytes, Bytes>, uv_source: Op
     archive.mesh_uvs = uv_source.map(texturecraft_formats::mesh_import::corner_uvs);
     archive.bake_paint = bake_paint
         .iter()
-        .map(|(key, map)| (*key, texturecraft_formats::BakePaintData { width: map.width, height: map.height, values: map.values.clone() }))
+        .map(|(key, map)| {
+            let cage_overlay = map.has_cage_overlay().then(|| texturecraft_formats::CagePaintData {
+                size: map.cage_overlay_size().unwrap_or([map.width, map.height]),
+                inverted: map.cage_inverted(),
+                tiles: map.cage_overlay_tiles().collect(),
+            });
+            (*key, texturecraft_formats::BakePaintData { width: map.width, height: map.height, values: map.values.clone(), cage_overlay })
+        })
         .collect();
 }
 

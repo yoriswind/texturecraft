@@ -319,16 +319,36 @@ fn paint_button(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, target
             };
         }
         brush.target = target;
+        brush.erasing = false;
+        brush.filling = false;
+        brush.amount_view = false;
     }
     if brush.on && brush.target == target {
         sheet.indented(|sheet| {
             number(sheet, tr("Radius"), &mut brush.radius, BRUSH_RADIUS, 3, false);
-            number(sheet, tr("Value"), &mut brush.value, 0.0..=1.0, 2, false);
+            if target == BakePaintTarget::Cage {
+                use super::bake_paint_brush::CagePaintBlend;
+                number(sheet, tr("Strength"), &mut brush.value, -1.0..=1.0, 2, false);
+                egui::ComboBox::from_label(tr("Blend mode")).selected_text(tr(brush.cage_blend.label())).show_ui(sheet.ui, |ui| {
+                    for mode in [CagePaintBlend::Add, CagePaintBlend::Normal, CagePaintBlend::Lighten] {
+                        ui.selectable_value(&mut brush.cage_blend, mode, tr(mode.label()));
+                    }
+                });
+            } else {
+                number(sheet, tr("Value"), &mut brush.value, 0.0..=1.0, 2, false);
+                number(sheet, tr("Vector length"), &mut brush.vector_length, 0.0..=0.1, 3, false);
+                sheet.ui.add(egui::Slider::new(&mut brush.vector_density, 4..=36).text(tr("Vector density")));
+                number(sheet, tr("Vector opacity"), &mut brush.vector_opacity, 0.0..=1.0, 2, false);
+            }
             number(sheet, tr("Hardness"), &mut brush.hardness, 0.0..=1.0, 2, false);
+            if brush.amount_view {
+                number(sheet, tr("Paint amount opacity"), &mut brush.amount_opacity, 0.0..=1.0, 2, false);
+                number(sheet, tr("Grid opacity"), &mut brush.amount_grid, 0.0..=1.0, 2, false);
+            }
         });
-        if app.ui.layout == crate::state::ViewLayout::Only3D {
-            app.ui.layout = crate::state::ViewLayout::Split;
-        }
+    }
+    if brush.retire_if_tool_changed(app.ui.bake_paint_brush) {
+        app.session.finish_bake_paint_gesture();
     }
     app.ui.bake_paint_brush = brush;
 }

@@ -22,6 +22,7 @@ mod merged_high;
 mod mesh_map_command;
 mod model_patch;
 mod paint_command;
+pub(crate) use paint_command::{BakeFill, BakeStroke};
 mod painted_region;
 #[cfg(not(target_arch = "wasm32"))]
 mod prepared_cache;

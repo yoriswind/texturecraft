@@ -604,6 +604,8 @@ pub struct Session {
     pub(crate) low_material_file_fingerprint: std::sync::OnceLock<u64>,
     /// Skew and cage strokes so far
     pub(crate) painted_strokes: u64,
+    pub(crate) bake_fill: Option<crate::bake::BakeFill>,
+    pub(crate) bake_stroke: Option<crate::bake::BakeStroke>,
     pub bvh: Arc<Bvh>,
     /// Original mesh file (saved inside the project); None for built-in meshes.
     pub mesh_source: Option<(String, Arc<Vec<u8>>)>,
@@ -736,6 +738,8 @@ impl Session {
             bake_distance_limits: Default::default(),
             low_material_file_fingerprint: Default::default(),
             painted_strokes: 0,
+            bake_fill: None,
+            bake_stroke: None,
             mesh,
             bvh: Arc::new(bvh),
             mesh_source: mesh_source.map(|(extension, bytes)| (extension, Arc::new(bytes))),
@@ -1045,6 +1049,7 @@ impl Session {
 
     /// [`Session::record`] for a change whose tiles the caller already marked for recompositing
     pub(crate) fn push_step(&mut self, label: &str, before: Document, merge: bool) {
+        self.finish_bake_paint_gesture();
         // Another change during a new path's preview makes the path its own step first
         if !self.painting_paths
             && let Some(draft) = self.path_draft.take()
@@ -1453,6 +1458,7 @@ impl Session {
 
     /// Exchange a history snapshot with the live document, preserving both on failure.
     fn switch_document(&mut self, snapshot: &mut Document) -> Result<()> {
+        self.finish_bake_paint_gesture();
         std::mem::swap(&mut self.doc, snapshot);
         if let Err(error) = self.after_history(snapshot) {
             std::mem::swap(&mut self.doc, snapshot);

@@ -486,9 +486,15 @@ background, alone (with every checked map when the output size changed), once wh
 from has stopped changing for half a second; a change during that bake restarts it. A skew or cage stroke (`bake.skew.paint`, `bake.cage.paint`) on a set that
 bakes from a high poly makes the app bake its auto-rebake map again only inside the stroke's UV
 box and pads the result. Curvature, height, thickness, sets with multiple UV tiles, and resized maps bake
-whole. The first `bake.skew.paint` stroke of a set (no skew map yet) turns Auto-rebake on for its
-`normal` map when the set has none, in the stroke's undo step. The headless CLI does not rebake by
-itself: run `bake.run` there.
+whole. The first Cage or Skew stroke turns Auto-rebake on for the Normal map when the set has none,
+in the stroke's undo step. In the headless CLI, run `bake.run` when you want to rebake.
+
+`bake.cage.paint` accepts `signedStrength` from -1 to 1. Zero gives neutral cage reach and positive
+values extend it. `blend` selects `add`, `normal` or `lighten`. The legacy `value` argument remains a
+0-to-1 multiplier. Cage and Skew paint accept separate dab flow (`strength`) and `strokeOpacity`.
+`bake.cage.fill` and `bake.skew.fill` apply an amount to the selected `triangle` with `scope` set to
+`face`, `island` or `part`. `adjust: true` updates that fill in the same undo step while it remains
+active. `bake.cage.invert` and `bake.skew.invert` invert the active set's correction.
 
 `bake.skew.paint` and `bake.cage.paint` take either `points` for one UV stroke or `paths` for
 disconnected strokes, for example `{"paths":[[[0.1,0.2],[0.2,0.2]],[[0.8,0.2]]]}`. The command

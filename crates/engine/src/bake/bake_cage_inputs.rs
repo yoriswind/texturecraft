@@ -2,6 +2,7 @@ use super::MergedHigh;
 use std::sync::Arc;
 use texturecraft_bake::{BakeError, BakePaintMap, BakeRequest, CageShell, HighPoly, HighPolyReach};
 use texturecraft_core::BakeSettings;
+use texturecraft_geom::glam::Vec3;
 use texturecraft_geom::{Bvh, Mesh};
 
 /// What a texture set's bake reads to place its transfer rays, owned so a worker thread can use it
@@ -21,6 +22,10 @@ impl BakeCageInputs {
     /// The cage the 3D view draws: the bake's ray origins at each triangle corner
     pub fn cage_shell(&self) -> Result<CageShell, BakeError> {
         CageShell::new(&self.request())
+    }
+
+    pub fn skew_vectors(&self, density: u32) -> Result<Vec<(Vec3, Vec3, f32)>, BakeError> {
+        CageShell::skew_vectors(&self.request(), density)
     }
 
     /// Whether this set uses the session's shared low mesh

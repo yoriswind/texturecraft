@@ -10,7 +10,7 @@ use eframe::egui_wgpu::{self, CallbackResources, CallbackTrait, ScreenDescriptor
 use rayon::prelude::*;
 use texturecraft_engine::Session;
 use texturecraft_engine::compose::{DisplayKind, ImageRes, display_tile_bytes, kinds_for};
-use texturecraft_engine::core::{AoMixing, BakedMap, Channel, LayerId};
+use texturecraft_engine::core::{AoMixing, BakePaintTarget, BakedMap, Channel, LayerId};
 use texturecraft_engine::geom::{Mesh, glam::Vec2};
 use texturecraft_engine::session::ReleasedDab;
 #[cfg(not(target_arch = "wasm32"))]
@@ -60,6 +60,7 @@ use shelf_pipeline_warmup::ShelfPipelineWarmup;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AuxView {
     MeshMap(BakedMap),
+    BakePaint(BakePaintTarget, u8),
     Mask(LayerId),
     /// The quick mask being edited, over the base color.
     QuickMask,
@@ -154,6 +155,8 @@ pub struct SceneSync {
     released_dabs: Vec<ReleasedDab>,
     /// Aux textures produced on the CPU (layers composite on the CPU): set, extent, RGBA8
     pub aux: Vec<(usize, (u32, u32), Vec<u8>)>,
+    /// Normalized Bake paint lookups, independent of material texture resolution.
+    bake_paint_aux: Vec<(usize, (u32, u32), Vec<u8>)>,
     blank_masks: Vec<(usize, (u32, u32))>,
     /// Aux views the GPU draws from their sources (layers composite on the GPU)
     aux_views: Vec<(usize, AuxSource)>,
@@ -1666,6 +1669,21 @@ impl GpuLink {
         out.release_aux_views = !gpu_views || !matches!(aux_map, Some(AuxView::MeshMap(_) | AuxView::IdMask(_) | AuxView::Image));
         match aux_map {
             Some(AuxView::MeshMap(map)) => self.sync_mesh_maps(session, map, None, &mut out),
+            Some(AuxView::BakePaint(target, opacity)) => {
+                let selected = session.ts();
+                for texture_set in 0..session.caches.len() {
+                    let shown = texture_set == selected;
+                    let key = if shown { (format!("bakePaint{selected}:{target:?}:{opacity}"), session.revision) } else { ("bakePaintBlank".into(), 0) };
+                    if self.aux.get(&texture_set) == Some(&key) {
+                        continue;
+                    }
+
+                    let paint = shown.then(|| session.doc.bake_paint.get(&(texture_set, target))).flatten();
+                    let (extent, rgba) = crate::bake_scene::paint_amount_rgba(paint.map(Arc::as_ref), target, opacity);
+                    out.bake_paint_aux.push((texture_set, extent, rgba));
+                    self.aux.insert(texture_set, key);
+                }
+            }
             Some(AuxView::IdMask(effect)) => {
                 let shown = self.sync_id_mask(session, effect, &mut out);
                 self.sync_mesh_maps(session, BakedMap::Id, shown, &mut out);
@@ -2015,6 +2033,9 @@ impl CallbackTrait for ViewCallback {
             record_recreated_uploads(&mut gpu.recreated.lock().unwrap_or_else(PoisonError::into_inner), &reset, &sync);
             for (texture_set, extent, bytes) in &sync.aux {
                 gpu.renderer.upload_aux(device, queue, *texture_set, *extent, bytes);
+            }
+            for (texture_set, extent, bytes) in &sync.bake_paint_aux {
+                gpu.renderer.upload_bake_paint_aux(device, queue, *texture_set, *extent, bytes);
             }
             sync.upload_blank_masks(|set, extent, bytes| gpu.renderer.upload_aux(device, queue, set, extent, bytes));
             for (extent, (sets, bytes)) in &sync.image_aux {

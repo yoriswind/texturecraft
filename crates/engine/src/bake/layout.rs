@@ -19,10 +19,19 @@ pub(super) fn paint_for_bake(painted: &Arc<BakePaintMap>, set: &TextureSet) -> R
     values.par_chunks_mut(width as usize).enumerate().for_each(|(y, row)| {
         for (x, value) in row.iter_mut().enumerate() {
             let uv = grid.from_atlas([(x as f32 + 0.5) / width as f32, (y as f32 + 0.5) / height as f32]);
-            *value = painted.sample(Vec2::from_array(set.to_atlas(&grid, uv, uv)));
+            *value = painted.sample_legacy(Vec2::from_array(set.to_atlas(&grid, uv, uv)));
         }
     });
-    Ok(Arc::new(BakePaintMap { width, height, values }))
+    let mut remapped = BakePaintMap::from_values(width, height, values);
+    if painted.has_cage_overlay() {
+        let size = painted.cage_overlay_size().unwrap_or([painted.width, painted.height]);
+        remapped.copy_cage_overlay_from(painted, size, |uv| {
+            let uv = grid.from_atlas(uv.to_array());
+            Some(Vec2::from_array(set.to_atlas(&grid, uv, uv)))
+        })
+        .map_err(|error| EngineError::Other(error.to_string()))?;
+    }
+    Ok(Arc::new(remapped))
 }
 
 #[cfg(test)]
