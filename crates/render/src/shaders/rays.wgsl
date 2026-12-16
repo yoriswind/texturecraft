@@ -1,8 +1,7 @@
 // Shared ray casting of the GPU path tracer (trace.wgsl) and the GPU baker (bake.wgsl), each
 // concatenated after this file: the BVH buffers (gpu_trace.rs `bvh_rows` layout), Möller–Trumbore
 // with the CPU's edge slack, and the stack traversal of `texturecraft_geom::Bvh`. The including
-// shader defines `fn accept(i: u32, d: vec3<f32>) -> bool`, which filters the triangles a ray
-// may hit (BVH order index, ray direction).
+// shader filters candidate hits by barycentrics, ray direction and optional visibility seed
 
 const NONE: u32 = 0xffffffffu;
 const STACK: u32 = 64u;
@@ -84,6 +83,10 @@ fn hit_tri(i: u32, o: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
 // Closest accepted hit before `tmax` (or any, for shadow rays) in the BVH rooted at node `root`;
 // idx NONE when nothing is hit.
 fn traverse_from(root: u32, o: vec3<f32>, d: vec3<f32>, tmax: f32, any_hit: bool) -> Hit {
+    return traverse_filtered(root, o, d, 0.0, tmax, any_hit, 0u);
+}
+
+fn traverse_filtered(root: u32, o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, any_hit: bool, seed: u32) -> Hit {
     var best = Hit(tmax, NONE, 0.0, 0.0);
     // Zero direction components would give 0·∞ in the slab test.
     let sd = select(d, select(vec3<f32>(-1e-20), vec3<f32>(1e-20), d >= vec3<f32>(0.0)), abs(d) < vec3<f32>(1e-20));
@@ -111,8 +114,9 @@ fn traverse_from(root: u32, o: vec3<f32>, d: vec3<f32>, tmax: f32, any_hit: bool
         if (count > 0u) {
             for (var i = first; i < first + count; i++) {
                 let h = hit_tri(i, o, d);
-                if (h.x > 0.0 && h.x < best.t && accept(i, d)) {
-                    best = Hit(h.x, i, h.y, h.z);
+                let candidate = Hit(h.x, i, h.y, h.z);
+                if (h.x > tmin && h.x < best.t && accept(candidate, d, seed)) {
+                    best = candidate;
                     if (any_hit) {
                         return best;
                     }

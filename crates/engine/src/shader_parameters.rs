@@ -22,6 +22,7 @@ pub fn shader_parameters(project: &Project, sets: &[usize]) -> Value {
                 "ior": display.ior,
                 "scatterColor": display.scatter_color,
                 "scatterRadius": display.scatter_radius,
+                "visibility": display.visibility,
                 "displacement": display.displacement,
                 "parallax": display.parallax,
             },

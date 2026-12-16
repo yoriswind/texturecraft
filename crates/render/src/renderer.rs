@@ -40,7 +40,7 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use texturecraft_compose::{DisplayKind, ImageRes};
-use texturecraft_core::project::LEGACY_DIELECTRIC_F0_SCALE;
+use texturecraft_core::project::{LEGACY_DIELECTRIC_F0_SCALE, SurfaceVisibility};
 use texturecraft_core::{Channel, DisplaySettings, EnvAlignment, Project, ToneMapping};
 use texturecraft_geom::glam::{Mat4, Vec3};
 use texturecraft_geom::{Mesh, OrbitCamera};
@@ -117,6 +117,7 @@ struct GlobalsRaw {
     scatter: [f32; 4],
     fwd: [f32; 4],
     disp: [f32; 4],
+    visibility: [f32; 4],
     refr: [f32; 4],
     highlight: [f32; 4],
     highlight_shift: [f32; 4],
@@ -254,6 +255,8 @@ pub struct Shade {
     /// Move the surface by the height channel (3D view): a dense copy of the mesh, displaced in
     /// the vertex shader at the height-to-normal strength.
     pub displacement: bool,
+    /// Material opacity cutout and back-face visibility.
+    pub visibility: SurfaceVisibility,
     /// Bake mode's high poly, cage and UV seams over the 3D view
     pub bake: Option<BakeVisualization>,
 }
@@ -297,6 +300,7 @@ impl Shade {
             dielectric_f0_scale: d.dielectric_f0_scale(),
             dof: d.dof.enabled.then_some([d.dof.focus_distance, d.dof.aperture]),
             displacement: d.displacement,
+            visibility: d.visibility,
             solo_lit: !d.solo_unlit,
             ..Shade::default()
         }
@@ -359,6 +363,7 @@ impl Default for Shade {
             sss_blur: None,
             refraction: false,
             displacement: false,
+            visibility: SurfaceVisibility::default(),
             bake: None,
         }
     }
@@ -728,13 +733,18 @@ struct ViewTargets {
     ready: bool,
 }
 
+pub(crate) fn visibility_uniform(visibility: SurfaceVisibility) -> [f32; 4] {
+    [u8::from(visibility.cutout) as f32, visibility.threshold.clamp(0.0, 1.0), visibility.softness.clamp(0.0, 1.0), u8::from(visibility.single_sided) as f32]
+}
+
+/// Mesh id, light direction, displacement, coverage and texture revision
+type ShadowKey = (u64, [u32; 3], [u32; 4], [u32; 4], u64);
+
 /// Key-light shadow map, shared by all views (1×1 until shadows are first used).
 struct ShadowMap {
     view: wgpu::TextureView,
     size: u32,
-    /// What the map was rendered for: mesh id, light direction bits, displacement (its
-    /// parameters' bits and, when on, the content revision), visible sets.
-    key: Option<(u64, [u32; 3], [u32; 4], u64)>,
+    key: Option<ShadowKey>,
     visible: Vec<bool>,
     vp: Mat4,
     buf: wgpu::Buffer,
@@ -1020,10 +1030,11 @@ fn pipeline(
         primitive: wgpu::PrimitiveState { topology, cull_mode: None, ..Default::default() },
         depth_stencil: depth,
         multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
-        fragment: color.zip(targets.as_ref()).map(|((fs, ..), targets)| wgpu::FragmentState {
+        // The depth-only shadow pass still needs its fragment shader to discard cutouts
+        fragment: Some(wgpu::FragmentState {
             module,
-            entry_point: Some(fs),
-            targets,
+            entry_point: Some(color.map_or("fs_shadow", |(fs, ..)| fs)),
+            targets: targets.as_ref().map_or(&[], |targets| targets.as_slice()),
             compilation_options: Default::default(),
         }),
         multiview_mask: None,
@@ -1224,6 +1235,7 @@ impl Renderer {
         let module = shader(
             "tc_mesh",
             concat!(
+                include_str!("shaders/coverage.wgsl"),
                 include_str!("shaders/displace.wgsl"),
                 include_str!("shaders/viewport_height.wgsl"),
                 include_str!("shaders/mesh.wgsl"),
@@ -1235,7 +1247,12 @@ impl Renderer {
         let post_module = shader("tc_post", concat!(include_str!("shaders/util.wgsl"), include_str!("shaders/post.wgsl"), include_str!("shaders/fx.wgsl")));
         let shadow_module = shader(
             "tc_shadow",
-            concat!(include_str!("shaders/displace.wgsl"), include_str!("shaders/viewport_height.wgsl"), include_str!("shaders/shadow.wgsl")),
+            concat!(
+                include_str!("shaders/coverage.wgsl"),
+                include_str!("shaders/displace.wgsl"),
+                include_str!("shaders/viewport_height.wgsl"),
+                include_str!("shaders/shadow.wgsl")
+            ),
         );
 
         let bind_group_layout = |label: &str, entries: &[wgpu::BindGroupLayoutEntry]| {
@@ -1512,7 +1529,7 @@ impl Renderer {
 
         let shadow_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tc_shadow"),
-            size: std::mem::size_of::<[[f32; 4]; 5]>() as u64,
+            size: std::mem::size_of::<[[f32; 4]; 6]>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -3779,6 +3796,7 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         light: Vec3,
         disp: [f32; 4],
+        visibility: [f32; 4],
         visible: &[bool],
         size: u32,
     ) -> Option<Mat4> {
@@ -3793,7 +3811,8 @@ impl Renderer {
             }
         }
         let displacing = disp[0] > 0.5;
-        let key = (id, l.to_array().map(f32::to_bits), disp.map(f32::to_bits), if displacing { self.content_rev } else { 0 });
+        let revision = if displacing || visibility[0] > 0.5 || visibility[3] > 0.5 { self.content_rev } else { 0 };
+        let key = (id, l.to_array().map(f32::to_bits), disp.map(f32::to_bits), visibility.map(f32::to_bits), revision);
         if self.shadow.key == Some(key) && self.shadow.visible == visible {
             return Some(self.shadow.vp);
         }
@@ -3801,9 +3820,10 @@ impl Renderer {
         // An orthographic light frustum around the mesh's bounding sphere.
         let up = if l.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
         let vp = Mat4::orthographic_rh(-radius, radius, -radius, radius, radius * 0.5, radius * 3.5) * Mat4::look_at_rh(center + l * radius * 2.0, center, up);
-        let mut raw = [[0.0f32; 4]; 5];
+        let mut raw = [[0.0f32; 4]; 6];
         raw[..4].copy_from_slice(&vp.to_cols_array_2d());
         raw[4] = disp;
+        raw[5] = visibility;
         queue.write_buffer(&self.shadow.buf, 0, bytemuck::bytes_of(&raw));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("tc_shadow"),
@@ -3877,7 +3897,7 @@ impl Renderer {
     }
 
     fn bind_viewport_heights(&mut self, device: &wgpu::Device, set_heights: &[ViewportHeight], fallback: ViewportHeight) {
-        let cached_shadow_displaces = self.shadow.key.is_some_and(|(_, _, displacement, _)| f32::from_bits(displacement[0]) > 0.5);
+        let cached_shadow_displaces = self.shadow.key.is_some_and(|(_, _, displacement, _, _)| f32::from_bits(displacement[0]) > 0.5);
         for (index, set) in self.sets.iter_mut().enumerate() {
             let height = set_heights.get(index).copied().unwrap_or(fallback);
             if set.height == height {
@@ -3982,8 +4002,12 @@ impl Renderer {
             Some(m) => [1.0, m.world_per_uv / 16.0, 1.0 / (m.dense.as_ref().unwrap_or(&m.geo).triangles.max(1) as f32 * 0.5).sqrt(), 0.0],
             None => [0.0; 4],
         };
-        let shadow_vp =
-            if !data && s.shadows && lw > 0.0 { self.update_shadow(device, queue, encoder, light, disp, &frame.visible, s.shadow_size) } else { None };
+        let visibility = if s.view_mode == 0 && scene && s.bake.is_none() { visibility_uniform(s.visibility) } else { [0.0; 4] };
+        let shadow_vp = if !data && s.shadows && lw > 0.0 {
+            self.update_shadow(device, queue, encoder, light, disp, visibility, &frame.visible, s.shadow_size)
+        } else {
+            None
+        };
         let radius = self.mesh.as_ref().map_or(1.0, |m| m.radius);
 
         // Perspective background rays prevent flat color in orthographic views
@@ -4039,6 +4063,7 @@ impl Renderer {
             fwd: [fwd.x, fwd.y, fwd.z, 0.0],
             disp: [disp[0], disp[1], disp[2], if s.height_in_normal { 1.0 } else { 0.0 }],
             height_slope: [1.0, s.height_y_factor, 0.0, 0.0],
+            visibility,
             refr: [if refraction { 1.0 } else { 0.0 }, (BEHIND_LEVELS - 1) as f32, REFRACTION_DEPTH * radius, s.dielectric_f0_scale],
             highlight: highlight_globals(s.highlight, HIGHLIGHT_OPACITY, s, data),
             highlight_shift: highlight_shift(frame.size),

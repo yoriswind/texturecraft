@@ -271,6 +271,69 @@ fn display_settings_show_the_reference_rows() {
 }
 
 #[test]
+fn surface_visibility_flags_can_change_with_an_invalid_stored_threshold() {
+    let mut harness = app();
+    harness.state_mut().session.doc.project.display.visibility.threshold = 2.0;
+    harness.state_mut().ui.dock.focus(Panel::Shader);
+    harness.run_steps(STARTUP_FRAMES);
+    for label in ["Single sided", "Opacity cutout"] {
+        harness.get_by_role_and_label(Role::CheckBox, label).click();
+        harness.run_steps(SETTLE_FRAMES);
+        assert!(is_on(&harness.get_by_role_and_label(Role::CheckBox, label)));
+    }
+}
+
+#[test]
+fn surface_visibility_tracks_accept_arrows_and_ordered_accessibility_actions() {
+    use egui::accesskit::{Action, ActionData, ActionRequest};
+
+    let mut h = app();
+    h.state_mut().ui.dock.focus(Panel::Shader);
+    h.run_steps(STARTUP_FRAMES);
+    h.get_by_role_and_label(Role::CheckBox, "Opacity cutout").click();
+    h.run_steps(SETTLE_FRAMES);
+    for label in ["Opacity threshold", "Edge softness"] {
+        let value = |h: &Harness<'_, TextureCraftApp>| {
+            let v = h.state().session.doc.project.display.visibility;
+            if label == "Opacity threshold" { v.threshold } else { v.softness }
+        };
+        let before = value(&h);
+        h.get_by_role_and_label(Role::Slider, label).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(SETTLE_FRAMES);
+        let step = value(&h) - before;
+        assert!(step > 0.0 && step < 1.0, "{label}");
+        let track = h.get_by_role_and_label(Role::Slider, label).accesskit_node();
+        let (target_node, target_tree) = track.locate();
+        let requests = [(Action::Increment, None), (Action::SetValue, Some(ActionData::NumericValue(1.5))), (Action::Decrement, None)];
+        h.input_mut().events.extend(requests.map(|(action, data)| Event::AccessKitActionRequest(ActionRequest { target_node, target_tree, action, data })));
+        h.run_steps(SETTLE_FRAMES);
+        assert!((value(&h) - (1.0 - step)).abs() < 1e-6, "clamp each action in order for {label}");
+    }
+}
+
+#[test]
+fn surface_visibility_is_keyboard_operable_and_reveals_edge_controls() {
+    let mut harness = app();
+    harness.state_mut().ui.dock.focus(Panel::Shader);
+    harness.run_steps(STARTUP_FRAMES);
+    for label in ["Single sided", "Opacity cutout"] {
+        let control = harness.get_by_role_and_label(Role::CheckBox, label);
+        assert!(!is_on(&control));
+        control.focus();
+        harness.key_press(egui::Key::Space);
+        harness.run_steps(SETTLE_FRAMES);
+        assert!(is_on(&harness.get_by_role_and_label(Role::CheckBox, label)));
+    }
+    for label in ["Opacity threshold", "Edge softness"] {
+        assert!(harness.query_all_by_label(label).next().is_some(), "{label}");
+        assert!(harness.query_by_role_and_label(Role::TextInput, label).is_some(), "{label}");
+        assert!(harness.query_by_role_and_label(Role::Slider, label).is_some(), "{label}");
+    }
+}
+
+#[test]
 fn shader_settings_show_the_reference_rows_and_the_shader_choice() {
     let mut harness = app();
     harness.state_mut().ui.dock.focus(Panel::Shader);
@@ -298,6 +361,8 @@ fn shader_settings_show_the_reference_rows_and_the_shader_choice() {
         assert!(harness.query_all_by_label(label).next().is_some(), "{label}");
     }
     assert_eq!(harness.state().session.doc.project.display.ior, 1.5, "the reference's index of refraction");
+    harness.get_by_label("Enable anisotropy").scroll_to_me();
+    harness.run_steps(SETTLE_FRAMES);
     assert!(says_not_available(&mut harness, "Enable anisotropy"));
 
     harness.get_by_role_and_label(Role::Button, "open-pbr").click();

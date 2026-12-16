@@ -533,6 +533,52 @@ fn displaced_shadows_match_flat_height() {
 }
 
 #[test]
+fn opacity_cutout_changes_material_coverage_but_keeps_the_painted_alpha() {
+    let Some((mut h, frame)) = setup() else { return };
+    let mut scene = shaded(&frame, |s| {
+        s.light = LIGHT;
+        s.shadows = true;
+        s.visibility.cutout = true;
+    });
+    let empty = Frame { visible: vec![false, false], ..scene.clone() };
+    let background = render(&mut h, &empty, "cutout_empty");
+    fill(&mut h, &[0, 1], DisplayKind::BaseColor, &[240, 20, 20, 128]);
+    scene.shade.visibility.threshold = 0.75;
+    assert_same(&background, &render(&mut h, &scene, "cutout_hidden"), "below the hard threshold");
+    let alpha = shaded(&scene, |s| {
+        s.view_mode = 1;
+        s.channel = 6;
+    });
+    let painted = render(&mut h, &alpha, "cutout_alpha");
+    assert!(painted.px != background.px);
+    scene.shade.visibility.threshold = 0.25;
+    let solid = render(&mut h, &scene, "cutout_shown");
+    assert!(solid.px != background.px);
+    scene.shade.visibility.threshold = 0.5;
+    scene.shade.visibility.softness = 0.25;
+    let soft = render(&mut h, &scene, "cutout_soft");
+    assert!(soft.px != solid.px && soft.px != background.px);
+    assert_same(&painted, &render(&mut h, &shaded(&alpha, |s| s.visibility.cutout = false), "continuous_alpha"), "the painted channel stays intact");
+}
+
+#[test]
+fn single_sided_hides_a_sphere_seen_from_inside() {
+    let Some((mut h, mut frame)) = setup() else { return };
+    let sphere = primitives::sphere(1.0, 32, 16);
+    h.renderer.set_mesh(&h.device, &h.queue, &sphere, MESH_ID + 1);
+    frame.camera.target = Vec3::ZERO;
+    frame.camera.distance = 0.25;
+    let inside = render(&mut h, &frame, "sphere_inside");
+    let empty = Frame { visible: vec![false, false], ..frame.clone() };
+    let background = render(&mut h, &empty, "inside_empty");
+    assert!(inside.px != background.px);
+    frame.shade.visibility.single_sided = true;
+    assert_same(&background, &render(&mut h, &frame, "inside_culled"), "no front faces inside the sphere");
+    frame.camera.distance = 4.0;
+    assert!(render(&mut h, &frame, "outside_visible").px != background.px);
+}
+
+#[test]
 fn shadows_darken_the_key_light() {
     let Some((mut h, frame)) = setup() else { return };
     let lit = shaded(&frame, |s| s.light = LIGHT);
@@ -1323,10 +1369,14 @@ fn subsurface_scattering_softens_the_terminator() {
 
 /// A base color checker (8-texel squares) on both sets, for detail to blur.
 fn checker(h: &mut Headless) {
+    checker_with_alpha(h, 255);
+}
+
+fn checker_with_alpha(h: &mut Headless, dark_alpha: u8) {
+    let bytes: Vec<u8> =
+        (0..64 * 64).flat_map(|i| if ((i % 64) / 8 + (i / 64) / 8) % 2 == 0 { [230, 230, 230, 255] } else { [20, 20, 20, dark_alpha] }).collect();
     for ts in 0..2 {
         for (tx, ty) in (0..16).map(|i| (i % 4, i / 4)) {
-            let bytes: Vec<u8> =
-                (0..64 * 64).flat_map(|i| if ((i % 64) / 8 + (i / 64) / 8) % 2 == 0 { [230, 230, 230, 255] } else { [20, 20, 20, 255] }).collect();
             h.renderer.upload_tile(&h.device, &h.queue, ts, DisplayKind::BaseColor, tx, ty, &bytes);
         }
     }
@@ -1359,6 +1409,22 @@ fn center_depth(frame: &Frame) -> f32 {
     let ray = cam.ray(texturecraft_geom::glam::Vec2::ZERO, frame.size[0] as f32 / frame.size[1] as f32);
     let hit = bvh.closest(ray.origin, ray.dir, f32::MAX).expect("the ball is in the middle");
     (ray.origin + ray.dir * hit.t - cam.eye()).dot(cam.forward())
+}
+
+#[test]
+fn depth_of_field_follows_parallax_cutout_edges_in_both_depth_passes() {
+    let Some((mut h, frame)) = setup() else { return };
+    checker_with_alpha(&mut h, 0);
+    upload_height(&mut h, |_, _| [0.8, 0.04, 0.04, 0.04]);
+    let dof = shaded(&frame, |s| {
+        s.visibility.cutout = true;
+        s.parallax = true;
+        s.dof = Some([center_depth(&frame) * 10.0, 0.3]);
+    });
+    let depth_only = render(&mut h, &dof, "cutout_depth");
+    let with_scatter = shaded(&dof, |s| s.sss_blur = Some([0.06, 0.024, 0.015]));
+    let shaded_depth = render(&mut h, &with_scatter, "cutout_shaded_depth");
+    assert_same(&depth_only, &shaded_depth, "with no scattering weight the cutouts should blur alike");
 }
 
 #[test]

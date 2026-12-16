@@ -19,7 +19,12 @@ pub fn dnd_release<T: std::any::Any + Send + Sync>(resp: &Response) -> Option<st
 /// Returns the response of the track (`.changed()` while dragged); for a value kept in the
 /// document, use [`slider_edit`].
 pub fn slider(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, decimals: usize) -> Response {
-    slider_inner(ui, label, value, range, decimals).0
+    slider_inner(ui, label, value, range, decimals, false).0
+}
+
+/// Name both the track and its editable value after the visible viewport setting
+pub(crate) fn quality_slider(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, decimals: usize) -> Response {
+    slider_inner(ui, label, value, range, decimals, true).0
 }
 
 /// For an editor `id` drawn every frame: `Some(merge)` when it `changed`, merge true for a press's later changes (one undo step per drag; typing never merges)
@@ -64,7 +69,7 @@ pub(crate) fn press_edit(ui: &Ui, id: egui::Id, changed: bool) -> Option<bool> {
 /// true for the later changes of one drag, so the edit that applies them (with the command's
 /// `merge` param) continues the drag's first undo step.
 pub fn slider_edit(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, decimals: usize) -> Option<bool> {
-    slider_inner(ui, label, value, range, decimals).1
+    slider_inner(ui, label, value, range, decimals, false).1
 }
 
 /// Least width of a slider's value field, wide enough for a short number
@@ -134,11 +139,67 @@ pub(crate) fn value_header(ui: &mut Ui, label: &str, value: &mut f32, range: std
     (field, edit)
 }
 
-fn slider_inner(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, decimals: usize) -> (Response, Option<bool>) {
+/// Arrow keys and assistive actions use the displayed precision. Apply queued requests in order
+fn adjust_slider(ui: &Ui, response: &Response, value: &mut f32, range: std::ops::RangeInclusive<f32>, step: f32) -> bool {
+    use egui::accesskit::{Action, ActionData};
+    use egui::{Key, Modifiers};
+
+    if !response.enabled() {
+        return false;
+    }
+
+    let (min, max) = (*range.start(), *range.end());
+    let mut next = *value;
+    if response.has_focus() {
+        let arrows = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, arrows));
+        ui.input_mut(|input| {
+            let mut presses = |key| input.count_and_consume_key(Modifiers::NONE, key) as f32;
+            let steps = presses(Key::ArrowRight) + presses(Key::ArrowUp) - presses(Key::ArrowLeft) - presses(Key::ArrowDown);
+            if steps != 0.0 {
+                next = (next + steps * step).clamp(min, max);
+            }
+        });
+    }
+
+    ui.input_mut(|input| {
+        input.consume_accesskit_action_requests(response.id, |request| {
+            next = match request.action {
+                Action::Increment => next + step,
+                Action::Decrement => next - step,
+                Action::SetValue => {
+                    let Some(ActionData::NumericValue(requested)) = request.data else { return true };
+                    if !requested.is_finite() {
+                        return true;
+                    }
+
+                    let requested = requested.clamp(f64::from(min), f64::from(max)) as f32;
+                    if step == 1.0 { requested.round() } else { requested }
+                }
+                _ => return false,
+            }
+            .clamp(min, max);
+            true
+        });
+    });
+
+    if next == *value {
+        return false;
+    }
+
+    *value = next;
+    true
+}
+
+fn slider_inner(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, decimals: usize, quality: bool) -> (Response, Option<bool>) {
     let (minimum, maximum) = (*range.start(), *range.end());
     let width = ui.available_width();
     let (field, mut edit) = value_header(ui, label, value, range, decimals);
     let (rect, mut response) = ui.allocate_exact_size(vec2(width, SLIDER_TRACK_HEIGHT), Sense::click_and_drag());
+    let step = 10.0_f32.powi(-(decimals.min(f32::DIGITS as usize) as i32));
+    if adjust_slider(ui, &response, value, minimum..=maximum, step) {
+        edit = Some(false);
+    }
     if response.is_pointer_button_down_on() {
         ui.data_mut(|data| data.remove_temp::<String>(field));
         ui.memory_mut(|memory| memory.surrender_focus(field));
@@ -160,12 +221,43 @@ fn slider_inner(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::Rang
         }
     }
 
+    if quality && decimals == 0 {
+        *value = value.round().clamp(minimum, maximum);
+    }
+
     // Later frames of one drag share its undo step, and a drag wins over typing in the same frame
     edit = press_edit(ui, response.id, moved).or(edit);
 
     let fraction = if maximum > minimum { ((*value - minimum) / (maximum - minimum)).clamp(0.0, 1.0) } else { 0.0 };
     let track_ends = rect.left() + SLIDER_TRACK_INSET..=rect.right() - SLIDER_TRACK_INSET;
     track(ui, &response, track_ends, rect.center().y, fraction, SLIDER_RAIL_WIDTH, SLIDER_KNOB_RADIUS);
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, Tokens::get(ui.ctx()).accent), StrokeKind::Inside);
+    }
+
+    if quality {
+        ui.ctx().accesskit_node_builder(field, |node| node.set_label(label));
+    }
+    response.widget_info(|| {
+        let name = if quality { label.to_owned() } else { crate::i18n::trf("{label} slider", &[("label", &label)]) };
+        egui::WidgetInfo::slider(response.enabled(), f64::from(*value), name)
+    });
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        use egui::accesskit::Action;
+
+        node.set_min_numeric_value(f64::from(minimum));
+        node.set_max_numeric_value(f64::from(maximum));
+        node.set_numeric_value_step(f64::from(step));
+        if response.enabled() {
+            node.add_action(Action::SetValue);
+            if *value > minimum {
+                node.add_action(Action::Decrement);
+            }
+            if *value < maximum {
+                node.add_action(Action::Increment);
+            }
+        }
+    });
     (response, edit)
 }
 
