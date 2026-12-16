@@ -406,6 +406,19 @@ struct PathPaint {
     hidden_materials: BTreeSet<usize>,
 }
 
+#[derive(Clone)]
+struct PathReplayView {
+    camera: OrbitCamera,
+    viewport: Vec2,
+    hidden_materials: BTreeSet<usize>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PathHistoryStep {
+    path: PathState,
+    view: Option<PathReplayView>,
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     let mut specs = vec![
         cmd!(
@@ -491,6 +504,12 @@ fn path(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => None,
     };
+    let closed = boolp(p, "closed");
+    let fill = boolp(p, "fill");
+    let commit = boolp(p, "commit") == Some(true);
+    if commit && point_count < 3 && closed.unwrap_or(!clear && s.tool.path.closed) && fill.unwrap_or(s.tool.path.fill) {
+        return Err(bad(CMD, "a filled path needs at least three points"));
+    }
 
     if s.tool.tool != Tool::Path {
         set_tool(s, Tool::Path)?;
@@ -498,34 +517,49 @@ fn path(s: &mut Session, p: &Value) -> Result<Value> {
     if clear {
         s.cancel_path();
     }
-    if let Some((points, uv)) = placed {
-        s.tool.path.points = points;
-        s.tool.path.corners.clear();
-        s.tool.path.point_styles.clear();
-        s.tool.path.select_only(None);
-        s.tool.path.group_deleted = false;
-        s.tool.path.uv = uv;
-    }
-    if let Some(flags) = corners {
-        s.tool.path.corners = flags;
-        s.tool.path.clear_corner_tangents();
-    }
-    if let Some(v) = boolp(p, "closed") {
-        s.tool.path.closed = v;
-    }
-    if let Some(v) = boolp(p, "fill") {
-        s.tool.path.fill = v;
-    }
-    s.revision = s.revision.wrapping_add(1);
+    let edits_corners = corners.is_some();
+    let change = |s: &mut Session| {
+        if corners.as_ref().is_some_and(|flags| {
+            placed.is_some() || (0..point_count).any(|i| flags.get(i).copied().unwrap_or(false) != s.tool.path.is_corner(i))
+        }) {
+            s.path_checkpoint();
+        }
+        let path = &mut s.tool.path;
+        if let Some((points, uv)) = placed {
+            path.points = points;
+            path.corners.clear();
+            path.point_styles.clear();
+            path.select_only(None);
+            path.group_deleted = false;
+            path.uv = uv;
+        }
+        if let Some(flags) = corners {
+            path.corners = flags;
+            path.clear_corner_tangents();
+        }
+        if let Some(closed) = closed {
+            path.closed = closed;
+        }
+        if let Some(fill) = fill {
+            path.fill = fill;
+        }
+    };
 
-    let committed = if boolp(p, "commit") == Some(true) {
+    if commit && !edits_corners {
+        change(s);
+        s.revision = s.revision.wrapping_add(1);
+    } else {
+        s.edit_live_path_points_in_view(viewport, |s| {
+            change(s);
+            Ok(true)
+        })?;
+    }
+
+    let committed = if commit {
         let report = s.commit_path(viewport)?;
         s.update();
         report
     } else {
-        if s.path_live_in_view(viewport)? {
-            s.update();
-        }
         Value::Null
     };
 
@@ -545,11 +579,7 @@ fn path_corner(s: &mut Session, p: &Value) -> Result<Value> {
     }
     .ok_or_else(|| bad(CMD, "no such point: pass `index` or select a point of the Path tool's curve"))?;
     let corner = boolp(p, "corner").unwrap_or(!path.is_corner(index));
-    s.set_path_point_corner(index, corner);
-    s.revision = s.revision.wrapping_add(1);
-    if s.path_live()? {
-        s.update();
-    }
+    s.edit_live_path_points(|s| Ok(s.set_path_point_corner(index, corner)))?;
     Ok(json!({ "index": index, "corner": s.tool.path.is_corner(index) }))
 }
 
@@ -948,6 +978,10 @@ impl Session {
 
     /// Preview a command's points in its supplied viewport, or the UI's current viewport
     fn path_live_in_view(&mut self, viewport: Vec2) -> Result<bool> {
+        self.repaint_live_path(viewport, None)
+    }
+
+    fn repaint_live_path(&mut self, viewport: Vec2, replay_view: Option<PathReplayView>) -> Result<bool> {
         if self.quick_mask.editing {
             return Ok(false);
         }
@@ -1004,13 +1038,14 @@ impl Session {
             return Ok(false);
         }
 
-        let Some((eid, index, stored)) = stored else { return self.start_path_draft(viewport) };
-
-        if self.same_as_stored(&stored) {
+        let stored_shape = stored.as_ref().map(|(_, _, shape)| shape);
+        if stored_shape.is_some_and(|shape| self.same_as_stored(shape)) {
             return Ok(false);
         }
 
-        let shape = self.path_shape(self.camera, viewport, self.path_visibility(Some(&stored)));
+        let view = replay_view.unwrap_or_else(|| PathReplayView { camera: self.camera, viewport, hidden_materials: self.path_visibility(stored_shape) });
+        let shape = self.path_shape(view.camera, view.viewport, view.hidden_materials);
+        let Some((eid, index, _)) = stored else { return self.start_path_draft(shape) };
         let (painted, before) = self.repaint_path(eid, index, shape)?;
         match &mut self.path_draft {
             Some(draft) => draft.painted = painted,
@@ -1026,9 +1061,8 @@ impl Session {
     }
 
     /// Paint a new path's first preview where [`Session::commit_path`] would add it, keeping the document before it for apply and cancel
-    fn start_path_draft(&mut self, viewport: Vec2) -> Result<bool> {
+    fn start_path_draft(&mut self, shape: PathShape) -> Result<bool> {
         let base = self.doc.clone();
-        let shape = self.path_shape(self.camera, viewport, self.path_visibility(None));
         let placed = self.path_effect().and_then(|eid| {
             let index = self.paths(eid).map_or(0, <[_]>::len);
             self.put_path(eid, index, shape).map(|painted| ((eid, index), painted))
@@ -1051,8 +1085,9 @@ impl Session {
 
     /// Remember the curve before a point change from a view, so undo steps back through those changes while the path is edited
     pub fn path_checkpoint(&mut self) {
-        if !self.path_steps.0.back().is_some_and(|s| s.same_point_edit(&self.tool.path)) {
-            self.path_steps.0.push_back(self.tool.path.clone());
+        if !self.path_steps.0.back().is_some_and(|s| s.path.same_point_edit(&self.tool.path)) {
+            let step = self.path_history_step();
+            self.path_steps.0.push_back(step);
 
             // Point history follows the undo history length like document history
             let excess = crate::history_limit::excess_steps(self.path_steps.0.len());
@@ -1061,9 +1096,21 @@ impl Session {
         }
     }
 
-    /// Select a point without changing its geometry or clearing redo
+    fn path_history_step(&self) -> PathHistoryStep {
+        let view = self.tool.path.editing.and_then(|(effect, index)| {
+            let shape = self.paths(effect)?.get(index)?;
+            let paint = read_paint(shape).ok()?;
+            Some(PathReplayView { camera: paint.camera, viewport: Vec2::from_array(shape.viewport), hidden_materials: paint.hidden_materials })
+        });
+        PathHistoryStep { path: self.tool.path.clone(), view }
+    }
+
+    /// Select one point, with a history step when the click clears a deliberate group
     pub fn select_path_point(&mut self, index: usize) {
         let selected = (index < self.tool.path.points.len()).then_some(index);
+        if !self.tool.path.group_selection.is_empty() {
+            self.path_checkpoint();
+        }
         self.tool.path.select_only(selected);
     }
 
@@ -1228,7 +1275,7 @@ impl Session {
     /// Whether [`Session::step_path`] would undo (`back`) or redo a point change
     pub(crate) fn path_step_pending(&self, back: bool) -> bool {
         let steps = if back { &self.path_steps.0 } else { &self.path_steps.1 };
-        self.tool.tool == Tool::Path && steps.iter().any(|s| !s.same_point_edit(&self.tool.path))
+        self.tool.tool == Tool::Path && steps.iter().any(|step| !step.path.same_point_edit(&self.tool.path))
     }
 
     /// Undo calls needed to move back through document history, including pending path operations.
@@ -1238,8 +1285,8 @@ impl Session {
             return 0;
         }
 
-        let (point_steps, clears_path) = self.path_steps_before_document(true);
-        let cancel_draft = self.path_draft.is_some() && !clears_path;
+        let (point_steps, ends_empty) = self.path_steps_before_document(true, document_steps == 0);
+        let cancel_draft = (self.path_draft.is_some() || self.tool.path.group_deleted) && !ends_empty;
         document_steps.saturating_add(point_steps).saturating_add(usize::from(cancel_draft))
     }
 
@@ -1250,11 +1297,11 @@ impl Session {
             return 0;
         }
 
-        document_steps.saturating_add(self.path_steps_before_document(false).0)
+        document_steps.saturating_add(self.path_steps_before_document(false, false).0)
     }
 
-    /// Count pending point steps and whether their last step clears the path
-    fn path_steps_before_document(&self, back: bool) -> (usize, bool) {
+    /// Count point steps and whether the path is empty when they finish
+    fn path_steps_before_document(&self, back: bool, stop_after_draft: bool) -> (usize, bool) {
         if self.tool.tool != Tool::Path {
             return (0, false);
         }
@@ -1262,22 +1309,20 @@ impl Session {
         let states = if back { &self.path_steps.0 } else { &self.path_steps.1 };
         let mut steps = 0usize;
         let mut current = &self.tool.path;
-        for state in states.iter().rev() {
+        for state in states.iter().rev().map(|step| &step.path) {
             if state.same_point_edit(current) {
                 continue;
             }
 
             steps = steps.saturating_add(1);
 
-            // Restoring an empty curve cancels the draft and clears point history in the same step
-            if state.points.is_empty() && !state.group_deleted && !state.same_point_content(current) {
+            if stop_after_draft && state.points.is_empty() {
                 return (steps, true);
             }
-
             current = state;
         }
 
-        (steps, false)
+        (steps, current.points.is_empty())
     }
 
     /// Undo (`back`) or redo a point change and repaint before returning; failure preserves the curve and history
@@ -1288,36 +1333,35 @@ impl Session {
 
         // Skip no-change checkpoints without consuming history until the repaint succeeds
         let from = if back { &self.path_steps.0 } else { &self.path_steps.1 };
-        let Some((index, state)) = from.iter().enumerate().rfind(|(_, state)| !state.same_point_edit(&self.tool.path)) else { return Ok(false) };
+        let Some(index) = from.iter().rposition(|step| !step.path.same_point_edit(&self.tool.path)) else { return Ok(false) };
 
         // Keep undo and redo within the active path history
         if self.quick_mask.editing {
             return Err(EngineError::Other("paths can't edit the quick mask: stop editing it first".into()));
         }
 
-        let path = &mut self.tool.path;
-        let display_only = state.same_point_content(path);
-        let previous = if display_only {
-            let previous = path.clone();
-            path.display = state.display;
-            previous
+        let step = from[index].clone();
+        let previous = self.path_history_step();
+        if step.path.same_point_content(&previous.path) {
+            self.tool.path.display = step.path.display;
         } else {
-            let previous = std::mem::replace(path, PathState { editing: path.editing, edited: path.edited, ..state.clone() });
-            if let Err(error) = self.path_live() {
-                self.tool.path = previous;
-                return Err(error);
+            let repaint_needed = !step.path.same_curve(&previous.path) || step.path.up_axis != previous.path.up_axis;
+            self.tool.path = PathState { editing: previous.path.editing, edited: previous.path.edited, ..step.path };
+            if repaint_needed {
+                // The preview can disappear here without discarding earlier Path undo or redo
+                let steps = std::mem::take(&mut self.path_steps);
+                let repaint = self.repaint_live_path(self.viewport, step.view);
+                self.path_steps = steps;
+                if let Err(error) = repaint {
+                    self.tool.path = previous.path;
+                    return Err(error);
+                }
             }
-            previous
-        };
-
-        if !display_only && self.tool.path.points.is_empty() && !self.tool.path.group_deleted {
-            self.stop_path_edit();
-        } else {
-            let (from, to) = if back { (&mut self.path_steps.0, &mut self.path_steps.1) } else { (&mut self.path_steps.1, &mut self.path_steps.0) };
-            from.truncate(index);
-            to.push_back(previous);
         }
 
+        let (from, to) = if back { (&mut self.path_steps.0, &mut self.path_steps.1) } else { (&mut self.path_steps.1, &mut self.path_steps.0) };
+        from.truncate(index);
+        to.push_back(previous);
         Ok(true)
     }
 
@@ -2392,7 +2436,7 @@ mod tests {
         }
 
         assert_eq!(session.path_steps.0.len(), kept);
-        assert_eq!(session.path_steps.0.iter().map(|state| state.points.len()).sum::<usize>(), kept * POINTS);
+        assert_eq!(session.path_steps.0.iter().map(|step| step.path.points.len()).sum::<usize>(), kept * POINTS);
         session.path_checkpoint();
 
         assert!(session.step_path(true).unwrap(), "a no-change checkpoint does not consume an undo");

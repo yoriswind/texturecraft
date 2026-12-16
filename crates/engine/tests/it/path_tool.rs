@@ -323,6 +323,37 @@ fn path_preset_favorites_are_idempotent_undoable_tool_preferences() {
 }
 
 #[test]
+fn preset_placement_history_retains_the_favorite_and_the_painted_view() {
+    use texturecraft_engine::path_tool::PathPreset;
+
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    execute(&mut s, "tool.path", &Value::Null).unwrap();
+    let history = s.history_labels();
+    execute(&mut s, "path.favoritePreset", &json!({"preset": "diamond", "favorite": true})).unwrap();
+    execute(&mut s, "path.applyPreset", &json!({"preset": "diamond", "at": [200, 300], "viewport": [400, 600]})).unwrap();
+    let (effect, index) = s.tool.path.editing.unwrap();
+    let shape = s.paths(effect).unwrap()[index].clone();
+    let pixels = s.doc.pixels.layers.clone();
+    assert!(!pixels.is_empty());
+
+    s.undo().unwrap();
+    assert!(s.tool.path.points.is_empty());
+    assert!(s.tool.path.display.preset_favorites.contains(PathPreset::Diamond));
+    s.undo().unwrap();
+    assert!(!s.tool.path.display.preset_favorites.contains(PathPreset::Diamond));
+    assert_eq!(s.history_labels(), history);
+
+    s.redo().unwrap();
+    assert!(s.tool.path.display.preset_favorites.contains(PathPreset::Diamond));
+    assert!(s.tool.path.points.is_empty());
+    s.camera.yaw += 0.3;
+    s.redo().unwrap();
+    assert_eq!(s.paths(effect).unwrap()[index], shape);
+    assert_eq!(s.doc.pixels.layers, pixels);
+    assert_eq!(s.history_labels(), history);
+}
+
+#[test]
 fn styled_uv_path_repaints_and_undoes_one_gesture_then_reopens_with_its_styles() {
     let mut s = session(primitives::sphere(1.0, 48, 24));
     execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.45], [0.8, 0.45]]})).unwrap();
@@ -379,6 +410,57 @@ fn a_custom_tangent_changes_the_3d_preview_and_paint() {
 }
 
 #[test]
+fn a_failed_corner_repaint_keeps_custom_handles_and_history() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    execute(&mut s, "tool.path", &json!({"points": [[140, 210], [200, 180], [260, 210]]})).unwrap();
+    execute(&mut s, "path.pointStyle", &json!({"index": 1, "tangents": {"outgoing": [0.3, 0.2, 0.0]}})).unwrap();
+    let applied = execute(&mut s, "tool.path", &json!({"commit": true})).unwrap();
+    let effect = applied["committed"]["effect"].as_u64().unwrap();
+    execute(&mut s, "path.edit", &json!({"effect": effect, "index": 0})).unwrap();
+    for channel in s.tool.enabled.clone() {
+        execute(&mut s, "tool.material", &json!({"channel": channel.id(), "enabled": false})).unwrap();
+    }
+    let before = s.doc.clone();
+    let path = s.tool.path.clone();
+    let history = s.history_labels();
+
+    for (command, args) in [("path.corner", json!({"index": 1, "corner": true})), ("tool.path", json!({"corners": [false, true]}))] {
+        let error = execute(&mut s, command, &args).unwrap_err();
+        assert!(error.to_string().contains("no channel enabled"), "{error}");
+        assert_eq!(s.tool.path, path);
+        assert_eq!(s.doc.project, before.project);
+        assert_eq!(s.doc.pixels.layers, before.pixels.layers);
+        assert_eq!(s.history_labels(), history);
+    }
+
+    execute(&mut s, "tool.material", &json!({"channel": "baseColor", "enabled": true})).unwrap();
+    execute(&mut s, "tool.path", &json!({"corners": [false, true]})).unwrap();
+    assert!(s.tool.path.is_corner(1));
+    s.undo().unwrap();
+    assert_eq!(s.tool.path.point_style(1), path.point_style(1));
+}
+
+#[test]
+fn uv_stroke_and_uv_path_report_start_failure_without_touching_the_document() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    for channel in s.tool.enabled.clone() {
+        execute(&mut s, "tool.material", &json!({"channel": channel.id(), "enabled": false})).unwrap();
+    }
+    let before = s.doc.clone();
+    let history = s.history_labels();
+    let points = json!([[0.2, 0.5], [0.8, 0.5]]);
+
+    for (command, args) in [("tool.strokeUv", json!({"points": points})), ("tool.path", json!({"uvPoints": points, "commit": true}))] {
+        let error = execute(&mut s, command, &args).unwrap_err();
+        assert!(error.to_string().contains("no channel enabled"), "{error}");
+        assert_eq!(s.doc.project, before.project);
+        assert_eq!(s.doc.pixels.layers, before.pixels.layers);
+        assert_eq!(s.history_labels(), history);
+        assert!(!s.stroke_active());
+    }
+}
+
+#[test]
 fn styling_a_short_filled_path_does_not_make_it_paintable() {
     let mut s = session(primitives::sphere(1.0, 48, 24));
     execute(&mut s, "tool.path", &json!({"uvPoints": [[0.25, 0.4], [0.75, 0.4]], "closed": true, "fill": true})).unwrap();
@@ -412,6 +494,13 @@ fn marquee_and_select_all_use_only_real_points_and_undo_without_repainting() {
     assert_eq!(s.tool.path.selected_point_indices().collect::<Vec<_>>(), vec![0, 1]);
     execute(&mut s, "edit.redo", &Value::Null).unwrap();
     assert_eq!(s.tool.path.selected_point_indices().collect::<Vec<_>>(), vec![0, 1, 2]);
+
+    let history = s.history_labels();
+    s.select_path_point(1);
+    assert_eq!(s.tool.path.selected_point_indices().collect::<Vec<_>>(), vec![1]);
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(s.tool.path.selected_point_indices().collect::<Vec<_>>(), vec![0, 1, 2]);
+    assert_eq!(s.history_labels(), history);
     assert_eq!(path_pixels(&s), pixels);
 }
 
@@ -482,6 +571,34 @@ fn deleting_the_selected_draft_restores_and_removes_it_in_one_step_each_way() {
     execute(&mut s, "edit.redo", &Value::Null).unwrap();
     assert!(path_sublayers(&s).is_empty());
     assert!(s.tool.path.points.is_empty());
+}
+
+#[test]
+fn deleting_a_3d_draft_then_undoing_replays_its_original_painted_view() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    execute(&mut s, "tool.path", &json!({"points": [[140, 210], [200, 180], [260, 210]]})).unwrap();
+    let (effect, index) = s.tool.path.editing.unwrap();
+    let shape = s.paths(effect).unwrap()[index].clone();
+    let pixels = s.doc.pixels.layers.clone();
+    let history = s.history_labels();
+
+    s.viewport = Vec2::new(600.0, 360.0);
+    s.camera.yaw += 0.2;
+    assert!(!s.path_live().unwrap(), "the viewport change keeps the painted draft");
+    execute(&mut s, "path.selectAll", &Value::Null).unwrap();
+    execute(&mut s, "path.removeSelectedPoints", &Value::Null).unwrap();
+    assert!(s.paths(effect).is_none());
+
+    s.undo().unwrap();
+    assert_eq!(s.paths(effect).unwrap()[index], shape);
+    assert_eq!(s.doc.pixels.layers, pixels);
+    assert_eq!(s.viewport, Vec2::new(600.0, 360.0));
+    assert!((s.camera.yaw - 0.2).abs() < 1e-6);
+    assert_eq!(s.history_labels(), history);
+
+    s.redo().unwrap();
+    assert!(s.paths(effect).is_none());
+    assert_eq!(s.history_labels(), history);
 }
 
 #[test]

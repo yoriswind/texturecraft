@@ -1274,7 +1274,7 @@ impl Session {
     /// Paint UV samples through the ordinary stroke and device commit.
     pub(crate) fn stroke_uv_points_scaled(&mut self, mut samples: impl Iterator<Item = (Vec2, DabScales)>) -> Result<usize> {
         let Some((first, scales)) = samples.next() else { return Err(EngineError::Other("a stroke needs at least one point".into())) };
-        self.begin_stroke_uv_scaled(first, 1.0, scales);
+        self.begin_stroke_uv_scaled(first, 1.0, scales)?;
         for (point, scales) in samples {
             self.continue_stroke_uv_scaled(point, 1.0, scales);
         }
