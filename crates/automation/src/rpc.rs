@@ -103,11 +103,18 @@ impl Headless {
                 str_of(p, "name"),
                 texturecraft_engine::project_cmds::mesh_unit_centimeters_param(p, "mesh.import")?,
             ),
-            "mesh.reimport" => self.reimport_mesh_with_unit_scale(
-                str_of(p, "path"),
-                bool_of(p, "preserveStrokes")?,
-                texturecraft_engine::project_cmds::mesh_unit_centimeters_change(p, "mesh.reimport")?,
-            ),
+            "mesh.reimport" => {
+                let path = match p.get("path") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(path)) => Some(path.as_str()),
+                    _ => return Err(bad("`path` must be a string or null")),
+                };
+                self.reimport_mesh_with_unit_scale(
+                    path,
+                    bool_of(p, "preserveStrokes")?,
+                    texturecraft_engine::project_cmds::mesh_unit_centimeters_change(p, "mesh.reimport")?,
+                )
+            }
             "mesh.export" => self.export_mesh(required(p, "path")?, str_of(p, "format"), bool_of(p, "recomputeNormals")?),
             "bake.mesh.add" => self.add_bake_mesh(required(p, "path")?, bool_of(p, "cage")?),
             "resource.import" => self.import_resource(required(p, "path")?),
@@ -296,6 +303,37 @@ mod tests {
         assert!(r[5]["error"].as_str().unwrap().contains("not granted"), "{}", r[5]);
         assert_eq!(r[6]["result"]["completed"], 1);
         assert_eq!(r[6]["result"]["failed"]["index"], 1);
+    }
+
+    #[test]
+    fn malformed_reimport_path_rejected_before_resetting_unit_scale() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = crate::AuthorizedWorkspace::new(Some(root.path()), Some(root.path())).unwrap();
+        // Original one-unit triangle. The valid pathless cases need only the embedded bytes
+        let mesh = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n";
+        let mut session = texturecraft_engine::Session::from_mesh_bytes("triangle.obj", mesh, 128, "Triangle").unwrap();
+        session.initialize_mesh_unit_scale(Some(25.0)).unwrap();
+        let mesh_id = session.mesh_id;
+        let h = Mutex::new(Headless::confined(session, workspace));
+
+        let call = |method: &str, params| {
+            let input = format!("{}\n", json!({"id": 1, "method": method, "params": params}));
+            let mut out = Vec::new();
+            serve_lines(&h, input.as_bytes(), &mut out).unwrap();
+            serde_json::from_slice::<Value>(&out).unwrap()
+        };
+        let scale = || call("command.run", json!({"id": "project.unitScale"}))["result"]["meshUnitCentimeters"].clone();
+
+        let rejected = call("mesh.reimport", json!({"path": 42, "meshUnitCentimeters": null}));
+        assert_eq!(rejected["ok"], false);
+        assert!(rejected["error"].as_str().unwrap().contains("`path` must be a string or null"));
+        assert_eq!(h.lock().unwrap().session.mesh_id, mesh_id);
+        assert_eq!(scale(), 25.0);
+
+        assert_eq!(call("mesh.reimport", json!({}))["ok"], true);
+        assert_eq!(scale(), 25.0);
+        assert_eq!(call("mesh.reimport", json!({"path": null, "meshUnitCentimeters": null}))["ok"], true);
+        assert!(scale().is_null());
     }
 
     #[test]

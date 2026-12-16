@@ -928,9 +928,13 @@ fn save_copy(s: &mut Session, p: &Value) -> Result<Value> {
 /// host); callers that may read host files pass [`Session::remembered_mesh_path`] as `path`.
 #[cfg(not(target_arch = "wasm32"))]
 fn reimport(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = strp(p, "path");
-    let file = path.map(|path| native::read_mesh("file.reimportMesh", path)).transpose()?;
+    let path = match p.get("path") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(path)) => Some(path.as_str()),
+        _ => return Err(bad("file.reimportMesh", "`path` must be a string or null")),
+    };
     let unit_scale = crate::project_cmds::mesh_unit_centimeters_change(p, "file.reimportMesh")?;
+    let file = path.map(|path| native::read_mesh("file.reimportMesh", path)).transpose()?;
     let reply = s.reimport_mesh_with_unit_scale(file, crate::commands::boolp(p, "preserveStrokes").unwrap_or(false), unit_scale)?;
     if let Some(path) = path {
         s.doc.project.mesh_path = native::absolute(path);
@@ -1693,7 +1697,18 @@ def Mesh "Triangle" {
         session.reimport_mesh(Some(file), false).unwrap();
         let object = reopened_obj_width(&session);
         assert!((object - 0.02).abs() < 1e-5, "replacement inherits the saved scale");
-        crate::execute(&mut session, "project.unitScale", &update(Value::Null)).unwrap();
+
+        let mesh_id = session.mesh_id;
+        let err = crate::execute(&mut session, "file.reimportMesh", &json!({"path": 42, "meshUnitCentimeters": null})).unwrap_err();
+        assert!(err.to_string().contains("`path` must be a string or null"));
+        let err = crate::execute(&mut session, "file.reimportMesh", &json!({"path": "", "meshUnitCentimeters": "invalid"})).unwrap_err();
+        assert!(err.to_string().contains("`meshUnitCentimeters` must be a finite positive number or null"));
+        assert_eq!(session.mesh_id, mesh_id, "invalid reimport options must not reload the mesh");
+        assert_eq!(session.doc.project.mesh_unit_centimeters, Some(2.0));
+
+        crate::execute(&mut session, "file.reimportMesh", &json!({})).unwrap();
+        assert_eq!(session.doc.project.mesh_unit_centimeters, Some(2.0));
+        crate::execute(&mut session, "file.reimportMesh", &json!({"path": null, "meshUnitCentimeters": null})).unwrap();
         assert!((reopened_obj_width(&session) - 1.0).abs() < 1e-5, "clearing the override restores the source scale");
     }
 

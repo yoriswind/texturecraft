@@ -106,6 +106,65 @@ fn the_project_unit_scale_changes_the_tiling_for_the_same_physical_fill_size() {
 }
 
 #[test]
+fn overflowing_physical_size_stays_in_its_selected_mode_and_shows_tiling() {
+    let (mut harness, layer) = app_with_fill("planar");
+    harness.state_mut().run("layer.fill.projection", json!({"layer": layer, "tiling": [0.25, 0.25]}));
+    harness.state_mut().run("project.unitScale", json!({"meshUnitCentimeters": 2.0e38}));
+    harness.run_steps(SETTLE_FRAMES);
+    let authored_projection = projection(&harness, layer);
+
+    click_label(&mut harness, "Physical size");
+    assert!(harness.query_by_role_and_label(egui::Role::Slider, "Size (cm)").is_none());
+    assert!(harness.query_by_role_and_label(egui::Role::Slider, "Tiling (physical size unavailable)").is_some());
+    assert_eq!(fill(&harness, layer).sampling.scale, texturecraft_engine::core::ScaleMode::PhysicalSize);
+    assert_eq!(projection(&harness, layer), authored_projection);
+    assert_eq!(harness.state().session.doc.project.mesh_unit_centimeters, Some(2.0e38));
+
+    harness.state_mut().run("project.unitScale", json!({"meshUnitCentimeters": null}));
+    harness.run_steps(SETTLE_FRAMES);
+    assert!(harness.query_by_role_and_label(egui::Role::Slider, "Size (cm)").is_some());
+    assert_eq!(projection(&harness, layer), authored_projection);
+}
+
+#[test]
+fn a_physical_edit_below_the_smallest_mesh_length_does_not_change_tiling() {
+    let (mut harness, layer) = app_with_fill("planar");
+    harness.state_mut().run("project.unitScale", json!({"meshUnitCentimeters": 1.0e20}));
+    harness.run_steps(SETTLE_FRAMES);
+    click_label(&mut harness, "Physical size");
+    let authored_projection = projection(&harness, layer);
+
+    let track = harness.get_by_role_and_label(egui::Role::Slider, "Size (cm)").rect();
+    click_at(&mut harness, track.center());
+
+    assert_eq!(projection(&harness, layer), authored_projection, "a rejected physical edit must not apply epsilon-sized tiling");
+    assert_eq!(harness.state().session.doc.project.mesh_unit_centimeters, Some(1.0e20));
+}
+
+#[test]
+fn physical_edit_outside_the_tiling_range_keeps_the_original_projection() {
+    const CENTIMETERS_PER_UNIT: f32 = 1.0e6;
+    let (mut harness, layer) = app_with_fill("planar");
+    harness.state_mut().run("project.unitScale", json!({"meshUnitCentimeters": CENTIMETERS_PER_UNIT}));
+    harness.run_steps(SETTLE_FRAMES);
+    click_label(&mut harness, "Physical size");
+    let authored_projection = projection(&harness, layer);
+
+    // Even the longest length on the track needs a tiling beyond what the command can apply
+    let size = texturecraft_engine::compose::tile_length::MeshSize { radius: harness.state().session.mesh.radius(), uv_density: 1.0 };
+    let shortest = 1.0 / CENTIMETERS_PER_UNIT;
+    let longest = 500.0 / CENTIMETERS_PER_UNIT;
+    assert!(shortest > f32::EPSILON);
+    let tiling = texturecraft_engine::compose::tile_length::tiling_for_length(&authored_projection, size, [longest; 2]).unwrap();
+    assert!(tiling[0].is_finite() && tiling[0] > texturecraft_engine::layer_cmds::MAX_PLACEMENT);
+
+    let track = harness.get_by_role_and_label(egui::Role::Slider, "Size (cm)").rect();
+    click_at(&mut harness, track.center());
+
+    assert_eq!(projection(&harness, layer), authored_projection);
+}
+
+#[test]
 fn culling_toggles_change_the_projection() {
     let (mut harness, layer) = app_with_fill("planar");
     click_label(&mut harness, "Depth culling");

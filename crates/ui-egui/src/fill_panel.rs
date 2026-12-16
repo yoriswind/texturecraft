@@ -311,6 +311,10 @@ fn culling_rows(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, fill: 
     }
 }
 
+fn positive_normal_pair(values: [f32; 2]) -> Option<[f32; 2]> {
+    values.into_iter().all(|value| value.is_normal() && value > 0.0).then_some(values)
+}
+
 /// The preview square beside the size (tiling, or the tile's length while Physical size) and offset, held to move `target` on the model; Rotation under it
 fn placement_rows(
     app: &mut TextureCraftApp,
@@ -335,15 +339,14 @@ fn placement_rows(
     let link_id = sheet.ui.make_persistent_id(("fill_tiling_link", fill_key(base)));
     let mut linked = sheet.ui.data(|data| data.get_temp::<bool>(link_id)).unwrap_or(tiling[0] == tiling[1]);
     let was_linked = linked;
-    let centimeters_per_unit = app.session.centimeters_per_mesh_unit() as f32;
-    let mut values = match length {
-        Some(length) => length.map(|units| units * centimeters_per_unit),
-        None => tiling,
-    };
+    let centimeters_per_unit = app.session.centimeters_per_mesh_unit();
+    let physical_sizes = length.and_then(|length| positive_normal_pair(length.map(|units| (f64::from(units) * centimeters_per_unit) as f32)));
+    let mut values = physical_sizes.unwrap_or(tiling);
     let shown = values;
-    let (label, range, typed, decimals) = match length {
-        Some(_) => (tr("Size (cm)"), SIZE_CM_TRACK, SIZE_CM_TYPED, 0),
-        None => (tr("Tiling"), TILING_TRACK, TILING_TYPED, 2),
+    let (label, range, typed, decimals) = match (length, physical_sizes) {
+        (_, Some(_)) => (tr("Size (cm)"), SIZE_CM_TRACK, SIZE_CM_TYPED, 0),
+        (Some(_), None) => (tr("Tiling (physical size unavailable)"), TILING_TRACK, TILING_TYPED, 2),
+        (None, None) => (tr("Tiling"), TILING_TRACK, TILING_TYPED, 2),
     };
     let size_edit = PreviewSize { label, values: &mut values, range, typed, decimals, linked: &mut linked };
 
@@ -390,14 +393,30 @@ fn placement_rows(
     if let Some(merge) = edit.size
         && values != shown
     {
-        let tiling = match length {
-            Some(_) => tiling_for_length(&fill.projection, size, values.map(|cm| cm / centimeters_per_unit)).map_or(tiling, |converted| {
-                // Keep the stored tiling for axes that did not change
-                std::array::from_fn(|axis| if values[axis] == shown[axis] { tiling[axis] } else { converted[axis] })
-            }),
-            None => values,
+        let new_tiling = if physical_sizes.is_some() {
+            let changed = std::array::from_fn::<_, 2, _>(|axis| values[axis] != shown[axis]);
+            let mesh_lengths = std::array::from_fn(|axis| {
+                if changed[axis] { (f64::from(values[axis]) / centimeters_per_unit) as f32 } else { 1.0 }
+            });
+
+            // The length helper floors smaller inputs, which would apply a different size
+            if mesh_lengths.into_iter().all(|value| value.is_finite() && value >= f32::EPSILON) {
+                tiling_for_length(&fill.projection, size, mesh_lengths)
+                    .map(|converted| std::array::from_fn(|axis| if changed[axis] { converted[axis] } else { tiling[axis] }))
+                    .filter(|tiling| tiling.iter().all(|axis| TILING_TYPED.contains(axis)))
+            } else {
+                None
+            }
+        } else {
+            Some(values)
         };
-        run_projection(app, base, json!({"tiling": tiling, "merge": merge}));
+
+        if let Some(new_tiling) = new_tiling {
+            run_projection(app, base, json!({"tiling": new_tiling, "merge": merge}));
+        } else if !merge {
+            app.toast(tr("This physical size cannot be represented at the project’s unit scale"), true);
+            app.announce_latest_toast();
+        }
     }
     if let Some(merge) = edit.lower {
         let fields = match hardness {
