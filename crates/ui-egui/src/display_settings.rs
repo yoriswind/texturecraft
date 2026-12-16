@@ -6,7 +6,7 @@ use serde_json::json;
 use texturecraft_engine::ViewMode;
 use texturecraft_engine::camera_cmds::DEFAULT_CAMERA;
 use texturecraft_engine::core::ToneMapping;
-use texturecraft_engine::core::project::{DisplaySettings, EnvAlignment, ShadowMode};
+use texturecraft_engine::core::project::{DisplaySettings, EnvAlignment, GroundSettings, ShadowMode};
 
 use crate::TextureCraftApp;
 use crate::i18n::tr;
@@ -47,8 +47,13 @@ pub(crate) fn body(app: &mut TextureCraftApp, ui: &mut Ui) {
         _ => visualization(app, ui, &mut display),
     });
 
+    let ground = display.ground;
+    display.ground = app.session.doc.project.display.ground;
     if display != app.session.doc.project.display {
         apply_display(app, display);
+    }
+    if ground != app.session.doc.project.display.ground {
+        app.run("display.set", json!({"ground": ground}));
     }
 
     if import_hdr {
@@ -274,6 +279,40 @@ fn render_settings(app: &mut TextureCraftApp, ui: &mut Ui, display: &mut Display
     .on_hover_text(tr(
         "Size of the textures the viewport shows: lower uses less GPU memory with large texture sets. Painting and export keep full resolution.",
     ));
+    if app.ui.mode == crate::state::Mode::Rendering {
+        ground_controls(ui, &mut display.ground);
+    }
+}
+
+fn ground_controls(ui: &mut Ui, ground: &mut GroundSettings) {
+    sub_heading(ui, tr("Ground"));
+    indented(ui, |ui| {
+        ui.checkbox(&mut ground.enabled, tr("Show ground effects"));
+        ui.add_enabled_ui(ground.enabled, |ui| {
+            ui.label(tr("Position offsets from the bottom of the model, in world units."));
+            for (offset, label) in ground.position.iter_mut().zip(["Ground X", "Ground Y", "Ground Z"]) {
+                ui.horizontal(|ui| {
+                    let label = ui.label(tr(label)).id;
+                    ui.add(egui::DragValue::new(offset).speed(0.01)).labelled_by(label);
+                });
+            }
+            percent_slider(ui, tr("Shadow intensity"), &mut ground.shadow_strength);
+            ui.horizontal(|ui| {
+                let label = ui.label(tr("Ground reflectivity")).id;
+                let [r, g, b] = ground.reflectivity;
+                let [r, g, b, _] = egui::Color32::from(egui::Rgba::from_rgb(r, g, b)).to_array();
+                let mut srgb = [r, g, b];
+                let response = ui.color_edit_button_srgb(&mut srgb).labelled_by(label);
+                if response.changed() {
+                    let [r, g, b] = srgb;
+                    let [r, g, b, _] = egui::Rgba::from(egui::Color32::from_rgb(r, g, b)).to_array();
+                    ground.reflectivity = [r, g, b];
+                }
+            });
+            percent_slider(ui, tr("Ground glossiness"), &mut ground.glossiness);
+            ui.checkbox(&mut ground.visible_from_below, tr("Show ground effects from below"));
+        });
+    });
 }
 
 /// The mesh wireframe and the single-channel views

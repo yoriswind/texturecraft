@@ -1,7 +1,7 @@
 //! Edit, viewport and display commands.
 
 use serde_json::{Value, json};
-use texturecraft_core::project::{ENVIRONMENTS, MAX_INDEX_OF_REFRACTION, MIN_INDEX_OF_REFRACTION};
+use texturecraft_core::project::{ENVIRONMENTS, GroundSettings, MAX_INDEX_OF_REFRACTION, MIN_INDEX_OF_REFRACTION};
 use texturecraft_core::{BakedMap, Channel, EnvAlignment, ShadowMode, ToneMapping};
 
 use crate::commands::{CommandSpec, always, bad, boolp, can_redo, can_undo, color_param, f32p, strp, u64p, vec3};
@@ -70,7 +70,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Display settings",
             [],
             None,
-            "{environment?: <built-in>|resource:<image resource>, exposure?, blur?, rotation?, opacity?, toneMapping?: linear|aces, fov?, shadows?, shadowMode? (intensive|average|lightweight: the shadow map resolution), shadowOpacity? (0..1: how dark the shadows are), alignment? (world|camera: what the environment turns with), soloUnlit? (single-channel views flat; off: lit), aoIntensity?, bloom?, vignette?, sharpen?, grain?, postEffects?, taa?, specGloss?, visibility?: {singleSided?, cutout?, threshold? (0..1), softness? (0..1)}, parallax?, displacement? (the viewport moves the surface by the height channel), scatterColor?: [r,g,b] linear or \"#rrggbb\" sRGB, scatterRadius? (0..1 of the mesh radius), ior? (1..3, transmission), iorSpecular? (use IOR for dielectric reflectance at normal incidence in Metallic Roughness), dof?: {enabled?, focusDistance? (view depth, world units; 0 = the orbit target), aperture? (lens radius, 0..1 of the mesh radius)}, projectionGizmos? (the selected fill's projection gizmos show in the 3D view)}",
+            "{environment?: <built-in>|resource:<image resource>, exposure?, blur?, rotation?, opacity?, toneMapping?: linear|aces, fov?, shadows?, shadowMode? (intensive|average|lightweight: the shadow map resolution), shadowOpacity? (0..1: how dark the shadows are), alignment? (world|camera: what the environment turns with), soloUnlit? (single-channel views flat; off: lit), aoIntensity?, bloom?, vignette?, sharpen?, grain?, postEffects?, taa?, specGloss?, visibility?: {singleSided?, cutout?, threshold? (0..1), softness? (0..1)}, parallax?, displacement? (the viewport moves the surface by the height channel), scatterColor?: [r,g,b] linear or \"#rrggbb\" sRGB, scatterRadius? (0..1 of the mesh radius), ior? (1..3, transmission), iorSpecular? (use IOR for dielectric reflectance at normal incidence in Metallic Roughness), dof?: {enabled?, focusDistance? (view depth, world units; 0 = the orbit target), aperture? (lens radius, 0..1 of the mesh radius)}, ground?: {enabled?, position?: [x,y,z] world-unit offsets from the traced model bottom, shadowStrength? (0..1), reflectivity?: [r,g,b] linear or \"#rrggbb\" sRGB, glossiness? (0..1), visibleFromBelow?}, projectionGizmos? (the selected fill's projection gizmos show in the 3D view)}",
             always,
             display
         ),
@@ -290,7 +290,35 @@ fn orbit(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(camera_json(s))
 }
 
+fn display_ground(mut ground: GroundSettings, p: &Value) -> Result<GroundSettings> {
+    let Some(params) = p.get("ground") else { return Ok(ground) };
+    let options = params.as_object().ok_or_else(|| bad("display.set", "ground must be an object"))?;
+    for (key, value) in options {
+        let invalid = || bad("display.set", format!("invalid ground.{key}"));
+        let boolean = || value.as_bool().ok_or_else(invalid);
+        let fraction = || f32p(params, key).filter(|v| (0.0..=1.0).contains(v)).ok_or_else(invalid);
+        match key.as_str() {
+            "enabled" => ground.enabled = boolean()?,
+            "position" => ground.position = vec3(params, key).ok_or_else(invalid)?.to_array(),
+            "shadowStrength" => ground.shadow_strength = fraction()?,
+            "reflectivity" => {
+                let color = color_param("display.set", params, key)?.ok_or_else(invalid)?;
+                if color.iter().any(|value| !(0.0..=1.0).contains(value)) {
+                    return Err(invalid());
+                }
+
+                ground.reflectivity = color;
+            }
+            "glossiness" => ground.glossiness = fraction()?,
+            "visibleFromBelow" => ground.visible_from_below = boolean()?,
+            _ => return Err(bad("display.set", format!("unknown ground option `{key}`"))),
+        }
+    }
+    Ok(ground)
+}
+
 fn display(s: &mut Session, p: &Value) -> Result<Value> {
+    let ground = display_ground(s.doc.project.display.ground, p)?;
     let tone_mapping = match strp(p, "toneMapping") {
         Some("linear") => Some(ToneMapping::Linear),
         Some("aces") | Some("acesFilmic") => Some(ToneMapping::AcesFilmic),
@@ -343,6 +371,8 @@ fn display(s: &mut Session, p: &Value) -> Result<Value> {
     let scatter_color = color_param("display.set", p, "scatterColor")?;
     let (environment_before, rotation_before_degrees) = (s.doc.project.display.environment.clone(), s.doc.project.display.env_rotation);
     let settings = &mut s.doc.project.display;
+    let ground_changed = settings.ground != ground;
+    settings.ground = ground;
     let visibility_changed = settings.visibility != visibility;
     settings.visibility = visibility;
     let (ior_before, ior_specular_before, spec_gloss_before) = (settings.ior, settings.ior_specular, settings.spec_gloss);
@@ -410,7 +440,8 @@ fn display(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
 
-    let saved_settings_changed = visibility_changed
+    let saved_settings_changed = ground_changed
+        || visibility_changed
         || settings.ior_specular != ior_specular_before
         || (settings.ior_specular && (settings.ior != ior_before || settings.spec_gloss != spec_gloss_before));
 
@@ -426,7 +457,11 @@ fn display(s: &mut Session, p: &Value) -> Result<Value> {
         s.revision = s.revision.wrapping_add(1);
     }
 
-    Ok(serde_json::to_value(&s.doc.project.display).unwrap_or(Value::Null))
+    let mut result = serde_json::to_value(&s.doc.project.display).unwrap_or(Value::Null);
+    if let Some(fields) = result.as_object_mut() {
+        fields.insert("ground".into(), json!(ground));
+    }
+    Ok(result)
 }
 
 /// After the viewport environment changed from `environment_before` turned
@@ -456,6 +491,25 @@ mod tests {
 
     fn sphere_session() -> Session {
         Session::new_project("t", texturecraft_geom::primitives::sphere(1.0, 16, 8), "builtin:sphere", None, 128).unwrap()
+    }
+
+    #[test]
+    fn ground_settings_survive_the_project_and_reject_partial_invalid_edits() {
+        let mut session = sphere_session();
+        let legacy: texturecraft_core::project::DisplaySettings = serde_json::from_value(json!({})).unwrap();
+        assert!(!legacy.ground.enabled);
+        assert!(serde_json::to_value(&legacy).unwrap().get("ground").is_none());
+        let requested = json!({
+            "enabled": true, "position": [2.0, -0.5, 1.0], "shadowStrength": 0.5,
+            "reflectivity": [0.25, 0.5, 1.0], "glossiness": 0.75, "visibleFromBelow": true,
+        });
+        let updated = execute(&mut session, "display.set", &json!({"ground": requested})).unwrap();
+        let saved = serde_json::to_value(&session.doc.project).unwrap();
+        let loaded: texturecraft_core::project::Project = serde_json::from_value(saved).unwrap();
+        assert_eq!(updated["ground"], requested);
+        assert_eq!(loaded.display.ground, session.doc.project.display.ground);
+        assert!(execute(&mut session, "display.set", &json!({"ground": {"enabled": false, "position": [2.0, 1.0]}})).is_err());
+        assert_eq!(session.doc.project.display.ground, loaded.display.ground);
     }
 
     /// The environment relights the layers Baked Lighting Environment lights, only when it turned

@@ -963,6 +963,12 @@ from `ior` (clamped to 1–3). Specular Level scales this reflectance in the vie
 tracers and F0 map export. Path-traced transmission uses its own Fresnel calculation for glass
 interfaces. The setting defaults to false and is saved with the project and its templates.
 
+In Rendering mode, `display.set` accepts a partial `ground` object. `enabled` turns the catcher on.
+`position` is an X, Y, Z offset in scene units from the bottom center of the traced mesh.
+`shadowStrength` and `glossiness` range from 0 to 1. `reflectivity` accepts a linear RGB color or a hex
+color. Black disables reflections. `visibleFromBelow` controls whether a camera below the floor sees the
+catcher. The settings are saved with the project and apply to CPU and GPU rendered output.
+
 `viewport.view {mode: "image", image: <image resource>}` shows a project image as it is, stretched over
 the UV square, on the mesh and in the 2D view (the view picker's "Other..."). `display.set {soloUnlit}`
 (default true) says whether a single-channel view is flat; off, Base color, Metallic, Roughness, Normal

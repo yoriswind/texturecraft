@@ -28,12 +28,14 @@ use texturecraft_geom::glam::{Vec2, Vec3};
 use texturecraft_geom::{Bvh, Hit, Mesh, OrbitCamera};
 
 mod denoise_guide;
+pub(crate) mod ground;
 #[cfg(test)]
 pub(crate) mod post_effect_tests;
 pub(crate) mod trace_effects;
 mod trace_image;
 mod trace_pixel;
 use denoise_guide::DenoiseGuide;
+use ground::Ground;
 pub use trace_effects::TraceEffects;
 pub use trace_image::TraceImage;
 use trace_pixel::TracePixel;
@@ -82,6 +84,7 @@ pub struct TraceScene {
     /// Specular/glossiness shading (Specular color is F0, base color is diffuse).
     pub spec_gloss: bool,
     pub visibility: SurfaceVisibility,
+    pub(crate) ground: Option<Ground>,
     /// Ray offset off surfaces, scaled to the mesh.
     pub(crate) eps: f32,
     /// Subsurface scattering extinction per color channel (1 / mean free path, world units).
@@ -129,6 +132,7 @@ impl TraceScene {
             light,
             spec_gloss: false,
             visibility: SurfaceVisibility::default(),
+            ground: None,
             eps,
             scatter_sigma: Vec3::ONE,
             radius,
@@ -167,6 +171,10 @@ impl TraceScene {
         scene.env_camera = display.env_alignment == EnvAlignment::Camera;
         scene.spec_gloss = display.spec_gloss;
         scene.visibility = display.visibility;
+        if display.ground.enabled {
+            let (lo, hi) = scene.mesh.bounds();
+            scene.ground = Ground::new(display.ground, lo, hi);
+        }
         scene.set_scatter(display.scatter_color, display.scatter_radius);
         scene.ior = display.ior;
         scene.dielectric_f0_scale = display.dielectric_f0_scale();
@@ -349,6 +357,7 @@ struct Px {
     depth: f32,
     /// Environment radiance summed over samples that missed it.
     env: Vec3,
+    shadow: f32,
     hits: f32,
 }
 
@@ -410,7 +419,12 @@ impl Tracer {
                 let mut rng = Rng::new(x as u32, y as u32, pass);
                 let ndc = Vec2::new((x as f32 + rng.next()) / w as f32 * 2.0 - 1.0, 1.0 - (y as f32 + rng.next()) / h as f32 * 2.0);
                 let ray = scene.camera_ray(cam, ndc, aspect, &mut rng);
-                match trace(scene, ray.origin, ray.dir, settings, env_rotation, &mut rng) {
+                let primary = trace(scene, ray.origin, ray.dir, settings, env_rotation, &mut rng);
+                let (sample, shadow) = match (primary, scene.ground) {
+                    (None, Some(ground)) => ground.sample(scene, ray, settings, env_rotation, &mut rng),
+                    (sample, _) => (sample, 0.0),
+                };
+                match sample {
                     Some(s) => {
                         px.hit += s.radiance;
                         px.hit_lum2 += luminance(s.radiance).powi(2);
@@ -419,7 +433,10 @@ impl Tracer {
                         px.depth += s.depth;
                         px.hits += 1.0;
                     }
-                    None => px.env += scene.env(ray.dir, env_rotation),
+                    None => {
+                        px.env += scene.env(ray.dir, env_rotation) * (1.0 - shadow);
+                        px.shadow += shadow;
+                    }
                 }
             }
         });
@@ -461,9 +478,10 @@ impl Tracer {
         let n = self.samples.max(1) as f32;
         let misses = n - px.hits;
         let environment = if misses > 0.0 { px.env / misses } else { Vec3::ZERO };
+        let shadow = if misses > 0.0 { px.shadow / misses } else { 0.0 };
         let scene = if px.hits > 0.0 { denoised.get(i).copied().unwrap_or(px.hit / px.hits.max(1.0)) } else { Vec3::ZERO };
 
-        TracePixel { scene, coverage: px.hits / n, environment }
+        TracePixel { scene, coverage: px.hits / n, environment, shadow }
     }
 }
 

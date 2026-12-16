@@ -72,6 +72,7 @@ struct Head {
     eye: [f32; 4],
     lens: [f32; 4],
     visibility: [f32; 4],
+    ground: [[f32; 4]; 3],
 }
 
 #[repr(C)]
@@ -113,7 +114,7 @@ struct Materials {
 struct Accum {
     width: u32,
     height: u32,
-    /// Radiance + luminance², albedo + hits, normal + depth, environment of misses.
+    /// Radiance + luminance², albedo + hits, normal + depth, environment + shadow of misses.
     acc: [wgpu::Buffer; 4],
     /// Ping-pong demodulated radiance + variance. After filtering, the second buffer is bloom scratch.
     illum: [wgpu::Buffer; 2],
@@ -134,6 +135,7 @@ struct SceneConst {
     ior: f32,
     dielectric_f0_scale: f32,
     visibility: [f32; 4],
+    ground: [[f32; 4]; 3],
     /// Focus depth (0: the orbit target) and lens radius in world units (0: pinhole).
     lens: [f32; 2],
 }
@@ -530,6 +532,7 @@ impl GpuTracer {
             ior: scene.ior,
             dielectric_f0_scale: scene.dielectric_f0_scale,
             visibility: crate::renderer::visibility_uniform(scene.visibility),
+            ground: scene.ground.map_or([[0.0; 4]; 3], crate::trace::ground::Ground::uniform),
             lens: scene.lens.map_or([0.0; 2], |[focus, aperture]| [focus, aperture.max(0.0) * scene.radius]),
         });
         Ok(())
@@ -746,6 +749,7 @@ impl GpuTracer {
             sigma: sc.sigma.extend(0.0).to_array(),
             eye: cam.eye().extend(1.0).to_array(),
             visibility: sc.visibility,
+            ground: sc.ground,
             lens: [if sc.lens[0] > 0.0 { sc.lens[0] } else { cam.distance }, sc.lens[1], sc.ior, sc.dielectric_f0_scale],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&head));
@@ -1046,6 +1050,70 @@ mod tests {
 
     fn gpu() -> Option<(Headless, GpuTracer)> {
         gpu_on(Headless::new())
+    }
+
+    #[test]
+    fn gpu_ground_shadows_darken_both_backdrops_like_the_cpu() {
+        use crate::trace::ground::Ground;
+        use texturecraft_core::project::{DisplaySettings, GroundSettings};
+
+        let Some((mut h, mut gpu)) = gpu() else { return };
+        let mut scene = sphere_scene(&mut h, crate::ibl::environment("Studio Soft", 32), &[(Channel::BaseColor, [0.6; 3])]);
+        let (lo, hi) = scene.mesh.bounds();
+        let mut cam = camera();
+        cam.target.y = -0.4;
+        cam.set_angles(0.0, 0.35);
+        let settings = TraceSettings::default();
+        let size = [48, 36];
+        let samples = 32;
+        let mut cpu_darkens = Vec::new();
+        let mut gpu_darkens = Vec::new();
+        for env_opacity in [0.0, 1.0] {
+            let display = TraceDisplay { env_opacity, background: [[0.5; 3]; 2], ..TraceDisplay::from_display(&DisplaySettings::default()) };
+            let mut render = |enabled| {
+                scene.ground = if enabled { Ground::new(GroundSettings::default(), lo, hi) } else { None };
+                let (_, _, gpu_pixels) = gpu.render(&h.device, &h.queue, &h.renderer, &scene, &cam, &settings, &display, size, samples).unwrap();
+                let mut cpu = Tracer::new(size[0], size[1]);
+                for _ in 0..samples {
+                    cpu.pass(&scene, &cam, &settings);
+                }
+                (gpu_pixels, cpu.rgba8(&display))
+            };
+            let (gpu_off, cpu_off) = render(false);
+            let (gpu_on, cpu_on) = render(true);
+            let darker_pixels = |off: &[u8], on: &[u8]| {
+                off.chunks_exact(4).zip(on.chunks_exact(4)).filter(|(off, on)| i16::from(off[0]) - i16::from(on[0]) > 10).count()
+            };
+            gpu_darkens.push(darker_pixels(&gpu_off, &gpu_on));
+            cpu_darkens.push(darker_pixels(&cpu_off, &cpu_on));
+        }
+        for (cpu, gpu) in cpu_darkens.into_iter().zip(gpu_darkens) {
+            assert!(cpu > 24 && gpu > 24, "ground shadow must be visible on both backdrops: CPU {cpu}, GPU {gpu}");
+            assert!(cpu.abs_diff(gpu) < cpu / 2, "the area in shadow should agree: CPU {cpu}, GPU {gpu}");
+        }
+    }
+
+    #[test]
+    fn gpu_ground_reflection_keeps_the_selected_tint() {
+        use crate::trace::ground::Ground;
+        use texturecraft_core::project::{DisplaySettings, GroundSettings};
+
+        let Some((mut h, mut tracer)) = gpu() else { return };
+        let mut scene = sphere_scene(&mut h, crate::ibl::environment("Studio Soft", 32), &[(Channel::BaseColor, [0.6; 3])]);
+        let (lo, hi) = scene.mesh.bounds();
+        let mut cam = camera();
+        cam.target.y = -0.6;
+        cam.set_angles(0.0, 0.35);
+        let display = TraceDisplay { env_opacity: 0.0, background: [[0.5; 3]; 2], ..TraceDisplay::from_display(&DisplaySettings::default()) };
+        let settings = TraceSettings::default();
+        let mut pixels = |scene: &TraceScene| {
+            tracer.render(&h.device, &h.queue, &h.renderer, scene, &cam, &settings, &display, [48, 36], 32).unwrap().2
+        };
+        let before = pixels(&scene);
+        scene.ground = Ground::new(GroundSettings { reflectivity: [1.0, 0.0, 0.0], shadow_strength: 0.0, ..Default::default() }, lo, hi);
+        let reflected = pixels(&scene);
+        let tint = |pixel: &[u8]| i16::from(pixel[0]) - i16::from(pixel[1]);
+        assert!(before.chunks_exact(4).zip(reflected.chunks_exact(4)).any(|(off, on)| tint(on) - tint(off) > 24));
     }
 
     fn upload_post_effect_fixture(headless: &Headless, tracer: &mut GpuTracer, rows: impl Iterator<Item = [[f32; 4]; 4]>) {

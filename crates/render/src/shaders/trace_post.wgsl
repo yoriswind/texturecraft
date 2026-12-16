@@ -148,12 +148,14 @@ fn shade_background(xy: vec2<u32>, glow: vec3<f32>) -> vec3<f32> {
     let uv = (vec2<f32>(xy) + 0.5) / vec2<f32>(Q.size.xy);
     let i = xy.y * Q.size.x + xy.x;
     let misses = f32(max(Q.size.z, 1u)) - acc_alb[i].w;
-    let back = backdrop(uv) + tonemap(glow);
+    let back = backdrop(uv);
     if (misses > 0.0) {
-        return mix(back, tonemap(acc_env[i].rgb / misses + glow), clamp(Q.display.z, 0.0, 1.0));
+        let environment = acc_env[i] / misses;
+        let studio = back * (1.0 - environment.w) + tonemap(glow);
+        return mix(studio, tonemap(environment.rgb + glow), clamp(Q.display.z, 0.0, 1.0));
     }
 
-    return back;
+    return back + tonemap(glow);
 }
 
 fn shade_px(xy: vec2<i32>) -> vec3<f32> {

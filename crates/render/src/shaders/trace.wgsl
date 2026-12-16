@@ -18,6 +18,7 @@ struct Params {
     eye: vec4<f32>,     // camera position
     lens: vec4<f32>,    // focus depth along the view axis, lens radius (0: pinhole), transmission IOR, dielectric F0 scale
     visibility: vec4<f32>,
+    ground: array<vec4<f32>, 3>, // center/radius, reflectivity/shadow strength, glossiness/visible below
     // Per texture set (array layer): width, height, bit mask of 1×1 placeholder kinds (bit 8: Smooth (Sobel) height to normal), height strength
     sets: array<vec4<f32>, SET_ENTRIES>,
     // Per texture set, four to an entry: how much more the height slope tilts down the texture than across it
@@ -34,7 +35,7 @@ struct Params {
 @group(0) @binding(5) var<storage, read_write> acc_hit: array<vec4<f32>>; // radiance, luminance²
 @group(0) @binding(6) var<storage, read_write> acc_alb: array<vec4<f32>>; // first-hit albedo, hits
 @group(0) @binding(7) var<storage, read_write> acc_nrm: array<vec4<f32>>; // shading normal, depth
-@group(0) @binding(8) var<storage, read_write> acc_env: array<vec4<f32>>; // environment of misses
+@group(0) @binding(8) var<storage, read_write> acc_env: array<vec4<f32>>; // environment and shadow of misses
 @group(0) @binding(9) var env_tex: texture_2d<f32>;
 // The renderer's display textures (compose::display packing), one layer per texture set.
 @group(0) @binding(10) var t_base: texture_2d_array<f32>;
@@ -901,6 +902,62 @@ fn camera_ray(near: vec3<f32>, far: vec3<f32>) -> array<vec3<f32>, 2> {
     return array<vec3<f32>, 2>(origin, normalize_or(focal - origin, dir));
 }
 
+struct GroundSample {
+    reflected: Sample,
+    shadow: f32,
+};
+
+fn trace_ground(origin: vec3<f32>, direction: vec3<f32>) -> GroundSample {
+    var result: GroundSample;
+    let center = P.ground[0].xyz;
+    let radius = P.ground[0].w;
+    let below = origin.y < center.y;
+    const PARALLEL: f32 = 1e-6;
+    if (radius <= 0.0 || (below && P.ground[2].y < 0.5) || abs(direction.y) < PARALLEL) {
+        return result;
+    }
+
+    let distance = (center.y - origin.y) / direction.y;
+    let eps = P.forward.w;
+    if (distance <= eps) {
+        return result;
+    }
+
+    let position = origin + direction * distance;
+    const FADE_START: f32 = 0.75;
+    let fade = clamp((length((position.xz - center.xz) / radius) - FADE_START) / (1.0 - FADE_START), 0.0, 1.0);
+    let weight = 1.0 - fade * fade * (3.0 - 2.0 * fade);
+    if (weight <= 0.0 || !finite(weight)) {
+        return result;
+    }
+
+    let normal = vec3<f32>(0.0, select(1.0, -1.0, below), 0.0);
+    let reflectivity = P.ground[1].rgb;
+    let reflectance = max3(reflectivity);
+    if (reflectance > 0.0 && rnd() < reflectance * weight) {
+        let mirror = reflect(direction, normal);
+        let roughness = 1.0 - P.ground[2].x;
+        var reflected_direction = mirror;
+        if (roughness > 0.0) {
+            reflected_direction = normalize_or(mix(mirror, cosine_around(mirror), roughness * roughness), mirror);
+        }
+        if (dot(reflected_direction, normal) > 0.0) {
+            let reflection = trace(position + normal * eps, reflected_direction);
+            if (reflection.hit) {
+                let tint = reflectivity / reflectance;
+                result.reflected = Sample(reflection.radiance * tint, reflection.albedo * tint, normal, distance, true);
+                return result;
+            }
+        }
+    }
+    let strength = P.ground[1].w;
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    if (strength > 0.0 && occluded(position + up * eps, cosine_around(up))) {
+        result.shadow = strength * weight;
+    }
+    return result;
+}
+
 @compute @workgroup_size(8, 8)
 fn trace_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let w = P.size.x;
@@ -924,13 +981,19 @@ fn trace_main(@builtin(global_invocation_id) id: vec3<u32>) {
         let ray = camera_ray(a.xyz / a.w, b.xyz / b.w);
         let origin = ray[0];
         let dir = ray[1];
-        let s = trace(origin, dir);
+        var s = trace(origin, dir);
+        var shadow = 0.0;
+        if (!s.hit && P.ground[0].w > 0.0) {
+            let ground = trace_ground(origin, dir);
+            s = ground.reflected;
+            shadow = ground.shadow;
+        }
         if (s.hit) {
             hit += vec4<f32>(s.radiance, luminance(s.radiance) * luminance(s.radiance));
             alb += vec4<f32>(s.albedo, 1.0);
             nrm += vec4<f32>(s.normal, s.depth);
         } else {
-            bg += vec4<f32>(env(dir), 0.0);
+            bg += vec4<f32>(env(dir) * (1.0 - shadow), shadow);
         }
     }
     acc_hit[i] = hit;
