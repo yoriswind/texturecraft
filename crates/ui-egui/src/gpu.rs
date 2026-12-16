@@ -372,6 +372,8 @@ pub struct GpuState {
     #[cfg(not(target_arch = "wasm32"))]
     environment_job: Mutex<environment_job::EnvironmentJob>,
     pub renderer: Renderer,
+    /// Project owning each submitted ordinary viewport image.
+    pub(crate) view_owners: BTreeMap<u64, u64>,
     /// Recreated sets and the display kinds uploaded since recreation, for [`GpuLink`].
     pub recreated: Arc<Mutex<BTreeMap<usize, BTreeSet<DisplayKind>>>>,
     pub reports: Arc<Mutex<GpuReports>>,
@@ -646,6 +648,7 @@ pub(crate) fn init(
     let diagnostics = texturecraft_engine::log::gpu_diagnostics_enabled().then(Arc::default);
     rs.renderer.write().callback_resources.insert(GpuState {
         renderer,
+        view_owners: BTreeMap::new(),
         #[cfg(not(target_arch = "wasm32"))]
         environment_job: Default::default(),
         recreated: recreated.clone(),
@@ -1874,6 +1877,7 @@ const MASK_VIEW_BLANK: [u8; 4] = [38, 38, 38, 255];
 /// Paint callback for one view.
 pub struct ViewCallback {
     pub frame: Frame,
+    pub project_id: u64,
     /// Height settings in project texture-set order for a scene frame.
     pub set_heights: Vec<ViewportHeight>,
     /// Scene changes, applied by the first view drawn this frame.
@@ -2064,7 +2068,18 @@ impl CallbackTrait for ViewCallback {
         // Also installs (or rejects) full-size textures WebGPU answered for since last frame
         #[cfg(not(target_arch = "wasm32"))]
         let draw_timing = gpu.diagnostics.as_ref().map(|diagnostics| (diagnostics, crate::now_ms()));
+        // A cached view may otherwise reuse pixels belonging to the previous project.
+        let id = self.frame.view_id;
+        if gpu.view_owners.get(&id) != Some(&self.project_id) {
+            gpu.renderer.drop_view(id);
+            gpu.view_owners.remove(&id);
+        }
         let draw = gpu.renderer.submit_view_with_heights(device, queue, &self.frame, &self.set_heights);
+        if draw == texturecraft_render::renderer::ViewDraw::Unavailable {
+            gpu.view_owners.remove(&id);
+        } else {
+            gpu.view_owners.insert(id, self.project_id);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((diagnostics, started)) = draw_timing {
             let (bytes, _) = gpu.renderer.material_cache_diagnostics();
@@ -2313,6 +2328,7 @@ pub(crate) mod tests {
         let link = link();
         let mut state = GpuState {
             renderer: gpu.renderer,
+            view_owners: BTreeMap::new(),
             environment_job: Default::default(),
             recreated: link.recreated.clone(),
             reports: link.reports.clone(),
@@ -2725,7 +2741,14 @@ pub(crate) mod tests {
             visible: vec![true],
             overlay: Vec::new(),
         };
-        drop(ViewCallback { frame, set_heights: Vec::new(), sync: Mutex::new(Some(out)), rect: egui::Rect::ZERO, lost: gpu.lost.clone() });
+        drop(ViewCallback {
+            frame,
+            project_id: s.project_id,
+            set_heights: Vec::new(),
+            sync: Mutex::new(Some(out)),
+            rect: egui::Rect::ZERO,
+            lost: gpu.lost.clone(),
+        });
         let replay = gpu.sync(&mut s, None, None, 0, FRAME_BUDGET_MS);
         assert_eq!(replay.tiles.first().map(|t| (t.2, t.3)), Some((15, 15)), "a dropped callback must preserve the dab's priority");
         #[cfg(not(target_arch = "wasm32"))]

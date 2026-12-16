@@ -1187,7 +1187,7 @@ impl CallbackTrait for TraceCallback {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         _screen: &ScreenDescriptor,
-        encoder: &mut wgpu::CommandEncoder,
+        _encoder: &mut wgpu::CommandEncoder,
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1196,11 +1196,12 @@ impl CallbackTrait for TraceCallback {
             return Vec::new();
         }
 
-        // The painter can discard its surface encoder after prepare. Submit timed tracing and
-        // its mapping together so a skipped presentation cannot strand the timing slot
-        let descriptor = wgpu::CommandEncoderDescriptor { label: Some("tc_timed_render") };
-        let mut timed_encoder = status.time.available().then(|| device.create_command_encoder(&descriptor));
-        let encoder = timed_encoder.as_mut().unwrap_or(encoder);
+        // The painter can discard its surface encoder after prepare. Tracer samples and
+        // resolved output persist across frames, so submit them and any Save copy together
+        // even without timestamps before a later frame can reuse or retire them.
+        let descriptor = wgpu::CommandEncoderDescriptor { label: Some("tc_render") };
+        let mut render_encoder = device.create_command_encoder(&descriptor);
+        let encoder = &mut render_encoder;
         let state = match resources.remove::<TraceState>() {
             Some(trace_state) => Ok(trace_state),
             None => GpuTracer::new(device).map(|tracer| TraceState {
@@ -1240,9 +1241,7 @@ impl CallbackTrait for TraceCallback {
             resources.insert(trace_state);
             render_result.map(|()| samples)
         });
-        if let Some(encoder) = timed_encoder {
-            queue.submit([encoder.finish()]);
-        }
+        queue.submit([render_encoder.finish()]);
         match result {
             Ok(samples) => status.samples = samples,
             Err(error) => status.error = Some(((self.display.denoise, self.display.effects), error)),

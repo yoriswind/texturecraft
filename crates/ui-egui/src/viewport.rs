@@ -649,7 +649,7 @@ fn add_callback(app: &mut TextureCraftApp, ui: &Ui, rect: Rect, mut frame: Frame
     }
 
     let set_heights = if frame.kind == ViewKind::Scene { app.session.doc.project.texture_sets.iter().map(ViewportHeight::from).collect() } else { Vec::new() };
-    let callback = ViewCallback { frame, set_heights, sync: Mutex::new(None), rect, lost: gpu.lost.clone() };
+    let callback = ViewCallback { frame, project_id: app.session.project_id, set_heights, sync: Mutex::new(None), rect, lost: gpu.lost.clone() };
     if sync.first.is_none() {
         let painter = ui.painter().clone();
         let slot = painter.add(egui::Shape::Noop);

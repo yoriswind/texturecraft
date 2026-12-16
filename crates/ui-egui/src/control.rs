@@ -575,6 +575,9 @@ pub fn screenshot(app: &TextureCraftApp, view: u64) -> Option<(u32, u32, Vec<u8>
     let rs = app.render_state.as_ref()?;
     let renderer = rs.renderer.read();
     let gpu = renderer.callback_resources.get::<crate::gpu::GpuState>()?;
+    if gpu.view_owners.get(&view) != Some(&app.session.project_id) {
+        return None;
+    }
     let (w, h, rgba) = gpu.renderer.read_view(&rs.device, &rs.queue, view)?;
     encode_png(w, h, rgba)
 }

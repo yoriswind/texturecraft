@@ -724,6 +724,64 @@ fn saving_a_paused_gpu_frame_keeps_its_pixels_across_resume() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn viewport_screenshots_do_not_cross_a_paused_project_replacement() {
+    let Some(mut app) = gpu_app() else { return };
+    let context = egui::Context::default();
+    let render = app.render_state.clone().unwrap();
+    app.ui.mode = crate::state::Mode::Painting;
+    app.ui.layout = crate::state::ViewLayout::Split;
+    app.ui.hide_ui = true;
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let output = context.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| crate::viewport::central(&mut app, ui));
+    submit_gpu_frame(&render, &context, output);
+    app.ui.mode = crate::state::Mode::Rendering;
+    super::set_paused(&mut app, &context, true);
+    let views = [crate::viewport::VIEW_3D, crate::viewport::VIEW_2D];
+    for view in views {
+        assert!(crate::control::screenshot(&app, view).is_some(), "same-project cached views remain readable");
+    }
+
+    let previous = app.session.project_id;
+    app.session = session();
+    assert_ne!(app.session.project_id, previous);
+    for view in views {
+        assert!(crate::control::screenshot(&app, view).is_none(), "replacement must not expose the previous view");
+    }
+    draw_viewport(&mut app, &context);
+    for view in views {
+        assert!(crate::control::screenshot(&app, view).is_none(), "paused rendering must not revive the previous view");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn untimed_save_survives_a_discarded_painter_encoder_and_retirement() {
+    let Some(mut app) = gpu_app_with_timestamps(false) else { return };
+    let context = egui::Context::default();
+    let render = app.render_state.clone().unwrap();
+    draw_settled_gpu_frame(&mut app, &context, &render);
+    let view = app.render.gpu.as_ref().unwrap();
+    assert!(!view.status.lock().unwrap().time.available());
+    view.request_save(&render);
+    assert!(matches!(*view.read.lock().unwrap(), super::Read::Wanted));
+
+    // Discard the painter encoder as a failed surface acquisition would.
+    drop(prepare_gpu_frame(&render, &context, draw_gpu(&mut app, &context, MOTION_SETTLE_S + 0.2)));
+    let view = app.render.gpu.as_ref().unwrap();
+    let expected = super::Readback::blocking(&render.device, &render.queue, &view.out).unwrap();
+    assert!(super::retire_gpu(&mut app));
+    let retired = app.render.retired_save.take().unwrap();
+    let readback = match std::mem::take(&mut *retired.lock().unwrap()) {
+        super::Read::Copied(readback) => readback,
+        _ => panic!("the retired save must own a submitted copy"),
+    };
+    readback.map();
+    render.device.poll(texturecraft_render::wgpu::PollType::Wait { submission_index: None, timeout: None }).unwrap();
+    assert_eq!(readback.take().flatten().unwrap(), expected);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn saving_a_paused_gpu_frame_finishes_once_after_a_resize_on_resume() {
     use std::{cell::Cell, rc::Rc};
 
