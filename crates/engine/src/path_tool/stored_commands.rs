@@ -3,9 +3,9 @@ use std::io::{self, Write};
 use std::sync::{Arc, Weak};
 
 use serde_json::{Value, json};
-use texturecraft_core::{LayerId, PathShape};
+use texturecraft_core::{BlockScales, LayerId, PathShape};
 
-use super::{PathPaint, path_ref, read_paint, require_applied_path_draft};
+use super::{PathPaint, path_ref, read_paint, remap_uv_path_control, require_applied_path_draft};
 use crate::commands::{CommandSpec, always, bad, boolp, strp, u64p};
 use crate::{Result, Session, cmd};
 
@@ -17,6 +17,7 @@ const MASK_IMAGE_FIELD: &str = "/mask_image";
 
 pub(crate) struct PathClipboard {
     shape: PathShape,
+    uv_layout: Option<BlockScales>,
     brush_image: Option<Weak<Vec<u8>>>,
     mask_image: Option<Weak<Vec<u8>>>,
 }
@@ -29,6 +30,20 @@ impl PathClipboard {
             resolve_image(s, command, &mut paint.mask_image, self.mask_image.as_ref())?;
         }
         Ok(paint)
+    }
+
+    fn remap_uv(&self, s: &Session, shape: &mut PathShape) -> Result<()> {
+        let Some(source) = &self.uv_layout else { return Ok(()) };
+        let destination = s.doc.project.texture_set(s.ts())?.block_scales();
+        let (_, source_columns, source_scales) = source.layout();
+        let (_, destination_columns, destination_scales) = destination.layout();
+        if (source_columns, source_scales) != (destination_columns, destination_scales) {
+            // Keep positions in the normalized full UV view, even across different tile grids
+            for (index, point) in shape.points.iter_mut().enumerate() {
+                *point = remap_uv_path_control(source, &destination, *point, shape.point_styles.get_mut(index));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -55,9 +70,17 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         cmd!("path.visible", "Show or hide path", [], None, "{effect, id: row id | index: path index, visible: bool}", always, visible),
         cmd!("path.duplicate", "Duplicate path", [], None, "{effect, id: row id | index: path index}", always, duplicate),
         cmd!("path.copy", "Copy path", [], None, "{effect, id: row id | index: path index}", always, copy),
-        cmd!("path.paste", "Paste path", [], None, "{effect?: destination path sublayer}", always, paste),
+        cmd!("path.paste", "Paste path", [], None, "{effect?: destination path sublayer} — UV points keep their normalized UV view positions", always, paste),
         cmd!("path.pasteBrush", "Paste path brush settings", [], None, "{effect, id: row id | index: path index}", always, paste_brush),
-        cmd!("path.pastePoints", "Paste path points", [], None, "{effect, id: row id | index: path index}", always, paste_points),
+        cmd!(
+            "path.pastePoints",
+            "Paste path points",
+            [],
+            None,
+            "{effect, id: row id | index: path index} — UV points keep their normalized UV view positions",
+            always,
+            paste_points
+        ),
     ]
 }
 
@@ -190,10 +213,22 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     let (eid, index, shape) = committed_path(s, CMD, p)?;
     validate_copy(shape)?;
 
+    let project = &s.doc.project;
+    let uv_layout = if shape.uv {
+        let set = project
+            .effect(eid)
+            .and_then(|(owner, _)| project.locate(owner))
+            .map(|(set, _, _)| set)
+            .ok_or_else(|| bad(CMD, "the UV path has no texture set"))?;
+        Some(project.texture_set(set)?.block_scales())
+    } else {
+        None
+    };
     let id = shape.path_id(index);
     let identity = |field| shape.paint.pointer(field).and_then(Value::as_str).and_then(|name| s.doc.resources.get(name)).map(Arc::downgrade);
     s.path_clipboard = Some(PathClipboard {
         shape: shape.clone(),
+        uv_layout,
         brush_image: identity(BRUSH_IMAGE_FIELD),
         mask_image: identity(MASK_IMAGE_FIELD),
     });
@@ -225,6 +260,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         None
     };
 
+    clipboard.remap_uv(s, &mut copy)?;
     let (eid, report) = s.edit_merging("Paste path", false, |s| {
         let eid = match effect {
             Some(eid) => eid,
@@ -265,7 +301,8 @@ fn paste_brush(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn paste_points(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.pastePoints";
-    let source = &clipboard(s, CMD)?.shape;
+    let clipboard = clipboard(s, CMD)?;
+    let source = &clipboard.shape;
     let (eid, index, target) = committed_path(s, CMD, p)?;
     ensure_replay_target(s, CMD, eid)?;
     validate_copy(target)?;
@@ -276,11 +313,12 @@ fn paste_points(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "a filled path needs at least three points"));
     }
 
-    let changed = target.points != source.points || target.corners != source.corners || target.point_styles != source.point_styles;
     let mut next = target.clone();
     next.points.clone_from(&source.points);
     next.corners.clone_from(&source.corners);
     next.point_styles.clone_from(&source.point_styles);
+    clipboard.remap_uv(s, &mut next)?;
+    let changed = target.points != next.points || target.corners != next.corners || target.point_styles != next.point_styles;
     replace(s, eid, index, next, "Paste path points", changed)
 }
 

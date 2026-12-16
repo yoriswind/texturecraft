@@ -825,6 +825,74 @@ fn the_path_clipboard_keeps_selective_pastes_separate_and_allocates_fresh_rows()
 }
 
 #[test]
+fn the_path_clipboard_keeps_uv_points_and_handles_in_view_when_tiles_change() {
+    let mut s = session(primitives::builtin("udim_plane").unwrap());
+    let uv = json!([[0.65, 0.25], [0.80, 0.25], [0.85, 0.5]]);
+    execute(&mut s, "tool.path", &json!({"uvPoints": uv})).unwrap();
+    execute(&mut s, "path.pointStyle", &json!({"index": 1, "tangents": {"incoming": [-0.06, 0.01, 0.0], "outgoing": [0.03, 0.05, 0.0]}})).unwrap();
+    let source = execute(&mut s, "tool.path", &json!({"commit": true})).unwrap();
+    let effect = LayerId(source["committed"]["effect"].as_u64().unwrap());
+    let effect_arg = json!({"effect": effect.0});
+    let source_row = json!({"effect": effect.0, "index": 0});
+    let target_row = json!({"effect": effect.0, "index": 1});
+    let original = s.paths(effect).unwrap()[0].clone();
+    execute(&mut s, "path.copy", &source_row).unwrap();
+
+    execute(&mut s, "tool.brush", &json!({"size": 12})).unwrap();
+    execute(&mut s, "tool.path", &json!({"uvPoints": [[0.15, 0.6], [0.3, 0.6]], "commit": true})).unwrap();
+    execute(&mut s, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
+    let resized = s.paths(effect).unwrap()[0].clone();
+    let target = s.paths(effect).unwrap()[1].clone();
+    assert_ne!(original.points, resized.points);
+    assert_ne!(original.point_styles, resized.point_styles);
+    execute(&mut s, "path.visible", &json!({"effect": effect.0, "index": 0, "visible": false})).unwrap();
+
+    let painted = |s: &Session| {
+        let [u, v, _] = resized.points[1];
+        let image = s.doc.pixels.layer(effect, Channel::BaseColor).unwrap();
+        image.get((u * image.width() as f32) as u32, (v * image.height() as f32) as u32)[3] > 0
+    };
+    assert!(!painted(&s));
+    execute(&mut s, "path.pasteBrush", &target_row).unwrap();
+    let brush_only = &s.paths(effect).unwrap()[1];
+    assert_eq!(brush_only.paint["brush"], original.paint["brush"]);
+    assert_eq!(brush_only.points, target.points);
+    assert_eq!(brush_only.point_styles, target.point_styles);
+    s.undo().unwrap();
+
+    execute(&mut s, "path.paste", &effect_arg).unwrap();
+    let pasted = &s.paths(effect).unwrap()[2];
+    assert_eq!(pasted.points, resized.points);
+    assert_eq!(pasted.point_styles, resized.point_styles);
+    assert!(painted(&s));
+    s.undo().unwrap();
+    assert!(!painted(&s));
+
+    execute(&mut s, "path.pastePoints", &target_row).unwrap();
+    let pasted = &s.paths(effect).unwrap()[1];
+    assert_eq!(pasted.points, resized.points);
+    assert_eq!(pasted.point_styles, resized.point_styles);
+    assert_eq!(pasted.paint, target.paint);
+    assert!(painted(&s));
+    s.undo().unwrap();
+    assert_eq!(s.paths(effect).unwrap()[1], target);
+    assert!(!painted(&s));
+
+    // A classic set has one full tile. The copied curve keeps its relative location in the view.
+    execute(&mut s, "path.copy", &source_row).unwrap();
+    execute(&mut s, "textureSet.uvTiles", &json!({"enabled": false})).unwrap();
+    execute(&mut s, "path.pastePoints", &target_row).unwrap();
+    let pasted = &s.paths(effect).unwrap()[1];
+    for (point, expected) in pasted.points.iter().zip(&original.points) {
+        assert!(Vec3::from_array(*point).abs_diff_eq(Vec3::from_array(*expected), 1e-6));
+    }
+    let handles = pasted.point_styles[1].tangents.unwrap();
+    let expected = original.point_styles[1].tangents.unwrap();
+    assert!(Vec3::from_array(handles.outgoing).abs_diff_eq(Vec3::from_array(expected.outgoing), 1e-6));
+    assert!(Vec3::from_array(handles.incoming.unwrap()).abs_diff_eq(Vec3::from_array(expected.incoming.unwrap()), 1e-6));
+}
+
+#[test]
 fn the_path_clipboard_follows_the_original_image_through_rename_and_rejects_a_replacement() {
     let mut s = session(primitives::sphere(1.0, 48, 24));
     let png = |value| texturecraft_engine::formats::gray16_png(2, 2, [value; 4].into_iter()).unwrap();
