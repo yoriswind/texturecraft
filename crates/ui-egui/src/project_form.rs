@@ -239,7 +239,7 @@ pub(crate) fn physical_size(ui: &mut Ui, id: &str, default_open: bool, draft: &m
             |_| {},
         );
         if let Err(message) = draft.amount() {
-            note(ui, &tr(message));
+            note(ui, tr(message));
         }
     });
 }
