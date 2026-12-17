@@ -15,14 +15,7 @@ pub struct GroundSettings {
 
 impl Default for GroundSettings {
     fn default() -> Self {
-        Self {
-            enabled: false,
-            position: [0.0; 3],
-            shadow_strength: 1.0,
-            reflectivity: [0.0; 3],
-            glossiness: 1.0,
-            visible_from_below: false,
-        }
+        Self { enabled: false, position: [0.0; 3], shadow_strength: 1.0, reflectivity: [0.0; 3], glossiness: 1.0, visible_from_below: false }
     }
 }
 

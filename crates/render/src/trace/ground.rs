@@ -79,7 +79,9 @@ impl Ground {
             let roughness = 1.0 - self.glossiness;
             let direction = if roughness > 0.0 { mirror.lerp(cosine_around(mirror, rng), roughness * roughness).normalize_or(mirror) } else { mirror };
             let origin = point + normal * scene.eps;
-            if direction.dot(normal) > 0.0 && let Some(mut reflected) = trace(scene, origin, direction, settings, env_rotation, rng) {
+            if direction.dot(normal) > 0.0
+                && let Some(mut reflected) = trace(scene, origin, direction, settings, env_rotation, rng)
+            {
                 let tint = self.reflectivity / reflectance;
                 reflected.radiance *= tint;
                 reflected.albedo *= tint;
@@ -157,11 +159,10 @@ mod tests {
         let reflection = (0..16)
             .filter_map(|seed| mirror.sample(&scene, ray, &settings, (0.0, 1.0), &mut Rng::new(1, 1, seed)).0)
             .map(|sample| sample.radiance)
-            .sum::<Vec3>() / 16.0;
+            .sum::<Vec3>()
+            / 16.0;
         assert!(reflection.x > 0.0 && reflection.y == 0.0 && reflection.z == 0.0);
-        let hits = |ground: Ground| {
-            (0..96).filter(|seed| ground.sample(&scene, ray, &settings, (0.0, 1.0), &mut Rng::new(1, 1, *seed)).0.is_some()).count()
-        };
+        let hits = |ground: Ground| (0..96).filter(|seed| ground.sample(&scene, ray, &settings, (0.0, 1.0), &mut Rng::new(1, 1, *seed)).0.is_some()).count();
         assert!(hits(mirror) > hits(Ground { glossiness: 0.0, ..mirror }), "a broad reflection spreads rays outside the model");
         let reflected = TracePixel { scene: reflection, coverage: 1.0, ..unlit };
         for env_opacity in [0.0, 1.0] {

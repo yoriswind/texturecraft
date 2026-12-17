@@ -1081,9 +1081,8 @@ mod tests {
             };
             let (gpu_off, cpu_off) = render(false);
             let (gpu_on, cpu_on) = render(true);
-            let darker_pixels = |off: &[u8], on: &[u8]| {
-                off.chunks_exact(4).zip(on.chunks_exact(4)).filter(|(off, on)| i16::from(off[0]) - i16::from(on[0]) > 10).count()
-            };
+            let darker_pixels =
+                |off: &[u8], on: &[u8]| off.chunks_exact(4).zip(on.chunks_exact(4)).filter(|(off, on)| i16::from(off[0]) - i16::from(on[0]) > 10).count();
             gpu_darkens.push(darker_pixels(&gpu_off, &gpu_on));
             cpu_darkens.push(darker_pixels(&cpu_off, &cpu_on));
         }
@@ -1106,9 +1105,7 @@ mod tests {
         cam.set_angles(0.0, 0.35);
         let display = TraceDisplay { env_opacity: 0.0, background: [[0.5; 3]; 2], ..TraceDisplay::from_display(&DisplaySettings::default()) };
         let settings = TraceSettings::default();
-        let mut pixels = |scene: &TraceScene| {
-            tracer.render(&h.device, &h.queue, &h.renderer, scene, &cam, &settings, &display, [48, 36], 32).unwrap().2
-        };
+        let mut pixels = |scene: &TraceScene| tracer.render(&h.device, &h.queue, &h.renderer, scene, &cam, &settings, &display, [48, 36], 32).unwrap().2;
         let before = pixels(&scene);
         scene.ground = Ground::new(GroundSettings { reflectivity: [1.0, 0.0, 0.0], shadow_strength: 0.0, ..Default::default() }, lo, hi);
         let reflected = pixels(&scene);
