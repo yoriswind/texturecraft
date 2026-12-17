@@ -757,8 +757,6 @@ mod tests {
             }
         };
 
-        gpu.tracer = Some(GpuTracer::new_ground_disabled_diagnostic(&gpu.h.device).unwrap());
-        let _ = writeln!(std::io::stderr().lock(), "material-ball variant=ground-disabled-shader");
         let (cam, settings, size) = (s.camera, TraceSettings { bounces: 4 }, [64, 48]);
         let g = match gpu.path_trace(&mut s, size, cam, 384, &settings, texturecraft_render::DEFAULT_BACKGROUND) {
             Ok((_, _, px)) => px,

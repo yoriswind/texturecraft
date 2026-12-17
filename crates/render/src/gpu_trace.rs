@@ -154,6 +154,8 @@ pub struct GpuTracer {
     trace_bgl: wgpu::BindGroupLayout,
     post_bgl: wgpu::BindGroupLayout,
     trace_pipe: wgpu::ComputePipeline,
+    ground_off_pipe: wgpu::ComputePipeline,
+    active_ground: Option<bool>,
     init_pipe: wgpu::ComputePipeline,
     step_pipe: wgpu::ComputePipeline,
     resolve_pipe: wgpu::ComputePipeline,
@@ -331,6 +333,14 @@ fn bits(v: Vec3, w: u32) -> [u32; 4] {
     [v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), w]
 }
 
+/// Select from the current scene and restart accumulation whenever the shader changes.
+fn select_ground_pipeline(ground: &[[f32; 4]; 3], previous: &mut Option<bool>) -> (bool, bool) {
+    let active = ground[0][3] > 0.0;
+    let restart = previous.is_some_and(|old| old != active);
+    *previous = Some(active);
+    (active, restart)
+}
+
 impl GpuTracer {
     #[cfg(feature = "test-support")]
     fn capture_material_ball(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) -> Option<wgpu::Buffer> {
@@ -440,25 +450,21 @@ impl GpuTracer {
             return Err("GPU path tracing needs compute shaders (WebGPU, Vulkan, Metal or DirectX 12)".into());
         }
 
-        scoped(device, "GPU path tracing: pipelines", || Self::create(device, None))
+        let body = Self::ground_disabled_body()?;
+        scoped(device, "GPU path tracing: pipelines", || Self::create(device, &body))
     }
 
-    /// Explicit diagnostic pipeline for the Ground-disabled material-ball fixture only.
-    #[cfg(feature = "test-support")]
-    pub fn new_ground_disabled_diagnostic(device: &wgpu::Device) -> Result<GpuTracer, String> {
-        if !Self::supported(device) {
-            return Err("GPU path tracing is unsupported".into());
-        }
+    fn ground_disabled_body() -> Result<String, String> {
         let source = concat!(include_str!("shaders/coverage.wgsl"), include_str!("shaders/trace.wgsl"));
         let (prefix, rest) = source.split_once("struct GroundSample {").ok_or("missing GroundSample declaration")?;
         let (_, main) = rest.split_once("@compute @workgroup_size(8, 8)\nfn trace_main(").ok_or("missing trace_main declaration")?;
         let (main_prefix, rest) = main.split_once("        var shadow = 0.0;").ok_or("missing shadow initialization")?;
         let (_, main_suffix) = rest.split_once("        if (s.hit) {").ok_or("missing sample accumulation")?;
         let body = format!("{prefix}@compute @workgroup_size(8, 8)\nfn trace_main({main_prefix}        let shadow = 0.0;\n        if (s.hit) {{{main_suffix}");
-        scoped(device, "Ground-disabled diagnostic pipeline", || Self::create(device, Some(body)))
+        Ok(body)
     }
 
-    fn create(device: &wgpu::Device, diagnostic_body: Option<String>) -> GpuTracer {
+    fn create(device: &wgpu::Device, ground_off_body: &str) -> GpuTracer {
         let uniform = |binding, dynamic| {
             entry(binding, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: dynamic, min_binding_size: None })
         };
@@ -483,9 +489,9 @@ impl GpuTracer {
             |label, src: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) });
         let set_capacity = uniform_set_capacity(&device.limits());
         let original_body = concat!(include_str!("shaders/coverage.wgsl"), include_str!("shaders/trace.wgsl"));
-        let trace_body = diagnostic_body.as_deref().unwrap_or(original_body);
-        let trace_source = format!("const SET_ENTRIES: u32 = {set_capacity}u;\n{}\n{}", include_str!("shaders/rays.wgsl"), trace_body);
-        let trace_module = module("tc_trace", &trace_source);
+        let trace_source = |body: &str| format!("const SET_ENTRIES: u32 = {set_capacity}u;\n{}\n{}", include_str!("shaders/rays.wgsl"), body);
+        let trace_module = module("tc_trace", &trace_source(original_body));
+        let ground_off_module = module("tc_trace_ground_off", &trace_source(ground_off_body));
         let post_module = module("tc_trace_post", include_str!("shaders/trace_post.wgsl"));
 
         // `set_entries`: the set capacity a generated shader embeds, so each capacity has its own cache entry
@@ -518,7 +524,9 @@ impl GpuTracer {
             })
         };
         GpuTracer {
-            trace_pipe: pipe(&trace_bgl, &trace_module, "trace_main", Some(if diagnostic_body.is_some() { set_capacity | (1 << 31) } else { set_capacity })),
+            trace_pipe: pipe(&trace_bgl, &trace_module, "trace_main", Some(set_capacity)),
+            ground_off_pipe: pipe(&trace_bgl, &ground_off_module, "trace_main", Some(set_capacity | (1 << 31))),
+            active_ground: None,
             init_pipe: pipe(&post_bgl, &post_module, "denoise_init", None),
             step_pipe: pipe(&post_bgl, &post_module, "denoise_step", None),
             resolve_pipe: pipe(&post_bgl, &post_module, "resolve", None),
@@ -782,6 +790,7 @@ impl GpuTracer {
 
             self.samples = 0;
             self.denoised_samples = None;
+            self.active_ground = None;
             return Ok(());
         }
 
@@ -795,6 +804,7 @@ impl GpuTracer {
             self.bind = None;
             self.samples = 0;
             self.denoised_samples = None;
+            self.active_ground = None;
             return Ok(());
         }
 
@@ -819,6 +829,7 @@ impl GpuTracer {
         self.bind = None;
         self.samples = 0;
         self.denoised_samples = None;
+        self.active_ground = None;
         #[cfg(test)]
         {
             self.acc_allocations += 1;
@@ -839,6 +850,14 @@ impl GpuTracer {
         spp: u32,
     ) -> bool {
         let (Some(acc), Some(geo), Some(env), Some(mat), Some(sc)) = (&self.acc, &self.geometry, &self.env, &self.materials, &self.scene) else { return false };
+        let (ground_is_active, restart) = select_ground_pipeline(&sc.ground, &mut self.active_ground);
+        if restart {
+            for buffer in &acc.acc {
+                encoder.clear_buffer(buffer, 0, None);
+            }
+            self.samples = 0;
+            self.denoised_samples = None;
+        }
         let bind = self.bind.get_or_insert_with(|| {
             let mut entries = vec![
                 wgpu::BindGroupEntry { binding: 0, resource: self.params.as_entire_binding() },
@@ -887,7 +906,7 @@ impl GpuTracer {
         }
 
         let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("tc_trace"), timestamp_writes: None });
-        cpass.set_pipeline(&self.trace_pipe);
+        cpass.set_pipeline(if ground_is_active { &self.trace_pipe } else { &self.ground_off_pipe });
         cpass.set_bind_group(0, &*bind, &[]);
         cpass.dispatch_workgroups(w.div_ceil(WORKGROUP), h.div_ceil(WORKGROUP), 1);
         drop(cpass);
@@ -1119,6 +1138,19 @@ pub(crate) fn append_bvh_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ground_pipeline_changes_restart_accumulation() {
+        let mut previous = None;
+        let off = [[0.0; 4]; 3];
+        let mut on = off;
+        on[0][3] = 1.0;
+        assert_eq!(select_ground_pipeline(&off, &mut previous), (false, false));
+        assert_eq!(select_ground_pipeline(&on, &mut previous), (true, true));
+        assert_eq!(select_ground_pipeline(&on, &mut previous), (true, false));
+        assert_eq!(select_ground_pipeline(&off, &mut previous), (false, true));
+    }
+
     use crate::headless::Headless;
     use crate::trace::{TraceSet, Tracer};
     use texturecraft_compose::{BakedMaps, Composite, all_tiles, tile_bytes};
