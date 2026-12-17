@@ -743,20 +743,25 @@ mod tests {
 
     #[test]
     fn gpu_path_trace_matches_the_cpu_on_the_material_ball() {
+        use std::io::Write as _;
+
         let mesh = texturecraft_engine::geom::primitives::material_ball();
         let mut s = Session::new_project("t", mesh, "builtin:material_ball", None, 256).unwrap();
         execute(&mut s, "layer.add.fill", &json!({"color": [0.75, 0.42, 0.23], "roughness": 0.3, "metallic": 0.4})).unwrap();
         let _turn = TestGpuTurn::take();
-        let Ok(mut gpu) = Gpu::new() else {
-            eprintln!("skipping: no GPU adapter");
-            return;
+        let mut gpu = match Gpu::new() {
+            Ok(gpu) => gpu,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "material-ball SKIP device: {e}");
+                return;
+            }
         };
 
         let (cam, settings, size) = (s.camera, TraceSettings { bounces: 4 }, [64, 48]);
         let g = match gpu.path_trace(&mut s, size, cam, 384, &settings, texturecraft_render::DEFAULT_BACKGROUND) {
             Ok((_, _, px)) => px,
             Err(e) => {
-                eprintln!("skipping: {e}");
+                let _ = writeln!(std::io::stderr().lock(), "material-ball SKIP trace: {e}");
                 return;
             }
         };
@@ -768,7 +773,21 @@ mod tests {
             0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32
         };
         let block = |img: &[u8], bx: usize, by: usize| (0..64).map(|i| lum(img, bx * 8 + i % 8, by * 8 + i / 8)).sum::<f32>() / 64.0;
-        let worst = (0..6).flat_map(|by| (0..8).map(move |bx| (bx, by))).map(|(bx, by)| (block(&g, bx, by) - block(&c, bx, by)).abs()).fold(0.0, f32::max);
+        let (bx, by, cpu, gpu_mean) = (0..6)
+            .flat_map(|by| (0..8).map(move |bx| (bx, by)))
+            .map(|(bx, by)| (bx, by, block(&c, bx, by), block(&g, bx, by)))
+            .max_by(|a, b| (a.2 - a.3).abs().total_cmp(&(b.2 - b.3).abs()))
+            .unwrap();
+        let worst = (cpu - gpu_mean).abs();
+        let info = gpu.h.device.adapter_info();
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "material-ball COMPLETE adapter={:?} backend={:?} driver={:?} driver_info={:?} size=64x48 worst_block=({bx},{by}) cpu={cpu} gpu={gpu_mean}",
+            info.name,
+            info.backend,
+            info.driver,
+            info.driver_info
+        );
 
         assert!(worst < 4.0, "worst block differs by {worst} levels");
         assert!(g.chunks(4).any(|p| p[0] > p[2] + 40), "the orange fill shows");
