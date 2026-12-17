@@ -2114,8 +2114,10 @@ fn path_point_brush_controls(app: &mut TextureCraftApp, ui: &mut Ui) {
     let mut size = style.size_scale * 100.0;
     let mut opacity = style.opacity_scale * 100.0;
     let max_size = texturecraft_engine::core::PathPointStyle::MAX_SIZE_SCALE * 100.0;
-    let size_edit = slider(ui, tr("Point size (%)"), &mut size, 0.0..=max_size, 0);
-    let opacity_edit = slider(ui, tr("Point opacity (%)"), &mut opacity, 0.0..=100.0, 0);
+    let size_edit =
+        ui.add(egui::Slider::new(&mut size, 0.0..=max_size).text(tr("Point size (%)")).smart_aim(false).custom_formatter(|value, _| format!("{value:.0}")));
+    let opacity_edit =
+        ui.add(egui::Slider::new(&mut opacity, 0.0..=100.0).text(tr("Point opacity (%)")).smart_aim(false).custom_formatter(|value, _| format!("{value:.0}")));
 
     // Each slider drag takes one curve checkpoint. Keyboard and direct value edits apply immediately
     let committed = |response: &egui::Response| response.drag_stopped() || (response.changed() && !response.dragged());
