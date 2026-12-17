@@ -29,6 +29,14 @@ use crate::renderer::{BLOOM_GAIN, BLOOM_LEVELS, BLOOM_THRESHOLD};
 use crate::trace::trace_effects::bloom_sizes;
 use crate::trace::{TraceDisplay, TraceScene, TraceSettings};
 
+#[cfg(feature = "test-support")]
+#[derive(Debug)]
+pub struct MaterialBallDiagnostic {
+    pub means: [[f32; 4]; 3],
+    pub counts: [[[u32; 3]; 4]; 3],
+    pub selected: [[u32; 4]; 3],
+}
+
 /// Depth of the shader's BVH traversal stack (`STACK` in trace.wgsl).
 pub(crate) const STACK: usize = 64;
 const KINDS: usize = DisplayKind::ALL.len();
@@ -323,7 +331,7 @@ fn bits(v: Vec3, w: u32) -> [u32; 4] {
 impl GpuTracer {
     /// Read the fixed material-ball block from the retained trace accumulators.
     #[cfg(feature = "test-support")]
-    pub fn diagnostic_material_ball_block(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<[[f32; 4]; 3]> {
+    pub fn diagnostic_material_ball_block(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<MaterialBallDiagnostic> {
         let acc = self.acc.as_ref()?;
         if (acc.width, acc.height) != (64, 48) {
             return None;
@@ -357,7 +365,25 @@ impl GpuTracer {
                 }
             }
         }
-        Some(means)
+        // Counts are ordered finite, NaN, infinity for each buffer and lane.
+        let mut counts = [[[0; 3]; 4]; 3];
+        let mut selected = [[0; 4]; 3];
+        for (slot, selected_pixel) in selected.iter_mut().enumerate() {
+            *selected_pixel = pixels[slot * 64 + 36].map(f32::to_bits);
+            for pixel in &pixels[slot * 64..(slot + 1) * 64] {
+                for (lane, value) in pixel.iter().enumerate() {
+                    let category = if value.is_nan() {
+                        1
+                    } else if value.is_infinite() {
+                        2
+                    } else {
+                        0
+                    };
+                    counts[slot][lane][category] += 1;
+                }
+            }
+        }
+        Some(MaterialBallDiagnostic { means, counts, selected })
     }
 
     /// Whether `device` can run the tracer (compute shaders and enough bindings: not WebGL2).
