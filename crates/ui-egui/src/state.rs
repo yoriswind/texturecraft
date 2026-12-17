@@ -99,6 +99,9 @@ pub struct Windows {
     /// File › Export Mesh: the Mesh Export Options prompt before the file choice
     #[serde(skip)]
     pub mesh_export_options: Option<u64>,
+    /// Pending destinations for a layer instance, scoped to this project
+    #[serde(skip)]
+    pub instance_targets: Option<crate::instance_targets::InstanceTargets>,
     /// Edit > Project Configuration: what is chosen so far, applied by OK.
     #[serde(skip)]
     pub project_config: Option<ProjectConfig>,
@@ -136,13 +139,19 @@ impl Windows {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Unsaved {
     Quit,
-    /// A menu command (Open, Close, Open sample project).
+    /// Close, or Open in the browser before a path is available.
     Command(String),
     /// Create from the New project form that requested confirmation.
     CreateProject(u64),
     /// Open this project or mesh file.
     #[cfg(not(target_arch = "wasm32"))]
     Open(String),
+    /// Open a dropped project before continuing the same drop.
+    #[cfg(not(target_arch = "wasm32"))]
+    OpenDropped {
+        path: String,
+        remaining: std::sync::Arc<std::collections::VecDeque<std::path::PathBuf>>,
+    },
     /// Recheck the recovery selection after the prompt before opening its archive
     #[cfg(not(target_arch = "wasm32"))]
     Recover {
@@ -740,6 +749,9 @@ pub struct UiState {
     /// The warp tool bar: the gizmo's mode and space, its size, and the steps its drags snap to
     #[serde(default)]
     pub warp_toolbar: crate::frame_gizmo::warp_toolbar::WarpToolbarSettings,
+    /// Transform controls for planar and volume projections, independent of the warp tool
+    #[serde(default)]
+    pub projection_toolbar: crate::frame_gizmo::warp_toolbar::WarpToolbarSettings,
     /// The brush, symmetry and other tool settings of the last session, which the next one starts with
     #[serde(default)]
     pub tool_settings: texturecraft_engine::ToolSettings,
@@ -871,6 +883,7 @@ impl UiState {
         self.keymap = keep.keymap;
         self.tool_settings = keep.tool_settings;
         self.warp_toolbar = keep.warp_toolbar;
+        self.projection_toolbar = keep.projection_toolbar;
         self.named_layouts = keep.named_layouts;
         self.bake_presets = keep.bake_presets;
         self.layout_dialog = None;
@@ -943,6 +956,7 @@ impl Default for UiState {
             bake_paint_brush: crate::bake_mode::BakePaintBrush::default(),
             symmetry: crate::symmetry::SymmetryDisplay::default(),
             warp_toolbar: crate::frame_gizmo::warp_toolbar::WarpToolbarSettings::default(),
+            projection_toolbar: crate::frame_gizmo::warp_toolbar::WarpToolbarSettings::default(),
             tool_settings: Default::default(),
             bake_visualization: crate::bake_mode::BakeVisualizationToggles::default(),
             named_layouts: Vec::new(),

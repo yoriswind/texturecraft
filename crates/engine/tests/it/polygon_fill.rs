@@ -270,6 +270,37 @@ fn a_resized_drag_keeps_its_initial_paint_and_the_next_drag_uses_the_edits() {
 }
 
 #[test]
+fn a_live_fill_and_its_history_keep_intervening_display_settings() {
+    let mut session = Session::new_project("t", primitives::plane(2.0, 4), "test", None, 128).unwrap();
+    let layer = session.selected_layer().unwrap();
+    execute(&mut session, "tool.polygonFill", &json!({})).unwrap();
+    execute(&mut session, "tool.fillSelection", &json!({"target": "polygonFill", "hitTest": "containedCenter"})).unwrap();
+    let history = session.history_labels().len();
+
+    let quarter = session.drag_polygon_fill_box_uv(Vec2::ZERO, Vec2::new(0.25, 1.0)).unwrap();
+    assert!(quarter > 0);
+    assert!(session.doc.pixels.layer(layer, Channel::BaseColor).is_some());
+    execute(&mut session, "display.set", &json!({"opacity": 0.25, "rotation": 25.0})).unwrap();
+    let preview_settings = session.doc.project.display.clone();
+    let half = session.drag_polygon_fill_box_uv(Vec2::ZERO, Vec2::new(0.5, 1.0)).unwrap();
+    assert!(half > quarter);
+    assert_eq!(session.doc.project.display, preview_settings);
+
+    execute(&mut session, "display.set", &json!({"opacity": 0.75})).unwrap();
+    let released_settings = session.doc.project.display.clone();
+    session.end_polygon_fill_box();
+    assert_eq!(session.history_labels().len(), history + 1);
+    assert_eq!(session.doc.project.display, released_settings);
+
+    session.undo().unwrap();
+    assert!(session.doc.pixels.layer(layer, Channel::BaseColor).is_none());
+    assert_eq!(session.doc.project.display, released_settings);
+    session.redo().unwrap();
+    assert!(session.doc.pixels.layer(layer, Channel::BaseColor).is_some());
+    assert_eq!(session.doc.project.display, released_settings);
+}
+
+#[test]
 fn mask_drags_capture_gray_and_restore_quick_mask_coverage_when_shrunk() {
     let mut session = Session::new_project("t", primitives::plane(2.0, 4), "test", None, 128).unwrap();
     let layer = session.selected_layer().unwrap();
