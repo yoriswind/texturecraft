@@ -93,8 +93,7 @@ impl CageShell {
     /// Low-poly positions, actual transfer directions, and skew paint amounts on a bounded UV grid.
     pub fn skew_vectors(request: &BakeRequest<'_>, density: u32) -> Result<Vec<(Vec3, Vec3, f32)>, BakeError> {
         let density = density.clamp(4, 36);
-        let buffer = UvGBuffer::try_new(request.mesh, request.material, density, density)
-            .map_err(|error| BakeError::Invalid(error.to_string()))?;
+        let buffer = UvGBuffer::try_new(request.mesh, request.material, density, density).map_err(|error| BakeError::Invalid(error.to_string()))?;
         let frame = RayFrame::new(request, MeshExtent::of(request.mesh)?)?;
         Ok(buffer
             .tri

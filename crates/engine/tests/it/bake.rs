@@ -599,7 +599,10 @@ fn the_skew_map_is_saved_with_the_project() {
 
     // Invalid saved skew is skipped without preventing project load
     let mut pf = s.project_file();
-    pf.bake_paint.insert((0, texturecraft_core::BakePaintTarget::Skew), texturecraft_formats::BakePaintData { width: 1, height: 1, values: vec![f32::NAN], cage_overlay: None });
+    pf.bake_paint.insert(
+        (0, texturecraft_core::BakePaintTarget::Skew),
+        texturecraft_formats::BakePaintData { width: 1, height: 1, values: vec![f32::NAN], cage_overlay: None },
+    );
     let opened = Session::from_project_file(pf).unwrap();
     assert!(
         !opened.doc.bake_paint.contains_key(&(0, texturecraft_core::BakePaintTarget::Skew))
@@ -735,12 +738,7 @@ fn a_signed_cage_stroke_adds_reach_and_undo_restores_the_legacy_state() {
 
     let mut session = plane_session();
     let key = (0, BakePaintTarget::Cage);
-    execute(
-        &mut session,
-        "bake.cage.paint",
-        &json!({"points": [[0.5, 0.5]], "radius": 0.2, "signedStrength": 1.0, "size": 32}),
-    )
-    .unwrap();
+    execute(&mut session, "bake.cage.paint", &json!({"points": [[0.5, 0.5]], "radius": 0.2, "signedStrength": 1.0, "size": 32})).unwrap();
 
     assert!(session.doc.bake_paint[&key].sample(Vec2::splat(0.5)) > 1.0);
     assert_eq!(session.doc.project.texture_sets[0].auto_rebake, Some(BakedMap::Normal));
@@ -779,9 +777,7 @@ fn cage_stroke_opacity_survives_overlapping_dabs_and_continuation() {
 
     let mut session = plane_session();
     let key = (0, BakePaintTarget::Cage);
-    let stroke = |continued| {
-        json!({"points": [[0.5, 0.5]], "radius": 0.25, "signedStrength": 1.0, "size": 32, "strokeOpacity": 0.4, "continue": continued})
-    };
+    let stroke = |continued| json!({"points": [[0.5, 0.5]], "radius": 0.25, "signedStrength": 1.0, "size": 32, "strokeOpacity": 0.4, "continue": continued});
     execute(&mut session, "bake.cage.paint", &stroke(false)).unwrap();
     execute(&mut session, "bake.cage.paint", &stroke(true)).unwrap();
 

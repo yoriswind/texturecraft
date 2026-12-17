@@ -486,15 +486,15 @@ fn shade_2d(app: &TextureCraftApp) -> Shade {
 
 /// Whether Bake mode's view list has Neutral Material picked
 pub(crate) fn neutral_shown(app: &TextureCraftApp) -> bool {
-    app.ui.mode == crate::state::Mode::Baking && !bake_amount_shown(app) && app.session.view == ViewMode::Material && app.ui.bake_visualization.neutral_shown
+    app.ui.mode == crate::state::Mode::Baking
+        && !bake_amount_shown(app)
+        && app.session.view == ViewMode::Material
+        && app.ui.bake_visualization.neutral_shown
         && !app.session.bake_preview_takes_view()
 }
 
 pub(crate) fn bake_amount_shown(app: &TextureCraftApp) -> bool {
-    app.ui.mode == crate::state::Mode::Baking
-        && app.ui.bake_paint_brush.on
-        && app.ui.bake_paint_brush.amount_view
-        && !app.session.bake_preview_takes_view()
+    app.ui.mode == crate::state::Mode::Baking && app.ui.bake_paint_brush.on && app.ui.bake_paint_brush.amount_view && !app.session.bake_preview_takes_view()
 }
 
 /// The texture set a shelf material or image dragged over the 3D view `response` would drop on, its edges drawn in the accent color
@@ -2674,7 +2674,12 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     } else if painting {
         paint_2d_input(app, ui, &response, (line, snap), &to_uv, &to_screen);
     }
-    if response.double_clicked() && !bake_paint_on && !(painting && (path_tool || brush_tool(app.session.tool.tool) || app.session.tool.tool == Tool::PolygonFill)) && !clone_held && !picking_id_color {
+    if response.double_clicked()
+        && !bake_paint_on
+        && !(painting && (path_tool || brush_tool(app.session.tool.tool) || app.session.tool.tool == Tool::PolygonFill))
+        && !clone_held
+        && !picking_id_color
+    {
         app.ui.uv_zoom = 1.0;
         app.ui.uv_pan = [0.0, 0.0];
         app.ui.uv_rotation = 0.0;
@@ -2757,7 +2762,10 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
         if !bake_amount_shown(app) {
             bake_paint_overlay(app, ui, &painter, &layout, &|u, v| view_map.to_screen(u, v));
         }
-        if bake_paint_on && !app.ui.bake_paint_brush.filling && let Some(hover) = response.hover_pos() {
+        if bake_paint_on
+            && !app.ui.bake_paint_brush.filling
+            && let Some(hover) = response.hover_pos()
+        {
             let radius = (view_map.to_screen(app.ui.bake_paint_brush.dab_radius(pen_pressure(ui)), 0.0) - view_map.to_screen(0.0, 0.0))
                 .length()
                 .max(BAKE_PAINT_CURSOR_MIN_RADIUS);
@@ -2921,12 +2929,7 @@ impl BakeFillEdit {
     }
 }
 
-fn bake_fill_input(
-    app: &mut TextureCraftApp,
-    ui: &Ui,
-    response: &egui::Response,
-    triangle_at: impl Fn(&TextureCraftApp, Pos2) -> Option<u32>,
-) {
+fn bake_fill_input(app: &mut TextureCraftApp, ui: &Ui, response: &egui::Response, triangle_at: impl Fn(&TextureCraftApp, Pos2) -> Option<u32>) {
     let brush = app.ui.bake_paint_brush;
     let id = response.id.with(("bake_fill", app.session.project_id, app.session.ts(), brush.target as u8, brush.fill_scope as u8));
     if response.clicked_by(PointerButton::Primary)
@@ -2941,23 +2944,24 @@ fn bake_fill_input(
         }
     }
 
-    let Some(mut fill) = ui
-        .data(|data| data.get_temp::<BakeFillEdit>(id))
-        .filter(|fill| fill.is_current(app.session.revision, brush.gesture_generation))
+    let Some(mut fill) = ui.data(|data| data.get_temp::<BakeFillEdit>(id)).filter(|fill| fill.is_current(app.session.revision, brush.gesture_generation))
     else {
         return;
     };
-    egui::Area::new(id.with("strength")).order(egui::Order::Foreground).fixed_pos(fill.pointer + vec2(14.0, 12.0)).constrain_to(response.rect).show(ui.ctx(), |ui| {
-        egui::Frame::popup(ui.style()).show(ui, |ui| {
-            if ui.add(egui::Slider::new(&mut fill.strength, brush.fill_strength()).text(tr("Strength"))).changed() {
-                let (command, parameters) = brush.fill_command(fill.triangle, fill.strength, true);
-                if let Some(revision) = app.run(command, parameters).and_then(|value| value.get("revision").and_then(serde_json::Value::as_u64)) {
-                    fill.revision = revision;
-                    ui.data_mut(|data| data.insert_temp(id, fill));
+    egui::Area::new(id.with("strength")).order(egui::Order::Foreground).fixed_pos(fill.pointer + vec2(14.0, 12.0)).constrain_to(response.rect).show(
+        ui.ctx(),
+        |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                if ui.add(egui::Slider::new(&mut fill.strength, brush.fill_strength()).text(tr("Strength"))).changed() {
+                    let (command, parameters) = brush.fill_command(fill.triangle, fill.strength, true);
+                    if let Some(revision) = app.run(command, parameters).and_then(|value| value.get("revision").and_then(serde_json::Value::as_u64)) {
+                        fill.revision = revision;
+                        ui.data_mut(|data| data.insert_temp(id, fill));
+                    }
                 }
-            }
-        });
-    });
+            });
+        },
+    );
 }
 
 #[cfg(test)]
@@ -3008,10 +3012,7 @@ fn bake_paint_input(
         let from = previous.unwrap_or(pointer);
         let step = (brush.radius * response.rect.height() * brush.spacing).clamp(1.0, 8.0);
         let count = if previous == Some(pointer) { 0 } else { ((pointer - from).length() / step).ceil().clamp(1.0, 1024.0) as u32 };
-        (1..=count)
-            .filter_map(|index| to_uv(app, from + (pointer - from) * (index as f32 / count as f32)))
-            .map(|uv| uv.to_array())
-            .collect::<Vec<_>>()
+        (1..=count).filter_map(|index| to_uv(app, from + (pointer - from) * (index as f32 / count as f32))).map(|uv| uv.to_array()).collect::<Vec<_>>()
     } else if let Some(uv) = to_uv(app, pointer) {
         gesture.previous.replace(uv.to_array()).into_iter().chain([uv.to_array()]).collect()
     } else {

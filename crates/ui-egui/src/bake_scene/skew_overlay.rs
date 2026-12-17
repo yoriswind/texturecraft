@@ -30,12 +30,8 @@ pub(crate) fn skew_overlay(app: &TextureCraftApp, ui: &egui::Ui) -> Vec<OverlayQ
     let id = ui.scope_id().with("bake_skew_vectors");
     let cache = ui.data(|data| data.get_temp::<VectorCache>(id)).filter(|entry| entry.key == key);
     let cache = cache.unwrap_or_else(|| {
-        let samples = session
-            .bake_cage_inputs(session.ts())
-            .ok()
-            .flatten()
-            .and_then(|inputs| inputs.skew_vectors(brush.vector_density).ok())
-            .unwrap_or_default();
+        let samples =
+            session.bake_cage_inputs(session.ts()).ok().flatten().and_then(|inputs| inputs.skew_vectors(brush.vector_density).ok()).unwrap_or_default();
         let (low, high) = session.mesh.bounds();
         let entry = VectorCache { key, samples: Arc::new(samples), mesh_size: (high - low).length() };
         ui.data_mut(|data| data.insert_temp(id, entry.clone()));

@@ -117,8 +117,7 @@ impl BakePaintBrush {
     }
 
     pub(crate) fn retire_if_tool_changed(&mut self, before: Self) -> bool {
-        if (self.on, self.target, self.erasing, self.filling, self.fill_scope)
-            == (before.on, before.target, before.erasing, before.filling, before.fill_scope)
+        if (self.on, self.target, self.erasing, self.filling, self.fill_scope) == (before.on, before.target, before.erasing, before.filling, before.fill_scope)
         {
             return false;
         }
@@ -198,7 +197,13 @@ impl BakePaintBrush {
         (self.radius * pressure).max(0.00001)
     }
 
-    pub(crate) fn stroke_command(self, points: Vec<[f32; 2]>, pressure: f32, dab_options: (bool, bool, f32), continued: bool) -> (&'static str, serde_json::Value) {
+    pub(crate) fn stroke_command(
+        self,
+        points: Vec<[f32; 2]>,
+        pressure: f32,
+        dab_options: (bool, bool, f32),
+        continued: bool,
+    ) -> (&'static str, serde_json::Value) {
         let (dabs, symmetry, tip_angle) = dab_options;
         let hardness = self.hardness;
         let radius = self.dab_radius(pressure);

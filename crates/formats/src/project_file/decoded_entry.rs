@@ -97,7 +97,10 @@ pub(super) fn decode_entry(
         };
 
         let (bytes, result) = read_baked(&mut entry, declared_bytes, 1, budget, &name);
-        (bytes, result.map(|(width, height, values)| DecodedEntry::BakePaint((texture_set, target), BakePaintData { width, height, values, cage_overlay: None })))
+        (
+            bytes,
+            result.map(|(width, height, values)| DecodedEntry::BakePaint((texture_set, target), BakePaintData { width, height, values, cage_overlay: None })),
+        )
     } else if let Some(ext) = name.strip_prefix("mesh.").filter(|e| !e.contains('/')) {
         let (bytes, result) = read_all(&mut entry, u64::MAX, budget, &name);
         (bytes, result.map(|data| DecodedEntry::Mesh(ext.to_string(), data)))

@@ -30,7 +30,7 @@ pub(super) fn on_model(app: &mut TextureCraftApp, ui: &Ui, response: &Response, 
     let brush = app.ui.bake_paint_brush;
     let key = response.id.with("bake_drag");
     let previous = ui.data_mut(|d| d.remove_temp::<(u64, Pos2, bool)>(key));
-    if app.ui.mode != Mode::Baking || !brush.on || !free || super::bake_visualization(app).is_some_and(|view| !view.low_poly.shown) {
+    if app.ui.mode != Mode::Baking || !brush.on || brush.filling || !free || super::bake_visualization(app).is_some_and(|view| !view.low_poly.shown) {
         return;
     }
     if response.hovered() {

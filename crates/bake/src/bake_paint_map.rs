@@ -77,9 +77,10 @@ impl CagePaintOverlay {
 
     fn bounds(&self) -> Option<[Vec2; 2]> {
         let &(first_x, first_y) = self.tiles.keys().next()?;
-        let (low, high) = self.tiles.keys().fold(([first_x, first_y], [first_x, first_y]), |(low, high), &(x, y)| {
-            ([low[0].min(x), low[1].min(y)], [high[0].max(x), high[1].max(y)])
-        });
+        let (low, high) = self
+            .tiles
+            .keys()
+            .fold(([first_x, first_y], [first_x, first_y]), |(low, high), &(x, y)| ([low[0].min(x), low[1].min(y)], [high[0].max(x), high[1].max(y)]));
         let scale = Vec2::new(self.size[0] as f32, self.size[1] as f32);
         // Include a full extra texel around the bilinear support before skipping samples
         let low = Vec2::new((low[0] * CAGE_TILE_SIDE) as f32, (low[1] * CAGE_TILE_SIDE) as f32) - Vec2::ONE;
@@ -122,9 +123,7 @@ impl BakePaintMap {
     }
 
     pub fn cage_overlay_tiles(&self) -> impl Iterator<Item = ([u32; 2], Arc<[[f32; 2]]>)> + '_ {
-        self.cage_overlay
-            .iter()
-            .flat_map(|overlay| overlay.tiles.iter().map(|(&(x, y), samples)| ([x as u32, y as u32], Arc::clone(samples))))
+        self.cage_overlay.iter().flat_map(|overlay| overlay.tiles.iter().map(|(&(x, y), samples)| ([x as u32, y as u32], Arc::clone(samples))))
     }
 
     pub fn restore_cage_overlay(
@@ -154,13 +153,7 @@ impl BakePaintMap {
         self.cage_overlay.as_ref().map_or(0.0, |overlay| overlay.sample(uv)[0].clamp(0.0, 1.0))
     }
 
-    pub fn paint_cage_tiles(
-        &mut self,
-        points: &[Vec2],
-        brush: CageBrush,
-        size: [u32; 2],
-        layout: &texturecraft_core::BlockScales,
-    ) -> Result<(), BakeError> {
+    pub fn paint_cage_tiles(&mut self, points: &[Vec2], brush: CageBrush, size: [u32; 2], layout: &texturecraft_core::BlockScales) -> Result<(), BakeError> {
         self.paint_cage_samples(points, brush, size, layout, None)
     }
 

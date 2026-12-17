@@ -25,11 +25,12 @@ pub(super) fn paint_for_bake(painted: &Arc<BakePaintMap>, set: &TextureSet) -> R
     let mut remapped = BakePaintMap::from_values(width, height, values);
     if painted.has_cage_overlay() {
         let size = painted.cage_overlay_size().unwrap_or([painted.width, painted.height]);
-        remapped.copy_cage_overlay_from(painted, size, |uv| {
-            let uv = grid.from_atlas(uv.to_array());
-            Some(Vec2::from_array(set.to_atlas(&grid, uv, uv)))
-        })
-        .map_err(|error| EngineError::Other(error.to_string()))?;
+        remapped
+            .copy_cage_overlay_from(painted, size, |uv| {
+                let uv = grid.from_atlas(uv.to_array());
+                Some(Vec2::from_array(set.to_atlas(&grid, uv, uv)))
+            })
+            .map_err(|error| EngineError::Other(error.to_string()))?;
     }
     Ok(Arc::new(remapped))
 }
