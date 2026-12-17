@@ -46,7 +46,7 @@ fn authored_folder_uses_normal_cpu_evaluation_but_refuses_the_current_archive() 
     execute(&mut s, "edit.undo", &Value::Null).unwrap();
     assert!(close(center(&mut s, Channel::Roughness), [0.8; 3]));
     let history = s.history_labels();
-    let unsupported = json!({"layer": folder.0, "target": "content", "filter": "hsl"});
+    let unsupported = json!({"layer": folder.0, "target": "content", "filter": "sharpen"});
     let error = execute(&mut s, "effect.add.filter", &unsupported).unwrap_err();
     assert!(error.to_string().contains("unsupported folder effect"));
     assert_eq!(s.target, StackTarget::Effect(invert));
@@ -92,7 +92,7 @@ fn folder_effect_paste_uses_the_compositor_scope_and_rolls_back_as_one_edit() {
     let mut s = session();
     let source = id(execute(&mut s, "layer.add.fill", &json!({"roughness": 0.4})).unwrap(), "layer");
     let supported = id(execute(&mut s, "effect.add.filter", &json!({"layer": source, "target": "content", "filter": "invert"})).unwrap(), "effect");
-    let unsupported = id(execute(&mut s, "effect.add.filter", &json!({"layer": source, "target": "content", "filter": "hsl"})).unwrap(), "effect");
+    let unsupported = id(execute(&mut s, "effect.add.filter", &json!({"layer": source, "target": "content", "filter": "sharpen"})).unwrap(), "effect");
     let folder = LayerId(id(execute(&mut s, "layer.add.group", &Value::Null).unwrap(), "layer"));
     execute(&mut s, "layer.add.fill", &json!({"roughness": 0.2})).unwrap();
     assert!(close(center(&mut s, Channel::Roughness), [0.2; 3]));

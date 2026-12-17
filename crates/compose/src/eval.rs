@@ -4958,7 +4958,23 @@ fn apply(acc: &mut Acc, c: &ChanPlan, v: [f32; 3], cov: f32, mask: f32) -> f32 {
 
 /// Whether the isolated folder compositor supports this effect and its current mode.
 pub fn is_folder_content_effect(kind: &EffectKind) -> bool {
-    matches!(kind, EffectKind::Filter(Filter::Blur { .. } | Filter::Invert | Filter::InvertOff | Filter::Posterize { alpha: false, .. }) | EffectKind::Anchor)
+    matches!(kind, EffectKind::Filter(Filter::Blur { .. })) || is_non_spatial_folder_effect(kind)
+}
+
+fn is_non_spatial_folder_effect(kind: &EffectKind) -> bool {
+    matches!(
+        kind,
+        EffectKind::Anchor
+            | EffectKind::Filter(
+                Filter::Invert
+                    | Filter::InvertOff
+                    | Filter::Posterize { alpha: false, .. }
+                    | Filter::Hsl { .. }
+                    | Filter::ContrastLuminosity { .. }
+                    | Filter::ColorBalance { .. }
+                    | Filter::ColorCorrect { .. }
+            )
+    )
 }
 
 /// Whether the existing folder can start or extend an explicitly authored content stack.
@@ -4999,7 +5015,7 @@ fn validate_folder_content_scope(project: &Project, ts: usize, folder: LayerId) 
             if !layer.is_group() || layer.content_effects.iter().filter(|e| e.visible).any(|e| !is_folder_content_effect(&e.kind)) {
                 return Err("unsupported folder effect");
             }
-        } else if layer.content_effects.iter().any(|e| e.visible && !matches!(e.kind, EffectKind::Anchor | EffectKind::Filter(Filter::Invert))) {
+        } else if layer.content_effects.iter().any(|e| e.visible && !is_non_spatial_folder_effect(&e.kind)) {
             return Err("unsupported child content effects");
         }
         match &layer.kind {
@@ -7840,6 +7856,51 @@ soft {soft:?}"
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn folder_color_adjustments_use_child_values_and_respect_disabled_channels() {
+        let color = [0.7, 0.3, 0.1];
+        let child_adjustment = Filter::ContrastLuminosity { contrast: -0.3, luminosity: 0.05 };
+        let adjusted_child = child_adjustment.point(ChannelKind::Color, color).unwrap();
+        let neutral = [0.0, 0.0, 0.5];
+        for filter in [
+            Filter::Hsl { hue: 0.25, saturation: 0.0, lightness: 0.0, perceptive: false },
+            Filter::ContrastLuminosity { contrast: 0.3, luminosity: 0.15 },
+            Filter::ColorBalance { shadows: [0.1, 0.0, 0.0], midtones: [0.0, 0.2, 0.0], highlights: [0.0, 0.0, 0.2] },
+            Filter::ColorCorrect { shadows: neutral, midtones: [0.3, 0.15, 0.5], highlights: neutral },
+        ] {
+            let mut f = fixture();
+            let folder = f.project.alloc_id();
+            let channels = [Channel::BaseColor, Channel::Roughness];
+            let mut group = Layer::new(folder, "Folder", LayerKind::folder(), &channels);
+            group.authored_folder_content = true;
+            let label = filter.label();
+            let expected = filter.point(ChannelKind::Color, adjusted_child).unwrap();
+            assert!(expected.into_iter().zip(adjusted_child).any(|(adjusted, original)| (adjusted - original).abs() > 0.01));
+            let mut effect = Effect::new(f.project.alloc_id(), EffectKind::Filter(filter));
+            effect.off_channels.insert(Channel::Roughness);
+            group.content_effects.push(effect);
+            f.project.insert_layer(0, group, None, false).unwrap();
+            let child = f.project.alloc_id();
+            let mut fill = Fill::default();
+            fill.sources.insert(Channel::BaseColor, Source::Uniform(color));
+            fill.sources.insert(Channel::Roughness, Source::Uniform([0.2; 3]));
+            let mut child = Layer::new(child, "Child", LayerKind::Fill(fill), &channels);
+            let mut child_effect = Effect::new(f.project.alloc_id(), EffectKind::Filter(child_adjustment.clone()));
+            child_effect.off_channels.insert(Channel::Roughness);
+            child.content_effects.push(child_effect);
+            f.project.insert_layer(0, child, Some(folder), true).unwrap();
+            validate_authored_folder_contents(&f.project).unwrap();
+
+            let out = run(&f, None);
+            let adjusted = out.value(Channel::BaseColor, 16, 16);
+            assert!(
+                adjusted.into_iter().zip(expected).all(|(actual, expected)| (actual - expected).abs() < 0.006),
+                "{label} should adjust the composed child color: {adjusted:?} against {expected:?}"
+            );
+            assert!((out.value(Channel::Roughness, 16, 16)[0] - 0.2).abs() < 0.006, "{label} must leave Roughness off");
+        }
     }
 
     #[test]
