@@ -35,7 +35,7 @@ pub(crate) fn paint_amount_rgba(
                 BakePaintTarget::Cage => paint.sample(uv) - 1.0,
                 BakePaintTarget::Skew => paint.sample(uv),
             };
-            let color = match target {
+            let color: [u8; 3] = match target {
                 BakePaintTarget::Cage if strength < 0.0 => [84, 151, 255],
                 BakePaintTarget::Cage => [64, 202, 107],
                 BakePaintTarget::Skew => [255, 140, 40],
