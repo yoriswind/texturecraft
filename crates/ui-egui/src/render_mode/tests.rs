@@ -1227,29 +1227,39 @@ fn gpu_timestamp_readback_drains_once_while_the_picture_is_paused() {
     }
 
     let context = egui::Context::default();
+    // Trace enough pixels for a low-resolution timer to register the work
+    let draw_frame = |app: &mut crate::TextureCraftApp, time| {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(512.0, 384.0));
+        context.run_ui(egui::RawInput { screen_rect: Some(rect), time: Some(time), ..Default::default() }, |ui| {
+            assert!(super::show_gpu(app, ui, rect));
+        })
+    };
     app.ui.render.max_samples = 1;
     app.ui.render.max_seconds = 10.0;
-    draw_gpu(&mut app, &context, 0.0).drop_without_applying_deltas();
+    draw_frame(&mut app, 0.0).drop_without_applying_deltas();
     // A hidden or reconfigured surface can discard the painter's frame after the callbacks
-    drop(prepare_gpu_frame(&render, &context, draw_gpu(&mut app, &context, 0.3)));
+    drop(prepare_gpu_frame(&render, &context, draw_frame(&mut app, 0.3)));
     let status = app.render.gpu.as_ref().unwrap().status.clone();
     assert!(status.lock().unwrap().time.pending(), "the trace and resolve submit a timestamp copy");
 
+    let before_drain = status.lock().unwrap().time.elapsed();
     super::set_paused(&mut app, &context, true);
     render.device.poll(PollType::Wait { submission_index: None, timeout: None }).unwrap();
-    draw_gpu(&mut app, &context, 1000.0).drop_without_applying_deltas();
+    draw_frame(&mut app, 1000.0).drop_without_applying_deltas();
     let elapsed = app.render.elapsed;
     assert!(status.lock().unwrap().time.can_measure(), "the supported timestamp copy maps successfully");
     assert!(!status.lock().unwrap().time.pending(), "the paused view drains its submitted query");
     assert_eq!(app.render.samples, 1);
+    assert!(app.render.gpu.as_ref().unwrap().has_image, "the paused view retains its image");
+    assert!(elapsed > before_drain, "the first paused frame credits positive measured GPU work");
     assert!((0.0..1000.0).contains(&elapsed), "the synthetic idle time must never enter the GPU budget");
 
-    draw_gpu(&mut app, &context, 2000.0).drop_without_applying_deltas();
+    draw_frame(&mut app, 2000.0).drop_without_applying_deltas();
     assert_eq!(app.render.elapsed, elapsed, "the paused readback contributes only once");
 
     super::set_paused(&mut app, &context, false);
     app.ui.render.denoise = !app.ui.render.denoise;
-    let draw = |app: &mut crate::TextureCraftApp, time| submit_gpu_frame(&render, &context, draw_gpu(app, &context, time));
+    let draw = |app: &mut crate::TextureCraftApp, time| submit_gpu_frame(&render, &context, draw_frame(app, time));
     draw(&mut app, 2000.01);
     {
         let status = status.lock().unwrap();
@@ -1265,7 +1275,7 @@ fn gpu_timestamp_readback_drains_once_while_the_picture_is_paused() {
     assert_eq!(status.lock().unwrap().samples, 4);
     status.lock().unwrap().time.record_test_ticks(&[0, 2]);
     app.ui.render.max_samples = 8;
-    let queued = draw_gpu(&mut app, &context, 2000.07);
+    let queued = draw_frame(&mut app, 2000.07);
     app.ui.render.max_seconds = 1.0;
     super::refresh_gpu_budget(&app);
     submit_gpu_frame(&render, &context, queued);
