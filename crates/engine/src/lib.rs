@@ -126,6 +126,7 @@ pub mod template_cmds;
 pub mod text_cmds;
 pub mod thumbs;
 mod tile_demand;
+pub mod tile_owners;
 mod tile_transform_params;
 mod tool_availability;
 pub use tile_demand::TileDemand;

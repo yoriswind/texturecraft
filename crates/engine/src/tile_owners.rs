@@ -1,0 +1,92 @@
+//! Source-space triangle ownership for per-UV-tile texture sets.
+//!
+//! A triangle crossing a tile boundary cannot be assigned to one set without splitting it.
+//! Refuse that layout before constructing a project rather than silently choosing its centroid.
+
+use std::collections::BTreeMap;
+
+use texturecraft_geom::Mesh;
+
+use crate::{EngineError, Result};
+
+/// Source material and UDIM identify a set independently of its display name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TileOwner {
+    pub material: usize,
+    pub udim: u32,
+}
+
+/// Resolve each source triangle to its material and tile. UV coordinates use a downward V axis.
+/// Vertices on the outer edge belong to the triangle's interior tile.
+pub fn triangle_owners(mesh: &Mesh) -> Result<Vec<TileOwner>> {
+    (0..mesh.triangle_count())
+        .map(|triangle| {
+            let material = mesh.material_of(triangle).unwrap_or(0);
+            let corners = mesh.tri(triangle).ok_or_else(|| EngineError::Other("Invalid triangle".into()))?;
+            let mut uv = [texturecraft_geom::glam::Vec2::ZERO; 3];
+            for (corner, vertex) in corners.into_iter().enumerate() {
+                uv[corner] = *mesh.uvs.get(vertex).ok_or_else(|| EngineError::Other("Missing triangle UV".into()))?;
+            }
+            if uv.iter().any(|v| !v.is_finite()) {
+                return Err(EngineError::Other("Non-finite triangle UV".into()));
+            }
+            let center = (uv[0] + uv[1] + uv[2]) / 3.0;
+            let col = center.x.floor();
+            let row = center.y.floor();
+            if !(0.0..10.0).contains(&col) || !(-99.0..1.0).contains(&row) {
+                return Err(EngineError::Other("UVs lie outside UDIM tiles 1001..2000".into()));
+            }
+            if uv.iter().any(|v| v.x < col || v.x > col + 1.0 || v.y < row || v.y > row + 1.0) {
+                return Err(EngineError::Other("A triangle crosses a UV tile boundary".into()));
+            }
+            Ok(TileOwner { material, udim: 1001 + col as u32 + 10 * (-row) as u32 })
+        })
+        .collect()
+}
+
+/// Group source triangle indices without changing the source mesh or its material slots.
+pub fn triangles_by_tile(mesh: &Mesh) -> Result<BTreeMap<TileOwner, Vec<usize>>> {
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for (triangle, owner) in triangle_owners(mesh)?.into_iter().enumerate() {
+        groups.entry(owner).or_default().push(triangle);
+    }
+    Ok(groups)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use texturecraft_geom::SubMesh;
+    use texturecraft_geom::glam::{Vec2, Vec3};
+
+    fn mesh() -> Mesh {
+        Mesh {
+            positions: vec![Vec3::ZERO; 6],
+            uvs: vec![Vec2::new(0.1, 0.1), Vec2::new(0.8, 0.1), Vec2::new(0.1, 0.8), Vec2::new(1.1, 0.1), Vec2::new(1.8, 0.1), Vec2::new(1.1, 0.8)],
+            indices: vec![0, 1, 2, 3, 4, 5],
+            submeshes: vec![SubMesh { name: "shared".into(), material: 0, start: 0, count: 6 }],
+            materials: vec!["shared".into()],
+            ..Mesh::default()
+        }
+    }
+
+    #[test]
+    fn shared_material_has_distinct_tile_owners() {
+        let groups = triangles_by_tile(&mesh()).unwrap();
+        assert_eq!(groups.get(&TileOwner { material: 0, udim: 1001 }), Some(&vec![0]));
+        assert_eq!(groups.get(&TileOwner { material: 0, udim: 1002 }), Some(&vec![1]));
+    }
+
+    #[test]
+    fn crossing_triangle_is_rejected() {
+        let mut mesh = mesh();
+        mesh.uvs[0].x = 1.2;
+        assert!(triangle_owners(&mesh).is_err());
+    }
+
+    #[test]
+    fn tile_edge_vertices_belong_to_the_triangle_interior() {
+        let mut mesh = mesh();
+        mesh.uvs[1].x = 1.0;
+        assert_eq!(triangle_owners(&mesh).unwrap()[0].udim, 1001);
+    }
+}
