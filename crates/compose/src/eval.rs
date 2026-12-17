@@ -58,6 +58,9 @@ pub use layers_at::layers_at;
 
 const NCH: usize = Channel::ALL.len();
 
+/// Private selection for the validated CPU prototype. No project record selects it.
+struct PrivateFolder(Option<LayerId>);
+
 /// Coverage past which a symmetric fill's remaining copies would not show under the ones above
 const COVERED: f32 = 0.9999;
 
@@ -2790,6 +2793,8 @@ struct Node<'a> {
     anchors: Vec<(LayerId, Option<usize>)>,
     /// The node or one of its children records an anchor
     has_anchor: bool,
+    /// Explicit private isolation for authored folder effects.
+    private_folder: bool,
     /// Its base colour has an effect lit by the layer's material (see [`lights_material`])
     lights: bool,
     height_mask: HeightMask,
@@ -2970,6 +2975,7 @@ fn plan_node<'a>(
             mask: None,
             anchors: Vec::new(),
             has_anchor: false,
+            private_folder: false,
             lights: false,
             height_mask: HeightMask::default(),
             parts: None,
@@ -3009,7 +3015,8 @@ fn plan_node<'a>(
 
     // The geometry mask is the layer's own (an instance in another set has other parts)
     let parts = own.geometry_mask.as_ref().map(|names| inp.mesh.submeshes.iter().map(|s| names.contains(&s.name)).collect());
-    Some(Node { draw: (id, place.instance), content, chans, mask, anchors, has_anchor, lights, height_mask: layer.height_mask, parts })
+    let private_folder = layer.is_group() && inp.private_folder.0 == Some(id);
+    Some(Node { draw: (id, place.instance), content, chans, mask, anchors, has_anchor, private_folder, lights, height_mask: layer.height_mask, parts })
 }
 
 /// Whether a base colour effect reads the layer's other channels as its material: Baked Lighting Stylized's highlights, Environment Lighting, PBR Validate's metal
@@ -3037,7 +3044,8 @@ fn plan_content<'a>(
     stop: Option<(LayerId, usize)>,
 ) -> Option<(Content<'a>, Vec<ChanPlan<'a>>)> {
     let paint = matches!(layer.kind, LayerKind::Paint);
-    let has_content_effects = !layer.is_group() && layer.content_effects.iter().any(|e| e.visible);
+    let private_folder = layer.is_group() && inp.private_folder.0 == Some(id);
+    let has_content_effects = (!layer.is_group() || private_folder) && layer.content_effects.iter().any(|e| e.visible);
     let chans = channels
         .iter()
         .filter_map(|c| {
@@ -4321,6 +4329,28 @@ impl<'a, 'b> Texel<'a, 'b> {
             }
             let mask = self.tape_mask(node);
             match &node.content {
+                Content::Group(children) if node.private_folder && mask > 0.0 => {
+                    // Evaluate authored contributions independently of the surrounding stack.
+                    // The folder mask and opacity are applied only after its effects.
+                    let mut values = [[0.0; 3]; NCH];
+                    let mut child_coverage = [0.0; NCH];
+                    self.eval_isolated(children, &mut values, &mut child_coverage);
+                    for c in &node.chans {
+                        let ch = c.ch;
+                        for effect in &c.effects {
+                            (values[ch], child_coverage[ch]) = self.content_effect(effect, c, values[ch], child_coverage[ch]);
+                        }
+                        let mode = if c.blend == BlendMode::Passthrough { BlendMode::Normal } else { c.blend };
+                        let blend = blend_chan(c, mode, acc[ch], values[ch]);
+                        let weight = child_coverage[ch] * c.opacity * mask;
+                        acc[ch] = mix3(acc[ch], blend, weight);
+                    }
+                    if let Some(tracked) = coverage.as_deref_mut() {
+                        for c in &node.chans {
+                            tracked[c.ch] += (1.0 - tracked[c.ch]) * child_coverage[c.ch] * c.opacity * mask;
+                        }
+                    }
+                }
                 // Masked-out groups still run when they record anchors or hold the stop layer
                 Content::Group(children) if mask > 0.0 || node.has_anchor || self.stop.is_some() => {
                     let mut inner = *acc;
@@ -4381,7 +4411,44 @@ impl<'a, 'b> Texel<'a, 'b> {
         false
     }
 
-    /// Lay a layer lit by its material over `acc` under `mask`: its other channels go first, each evaluated once, and `self.lit` holds them over the stack below for its base colour's lighting
+    /// Evaluate the private folder prototype with straight values and true coverage.
+    /// The private fixture validates descendants before selecting this path.
+    fn eval_isolated(&mut self, nodes: &[Node], values: &mut Acc, coverage: &mut [f32; NCH]) {
+        for node in nodes {
+            let mask = self.tape_mask(node);
+            if mask <= 0.0 {
+                continue;
+            }
+            match &node.content {
+                Content::Group(children) => {
+                    let mut inner = *values;
+                    let mut inner_coverage = *coverage;
+                    self.eval_isolated(children, &mut inner, &mut inner_coverage);
+                    for c in &node.chans {
+                        let ch = c.ch;
+                        let w = c.opacity * mask;
+                        let old = coverage[ch];
+                        let new = old * (1.0 - w) + inner_coverage[ch] * w;
+                        if new > 0.0 {
+                            values[ch] = mix3(values[ch], inner[ch], inner_coverage[ch] * w / new);
+                        }
+                        coverage[ch] = new;
+                    }
+                }
+                Content::Fill { .. } | Content::Paint { .. } => {
+                    for c in &node.chans {
+                        if let Some((value, alpha)) = self.tape_content(&node.content, c) {
+                            let weight = if c.blend == BlendMode::Replace { c.opacity * mask } else { alpha * c.opacity * mask };
+                            (values[c.ch], coverage[c.ch]) = over(c, c.blend, values[c.ch], coverage[c.ch], value, weight);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lay a layer lit by its material over `acc` under `mask`:
+    /// its other channels go first, each evaluated once, and `self.lit` holds them over the stack below for its base colour's lighting
     #[inline(never)]
     fn lit_content(&mut self, node: &Node, acc: &mut Acc, mask: f32, mut tracked: Option<&mut [f32; NCH]>) {
         let base = Channel::BaseColor.index();
@@ -7257,6 +7324,127 @@ mod tests {
             "hard {hard:?}
 soft {soft:?}"
         );
+    }
+
+    /// The prototype is selected only by this private test harness. Reject
+    /// dependencies before entering the infallible compositor.
+    fn try_private_folder(f: &Fixture, folder: LayerId) -> Result<Composite, &'static str> {
+        fn check(project: &Project, id: LayerId, root: bool, depth: usize) -> Result<(), &'static str> {
+            if depth > texturecraft_core::project::MAX_DEPTH {
+                return Err("folder depth");
+            }
+            let layer = project.layers.get(&id).ok_or("missing layer")?;
+            if layer.height_mask.enabled || layer.geometry_mask.is_some() {
+                return Err("unsupported folder geometry or height mask");
+            }
+            if let Some(mask) = &layer.mask
+                && mask
+                    .effects
+                    .iter()
+                    .filter(|e| e.visible)
+                    .any(|e| !matches!(e.kind, EffectKind::Fill { source: Source::Uniform(_) | Source::Procedural { .. }, .. }))
+            {
+                return Err("unsupported folder mask");
+            }
+            if root {
+                if !layer.is_group()
+                    || !layer.content_effects.iter().any(|e| e.visible)
+                    || layer.content_effects.iter().filter(|e| e.visible).any(|e| !matches!(e.kind, EffectKind::Filter(Filter::Invert)))
+                {
+                    return Err("unsupported folder effect");
+                }
+            } else if layer.content_effects.iter().any(|e| e.visible) {
+                return Err("unsupported child content effects");
+            }
+            match &layer.kind {
+                LayerKind::Group { children, .. } => {
+                    for child in children {
+                        check(project, *child, false, depth + 1)?;
+                    }
+                }
+                LayerKind::Fill(fill) => {
+                    if fill.sources.values().any(|s| !matches!(s, Source::Uniform(_) | Source::Procedural { .. })) {
+                        return Err("unsupported child source");
+                    }
+                }
+                LayerKind::Paint => {}
+                LayerKind::Instance { .. } => return Err("unsupported child instance"),
+            }
+            Ok(())
+        }
+        check(&f.project, folder, true, 0)?;
+        let images = ImageStore::default();
+        let inputs = inputs(f, &images, None);
+        let projectors = ProjectorDepthCache::default();
+        let mut inputs = EvaluationInputs::new(&inputs, &projectors);
+        inputs.private_folder = PrivateFolder(Some(folder));
+        let mut out = Composite::new(&f.project.texture_sets[0].channel_list(), 64);
+        composite_evaluation_tiles(&mut inputs, &mut out, &all_tiles(64, 64), None);
+        Ok(out)
+    }
+
+    #[test]
+    fn private_folder_invert_changes_only_nested_masked_child_coverage() {
+        let mut f = fixture();
+        let base = f.project.alloc_id();
+        let mut fill = Fill::default();
+        fill.sources.insert(
+            Channel::BaseColor,
+            Source::Procedural { pattern: Procedural::new(ProceduralKind::Checker), low: [0.1; 3], high: [0.9; 3], ramp: Vec::new() },
+        );
+        f.project.insert_layer(0, Layer::new(base, "Backdrop", LayerKind::Fill(fill), &[Channel::BaseColor]), None, false).unwrap();
+        let baseline = run(&f, None);
+        let outer = f.project.alloc_id();
+        let inner = f.project.alloc_id();
+        for (id, parent) in [(outer, None), (inner, Some(outer))] {
+            let mut group = Layer::new(id, "Folder", LayerKind::folder(), &[Channel::BaseColor]);
+            group.channels.insert(Channel::BaseColor, ChannelBlend { mode: BlendMode::Passthrough, opacity: 0.5 });
+            f.project.insert_layer(0, group, parent, parent.is_some()).unwrap();
+        }
+        let child = f.project.alloc_id();
+        let mut fill = Fill::default();
+        fill.sources.insert(Channel::BaseColor, Source::Uniform([0.2; 3]));
+        let mut layer = Layer::new(child, "Child", LayerKind::Fill(fill), &[Channel::BaseColor]);
+        let mask_id = f.project.alloc_id();
+        let mut mask = Mask::new(MaskBackground::Black);
+        mask.effects.push(Effect::new(
+            mask_id,
+            EffectKind::Fill { source: Source::Uniform([0.0; 3]), projection: Projection::default(), sampling: Default::default() },
+        ));
+        layer.mask = Some(mask);
+        f.project.insert_layer(0, layer, Some(inner), true).unwrap();
+        let effect_id = f.project.alloc_id();
+        let effect = Effect::new(effect_id, EffectKind::Filter(Filter::Invert));
+        f.project.layer_mut(outer).unwrap().content_effects.push(effect);
+        let empty = try_private_folder(&f, outer).unwrap();
+        assert_eq!(empty, baseline, "an empty isolated contribution leaves the backdrop alone");
+        let mask = f.project.layer_mut(child).unwrap().mask.as_mut().unwrap();
+        mask.effects[0].kind = EffectKind::Fill {
+            source: Source::Procedural { pattern: Procedural::new(ProceduralKind::Checker), low: [0.0; 3], high: [1.0; 3], ramp: Vec::new() },
+            projection: Projection::default(),
+            sampling: Default::default(),
+        };
+        let inverted = try_private_folder(&f, outer).unwrap();
+        f.project.layer_mut(outer).unwrap().content_effects.clear();
+        assert!(try_private_folder(&f, outer).is_err());
+        let unchanged = run(&f, None);
+        let mut changed = 0;
+        let mut untouched = 0;
+        for y in 0..64 {
+            for x in 0..64 {
+                let a = inverted.value(Channel::BaseColor, x, y)[0];
+                let b = unchanged.value(Channel::BaseColor, x, y)[0];
+                let below = baseline.value(Channel::BaseColor, x, y)[0];
+                if (a - b).abs() < 0.002 {
+                    assert!((a - below).abs() < 0.002);
+                    untouched += 1;
+                } else {
+                    assert!((a - b - 0.6 * 0.5 * 0.5).abs() < 0.002, "inverted {a}, unchanged {b}");
+                    changed += 1;
+                }
+            }
+        }
+        assert!(changed > 0 && untouched > 0);
     }
 
     #[test]

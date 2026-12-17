@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use texturecraft_core::{FillSymmetry, Filter, LayerId, PreparedGradient, Project, Projection, Sampling, TileGrid, udim_at};
 use texturecraft_geom::glam::Vec2;
 
-use super::Inputs;
+use super::{Inputs, PrivateFolder};
 use crate::ProjectorDepthCache;
 use crate::environment_sh::EnvironmentSh;
 use crate::fill_depth::FillDepth;
@@ -30,6 +30,8 @@ pub(super) struct EvaluationInputs<'a> {
     field_geometry: OnceLock<u64>,
     /// The project is the session's own stack as the viewport composites it, not one cut down (a histogram's, a thumbnail's, a solo layer's)
     session_stack: bool,
+    /// Selected only by the validated private fixture.
+    pub(super) private_folder: PrivateFolder,
 }
 
 impl<'a> EvaluationInputs<'a> {
@@ -48,6 +50,7 @@ impl<'a> EvaluationInputs<'a> {
             gradients: Mutex::default(),
             field_geometry: OnceLock::new(),
             session_stack: false,
+            private_folder: PrivateFolder(None),
         }
     }
 
