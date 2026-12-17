@@ -1015,6 +1015,10 @@ with `material.apply` instead. The command rejects linked MaterialCraft fills. T
   and `effect.blending.paste {effect?}` carry every channel's blending between effects (a mask effect takes
   the shared one). `effect.set {effect, channel, blend?, opacity?}` sets one channel's blending and
   `effect.set {effect, channels: {roughness: false}}` switches a content effect's channels on or off.
+- `effect.add.bitmap {layer?, channel, image | alpha, projection?}` adds a bitmap fill effect to one enabled
+  content channel in one undo step. The target must have its own paint or fill content.
+- `mask.add.filter {layer?, filter}` creates a mask containing the selected library filter in one undo step.
+  It refuses a layer that already draws with a mask.
 - `mask.add.bitmap {layer?, image | alpha, projection?}` adds a mask fill reading an image's gray;
   `effect.set {effect, idMap: image resource | null}` gives a colour selection its own ID map in place of
   the baked one; `tool.material {maskImage: image resource | null}` paints an image's gray into masks.
