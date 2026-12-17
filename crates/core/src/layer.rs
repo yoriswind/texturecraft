@@ -2340,9 +2340,10 @@ fn is_saved_compare_hardness(hardness: &f32) -> bool {
 }
 
 impl EffectKind {
-    /// Point filters currently evaluated against the incoming adjustment material.
+    /// Filters currently evaluated against the incoming adjustment material.
     pub fn supports_adjustment(&self) -> bool {
         matches!(self, Self::Filter(Filter::Invert | Filter::InvertOff))
+            || matches!(self, Self::Filter(Filter::Blur { radius, wrap: false }) if radius.is_finite() && *radius > 0.0 && *radius <= 8.0)
     }
 
     pub fn name(&self) -> &'static str {

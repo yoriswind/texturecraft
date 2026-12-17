@@ -1567,6 +1567,7 @@ fn draw_order(inp: &EvaluationInputs, list: &[LayerId], depth: usize, place: Dra
 enum Job<'a> {
     Mask(&'a Mask),
     Content(Channel),
+    Adjustment(Channel),
 }
 
 /// A layer's mask or content channel after every neighbourhood filter of its stack, over `tiles`.
@@ -1581,7 +1582,7 @@ fn field(
 ) -> Option<Field> {
     let (effects, channel) = match job {
         Job::Mask(mask) => (&mask.effects, None),
-        Job::Content(channel) => (&inp.project.content_layer(id)?.content_effects, Some(channel)),
+        Job::Content(channel) | Job::Adjustment(channel) => (&inp.project.content_layer(id)?.content_effects, Some(channel)),
     };
     let filters: Vec<(usize, f32, Op)> = neighbourhood_filters(effects, inp.tile_res(), channel).collect();
 
@@ -1739,7 +1740,7 @@ fn filter_region(
 ) -> Option<Field> {
     let channel = match job {
         Job::Mask(_) => None,
-        Job::Content(channel) => Some(channel),
+        Job::Content(channel) | Job::Adjustment(channel) => Some(channel),
     };
 
     let filter_effect = effects.iter().filter(|effect| effect.visible).nth(index);
@@ -1765,7 +1766,7 @@ fn filter_region(
     let components = match job {
         Job::Mask(_) if generator.is_some() => GENERATOR_STAGE_COMPONENTS,
         Job::Mask(_) => 1,
-        Job::Content(_) => 4,
+        Job::Content(_) | Job::Adjustment(_) => 4,
     };
 
     // The gray the filter's image input reads (its first; the filters that read one have one)
@@ -1794,7 +1795,11 @@ fn filter_region(
             let draw = (id, place.instance);
             let lit_layer =
                 if lit_prefix { plan_node(inputs, id, channels, tile_x, tile_y, 0, Some(below), false, place, None).filter(|node| node.lights) } else { None };
-            let anchor_nodes = below_plan(inputs, draw, channels, (tile_x, tile_y), Some(below), lit_layer.is_some());
+            let anchor_nodes = if matches!(job, Job::Adjustment(_)) {
+                stack_plan_below(inputs, draw, channels, (tile_x, tile_y), Some(below))
+            } else {
+                below_plan(inputs, draw, channels, (tile_x, tile_y), Some(below), lit_layer.is_some())
+            };
             let preview_tile = inputs.preview.and_then(|preview| preview.alpha.tile(tile_x, tile_y));
             let height_nodes = if heights { plan_in(inputs, &[id], &[Channel::Height], tile_x, tile_y, 0, Some(below), place, None) } else { Vec::new() };
             let mut mask = None;
@@ -1810,7 +1815,7 @@ fn filter_region(
                     mask_stack.start = start;
                     mask = Some(mask_stack);
                 }
-                Job::Content(channel) => {
+                Job::Content(channel) | Job::Adjustment(channel) => {
                     nodes = plan_in(inputs, &[id], &[channel], tile_x, tile_y, 0, Some(below), place, None);
                     if let Some(channel_plan) = nodes.first_mut().and_then(|node| node.chans.first_mut()) {
                         channel_plan.effects.truncate(index);
@@ -1820,7 +1825,9 @@ fn filter_region(
             }
             for (x, y, offset) in tile_texels(inputs.gbuf, tile_x, tile_y) {
                 let mut texel = Texel::new(inputs, x, y, offset, stroke_at(preview_tile, offset));
-                if !anchor_nodes.is_empty() {
+                if matches!(job, Job::Adjustment(_)) {
+                    texel.anchors_below(&anchor_nodes, draw);
+                } else if !anchor_nodes.is_empty() {
                     texel.anchors_below(&anchor_nodes, (id, place.instance));
                 }
 
@@ -1833,6 +1840,17 @@ fn filter_region(
                         let ramp = generator.map_or(0.0, |(generator, _)| texel.generator_ramp(generator, &generator_maps));
                         let texture = generator.and_then(|(generator, _)| texel.generator_texture(generator)).unwrap_or(0.0);
                         [texel.mask(mask_stack), ramp, texture, 0.0]
+                    }
+                    (None, Some(node)) if matches!(job, Job::Adjustment(_)) => {
+                        let value = texel.below.unwrap_or_else(|| Channel::ALL.map(Channel::default_value));
+                        let channel = channel.and_then(|channel| node.chans.iter().find(|plan| plan.ch == channel.index()));
+                        let mut value = channel.map_or([0.0; 3], |plan| value[plan.ch]);
+                        if let Some(channel) = channel {
+                            for effect in &channel.effects {
+                                (value, _) = texel.content_effect(effect, channel, value, 1.0);
+                            }
+                        }
+                        [value[0], value[1], value[2], 1.0]
                     }
                     (None, Some(node)) => match node.chans.first().and_then(|channel_plan| texel.content(&node.content, channel_plan)) {
                         Some((color, coverage)) => [color[0] * coverage, color[1] * coverage, color[2] * coverage, coverage],
@@ -2447,6 +2465,13 @@ fn fields_of(inp: &EvaluationInputs, channels: &[Channel], (list, around): (&[La
                 }
             }
 
+            if let Some(layer) = inp.project.content_layer(id).filter(|layer| matches!(layer.kind, LayerKind::Adjustment)) {
+                for (index, radius, op) in neighbourhood_filters(&layer.content_effects, inp.tile_res(), None) {
+                    below_margin.0 = below_margin.0.saturating_add(filter_extent(radius, op, inp).1.div_ceil(TILE));
+                    below_margin.1 |= wraps(&layer.content_effects, index);
+                }
+            }
+
             (mask_margin, below_margin)
         })
         .collect();
@@ -2464,7 +2489,9 @@ fn fields_of(inp: &EvaluationInputs, channels: &[Channel], (list, around): (&[La
         if !layer.is_group() && neighbourhood(&layer.content_effects, working_width).is_some() {
             for channel in field_channel_order(layer, channels).iter().filter(|channel| layer.channels.contains_key(channel)) {
                 let mut key = FieldKey::content(id, *channel, place.offset);
-                if place.instance != 0 {
+                if place.instance != 0 && matches!(layer.kind, LayerKind::Adjustment) {
+                    key = key.in_instance(place.instance);
+                } else if place.instance != 0 {
                     let reads_anchor = matches!(&layer.kind, LayerKind::Fill(fill) if fill.sources.get(channel).is_some_and(|source| source.reads_anchor(None)))
                         || layer
                             .content_effects
@@ -2476,7 +2503,15 @@ fn fields_of(inp: &EvaluationInputs, channels: &[Channel], (list, around): (&[La
                 }
 
                 if !out.contains_key(&key)
-                    && let Some(filtered) = field(inp, channels, &out, (id, place), Job::Content(*channel), tiles, content_margin)
+                    && let Some(filtered) = field(
+                        inp,
+                        channels,
+                        &out,
+                        (id, place),
+                        if matches!(layer.kind, LayerKind::Adjustment) { Job::Adjustment(*channel) } else { Job::Content(*channel) },
+                        tiles,
+                        content_margin,
+                    )
                 {
                     out.insert(key, filtered);
                 }
@@ -4268,8 +4303,11 @@ impl<'a, 'b> Texel<'a, 'b> {
                 Content::Adjustment if mask > 0.0 => {
                     for channel in &node.chans {
                         let Some(value) = acc.get(channel.ch).copied() else { continue };
-                        let mut adjusted = value;
-                        for effect in &channel.effects {
+                        let (mut adjusted, skip) = channel
+                            .start
+                            .and_then(|(stage, field)| field.get(self.x, self.y).map(|pixel| (stage, pixel)))
+                            .map_or((value, 0), |(stage, pixel)| ([pixel[0], pixel[1], pixel[2]], stage + 1));
+                        for effect in channel.effects.iter().skip(skip) {
                             (adjusted, _) = self.content_effect(effect, channel, adjusted, 1.0);
                         }
                         if let Some(slot) = acc.get_mut(channel.ch) {
@@ -4965,6 +5003,11 @@ fn block_fields(
     fresh: &[(u32, u32)],
     tiles: &[(u32, u32)],
 ) -> Fields {
+    // Adjustment inputs depend on the full stack surrounding each draw, including
+    // ancestors and earlier instances. An isolated hot subtree lacks that prefix.
+    if inp.project.render_tree(stack).iter().filter_map(|id| inp.project.layers.get(id)).any(|layer| matches!(layer.kind, LayerKind::Adjustment)) {
+        return fields_of(inp, channels, (stack, ContentsOffset::NONE), tiles);
+    }
     let hot = split.and_then(|levels| levels.last().zip(level_offsets(inp.project, levels).last().copied()));
     match hot {
         Some((hot, around)) if fresh.len() < tiles.len() => {
@@ -7319,6 +7362,47 @@ soft {soft:?}"
         assert!(close(run(&f, None).value(Channel::BaseColor, 5, 5), [0.5; 3]));
         f.project.layer_mut(adjustment).unwrap().mask.as_mut().unwrap().background = MaskBackground::Black;
         assert!(close(run(&f, None).value(Channel::BaseColor, 5, 5), [1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn adjustment_blur_reads_across_tiles_and_refreshes_after_lower_edits() {
+        let mut f = fixture();
+        f.project.texture_sets[0].resolution = 128;
+        f.gbuf = UvGBuffer::new(&f.mesh, 0, 128, 128);
+        fill_layer(&mut f.project, [0.0; 3], 0.2);
+        let paint = f.project.alloc_id();
+        f.project.insert_layer(0, Layer::new(paint, "Impulse", LayerKind::Paint, &[Channel::BaseColor]), None, false).unwrap();
+        f.pixels.layer_mut(paint, Channel::BaseColor, (128, 128)).set(63, 17, &[u16::MAX; 4]);
+        let group = f.project.alloc_id();
+        let mut folder = Layer::new(group, "Folder", LayerKind::folder(), &[Channel::BaseColor]);
+        folder.channels.get_mut(&Channel::BaseColor).unwrap().opacity = 0.5;
+        f.project.insert_layer(0, folder, None, false).unwrap();
+        let adjustment = f.project.alloc_id();
+        f.project.insert_layer(0, Layer::new(adjustment, "Blur", LayerKind::Adjustment, &[Channel::BaseColor]), Some(group), true).unwrap();
+        f.project.layer_mut(adjustment).unwrap().mask = Some(Mask::new(MaskBackground::White));
+        content_fx(&mut f, adjustment, EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: false }));
+        let top = f.project.alloc_id();
+        f.project.insert_layer(0, Layer::new(top, "Upper", LayerKind::Paint, &[Channel::BaseColor]), None, false).unwrap();
+        f.pixels.layer_mut(top, Channel::BaseColor, (128, 128)).set(65, 17, &[u16::MAX, 0, 0, u16::MAX]);
+
+        let render = |f: &Fixture, cache: &mut BelowCache| {
+            let images = ImageStore::default();
+            let mut out = Composite::new(&f.project.texture_sets[0].channel_list(), 128);
+            composite_tiles_cached(&inputs(f, &images, None), &mut out, &all_tiles(128, 128), Some(cache));
+            out
+        };
+        let mut cache = BelowCache::default();
+        cache.set_hot(Some(paint));
+        let cold = render(&f, &mut cache);
+        assert!(cold.value(Channel::BaseColor, 64, 17)[0] > 0.0, "blur reaches across the tile boundary");
+        assert!(close(cold.value(Channel::BaseColor, 65, 17), [1.0, 0.0, 0.0]), "upper paint is unaffected");
+        f.project.layer_mut(adjustment).unwrap().mask.as_mut().unwrap().background = MaskBackground::Black;
+        let masked = render(&f, &mut cache);
+        assert!(close(masked.value(Channel::BaseColor, 64, 17), [0.0; 3]), "the adjustment mask suppresses the blur");
+        f.project.layer_mut(adjustment).unwrap().mask.as_mut().unwrap().background = MaskBackground::White;
+        f.pixels.layer_mut(paint, Channel::BaseColor, (128, 128)).set(63, 17, &[0, 0, 0, u16::MAX]);
+        let warm = render(&f, &mut cache);
+        assert!(close(warm.value(Channel::BaseColor, 64, 17), [0.0; 3]), "lower edits refresh the prefix");
     }
 
     #[test]
