@@ -1,6 +1,6 @@
 //! Keyboard shortcuts: every menu item and every command a key can run, the user's
 //! overrides (one line per alternative or an empty value for unbound), conflict detection and
-//! the shortcut editor window (Help â–¸ Shortcuts list) and the Edit â–¸ Settings â–¸ Shortcuts page.
+//! the shortcut editor window (Help ▸ Shortcuts list) and the Edit ▸ Settings ▸ Shortcuts page.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1193,7 +1193,7 @@ mod tests {
         for saved in ["X", "X\nAlt+Y", ""] {
             keys.sync(&Keymap::from([("tool.swapMaskValue".into(), saved.into())]), Platform::Windows);
             assert_eq!(keys.shortcut_target("tool.swapMaskValue", true), "tool.swapMaskValue");
-            if saved != "" {
+            if !saved.is_empty() {
                 assert!(keys.hint("ui.bake.invertPaint").is_none());
                 assert!(!has_conflict(&keys));
             } else {
