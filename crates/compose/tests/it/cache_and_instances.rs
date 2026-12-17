@@ -426,7 +426,7 @@ fn anchor_readers_fall_back_to_full_evaluation() {
     let mut f = fixture();
     let n = nested_stack(&mut f);
     let anchor = effect(&mut f, EffectKind::Anchor);
-    let source = Source::Anchor { anchor: anchor.id, channel: Channel::Height, ramp: Vec::new() };
+    let source = Source::Anchor { anchor: anchor.id, channel: Channel::Height, ramp: Vec::new(), levels: Default::default(), transparent: false };
     f.project.layer_mut(n.base).unwrap().content_effects.push(anchor);
 
     // A mask above the hot layer reads the stack below it
@@ -539,7 +539,12 @@ fn anchors_inside_a_content_stack_record_the_content_up_to_them() {
 
     // Readers: roughness reads the anchor inside the stack, metallic the one at its end
     for (c, anchor) in [(Channel::Roughness, mid_id), (Channel::Metallic, end_id)] {
-        let reader = add(&mut f, 0, fill(&[(c, Source::Anchor { anchor, channel: Channel::Height, ramp: Vec::new() })]), None);
+        let reader = add(
+            &mut f,
+            0,
+            fill(&[(c, Source::Anchor { anchor, channel: Channel::Height, ramp: Vec::new(), levels: Default::default(), transparent: false })]),
+            None,
+        );
         f.project.layer_mut(reader).unwrap().channels.retain(|x, _| *x == c);
     }
     let out = reference(&f, 0);

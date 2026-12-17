@@ -1185,7 +1185,12 @@ mod tests {
                     pixels.layer_mut(donor, Channel::BaseColor, (SIZE, SIZE)).set(x, y, &[gray, gray, gray, u16::MAX]);
                 }
             }
-            set_distance_map(&mut project, owner, &Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() }).unwrap();
+            set_distance_map(
+                &mut project,
+                owner,
+                &Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false },
+            )
+            .unwrap();
 
             check_project(&mut gpu, (&project, &pixels, owner), false, MIDDLE, Tolerance::NEIGHBOURHOOD, label);
         }
@@ -1232,7 +1237,10 @@ mod tests {
         let anchor = project.alloc_id();
         project.layers.get_mut(&owner).unwrap().content_effects.insert(0, Effect::new(anchor, EffectKind::Anchor));
         let reader = project.alloc_id();
-        let sources = BTreeMap::from([(Channel::BaseColor, Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() })]);
+        let sources = BTreeMap::from([(
+            Channel::BaseColor,
+            Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false },
+        )]);
         let mut layer = Layer::new(reader, "Reader", LayerKind::Fill(Fill { sources, ..Fill::default() }), &[Channel::BaseColor]);
         layer.channels.get_mut(&Channel::BaseColor).unwrap().mode = BlendMode::Multiply;
         project.insert_layer(0, layer, None, false).unwrap();

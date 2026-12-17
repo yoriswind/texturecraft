@@ -43,7 +43,7 @@ impl MicroDetails {
     /// The micro detail saved before Micro Details, anchor point `anchor`'s height at `amount` (0..1), as Micro Details on a `kind` generator (None for kinds without them): the anchor is the Micro Height, `amount` its intensity
     pub fn of_anchor(kind: GeneratorKind, anchor: LayerId, amount: f32) -> Option<MicroDetails> {
         let amount = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
-        let source = Source::Anchor { anchor, channel: Channel::Height, ramp: Vec::new() };
+        let source = Source::Anchor { anchor, channel: Channel::Height, ramp: Vec::new(), levels: Default::default(), transparent: false };
         let micro = MicroDetails {
             enabled: true,
             height: true,

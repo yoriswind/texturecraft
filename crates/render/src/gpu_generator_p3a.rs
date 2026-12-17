@@ -200,7 +200,7 @@ mod tests {
 
     /// The colour [`BELOW_ANCHOR`] recorded, as an input
     fn below_anchor() -> Source {
-        Source::Anchor { anchor: BELOW_ANCHOR, channel: Channel::BaseColor, ramp: Vec::new() }
+        Source::Anchor { anchor: BELOW_ANCHOR, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false }
     }
 
     /// A white layer over clouds with an anchor point, masked by `generator` blended `blend` at

@@ -189,6 +189,9 @@ fn prepare_filter(@builtin(global_invocation_id) id: vec3<u32>) {
         if flatten_start.z == 1u {
             result = vec3(bitcast<f32>(flatten_start.w));
         }
+        var coverage = 0.0;
+        let track_coverage = (flags & 0x08000000u) != 0u;
+        var parent_coverage: array<f32, FOLDER_LEVELS>;
         var parents: array<vec3<f32>, FOLDER_LEVELS>;
         var group_masks: array<f32, FOLDER_LEVELS>;
         var depth = 0u;
@@ -251,7 +254,7 @@ fn prepare_filter(@builtin(global_invocation_id) id: vec3<u32>) {
 
             if layer_index >= end {
                 if capture {
-                    prepared = vec4(result, 1.0);
+                    prepared = vec4(result, select(1.0, coverage, track_coverage));
                 }
                 phase = PREPARE_INPUTS;
                 continue;
@@ -267,6 +270,9 @@ fn prepare_filter(@builtin(global_invocation_id) id: vec3<u32>) {
                     depth -= 1u;
                     let weight = group_masks[depth] * bitcast<f32>(srgb[source.ids.z + channel]);
                     result = mix(parents[depth], result, weight);
+                    if track_coverage {
+                        coverage = mix(parent_coverage[depth], coverage, weight);
+                    }
                     layer_index++;
                     continue;
                 }
@@ -316,6 +322,7 @@ fn prepare_filter(@builtin(global_invocation_id) id: vec3<u32>) {
 
                 if composite_groups && source.ids.y == BEGIN_GROUP {
                     parents[depth] = result;
+                    if track_coverage { parent_coverage[depth] = coverage; }
                     group_masks[depth] = select(mask_value, 1.0, (source.ids.w & OPEN_GROUP) != 0u);
                     depth += 1u;
                     layer_index++;
@@ -357,6 +364,7 @@ fn prepare_filter(@builtin(global_invocation_id) id: vec3<u32>) {
                 let mode = u32(source.balance.z);
                 let weight = source.low.w * mask_value * select(content.a, 1.0, mode == 2u && content.a > 0.0);
                 if weight > 0.0 {
+                    if track_coverage { coverage += (1.0 - coverage) * weight; }
                     if color_channel {
                         result = mix(result, blend_rgb(mode, result, content.rgb), weight);
                     } else {

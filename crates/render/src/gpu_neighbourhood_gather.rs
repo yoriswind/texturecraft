@@ -1142,7 +1142,7 @@ mod tests {
             stack.retain(|&id| id != below);
             stack.insert(0, below);
 
-            let anchored = Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() };
+            let anchored = Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false };
             let (source, target) = if anchor_is_source { (anchored, colours.clone()) } else { (colours.clone(), anchored) };
             let layer = project.layers.get_mut(&owner).unwrap();
             for effect in layer.content_effects.iter_mut().filter(|effect| matches!(effect.kind, EffectKind::Filter(_))) {

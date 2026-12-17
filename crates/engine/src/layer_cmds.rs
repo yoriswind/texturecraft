@@ -647,6 +647,8 @@ fn fill_set(session: &mut Session, params: &Value) -> Result<Value> {
     }
 
     let source = fill_source_from(session, params, (target, channel), normal_format)?;
+    let current = fill_mut(session, target)?.sources.get(&channel).cloned();
+    let source = anchor_options(params, current.as_ref(), source)?;
 
     // A library alpha that became the source joins the project's images
     let library_alpha = match &source {
@@ -734,7 +736,10 @@ fn mask_fill_set(s: &mut Session, p: &Value, effect: LayerId) -> Result<Value> {
     refuse_gray_keys(p, "a mask fill")?;
 
     let current = mask_source_mut(s, effect)?.clone();
-    let (mut source, library_alpha) = gray_source(s, p, effect, &current)?;
+    let settings = p.get("anchorLevels").is_some() || p.get("anchorTransparent").is_some();
+    let has_source = ["anchor", "value", "color", "procedural", "image", "alpha"].iter().any(|key| p.get(key).is_some());
+    let (source, library_alpha) = if settings && !has_source { (current.clone(), None) } else { gray_source(s, p, effect, &current)? };
+    let mut source = anchor_options(p, Some(&current), Some(source))?.ok_or_else(|| bad(FILL_SET, "an anchor is required"))?;
 
     // Setting what the fill already reads adds no undo step
     if gray_source_is_current(s, Some(&current), Some(&source), library_alpha) {
@@ -750,6 +755,28 @@ fn mask_fill_set(s: &mut Session, p: &Value, effect: LayerId) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// Keep anchor settings when retargeting, and edit them through the normal fill undo path.
+fn anchor_options(params: &Value, current: Option<&Source>, source: Option<Source>) -> Result<Option<Source>> {
+    let edits = params.get("anchorLevels").is_some() || params.get("anchorTransparent").is_some();
+    let mut source = source.or_else(|| if edits { current.cloned() } else { None });
+    if let Some(Source::Anchor { levels, transparent, .. }) = &mut source {
+        if let Some(Source::Anchor { levels: old_levels, transparent: old_transparent, .. }) = current {
+            *levels = *old_levels;
+            *transparent = *old_transparent;
+        }
+        if let Some(settings) = params.get("anchorLevels") {
+            crate::mask_cmds::levels_from(FILL_SET, settings, levels)?;
+            levels.affects = None;
+        }
+        if let Some(value) = params.get("anchorTransparent") {
+            *transparent = value.as_bool().ok_or_else(|| bad(FILL_SET, "`anchorTransparent` must be a boolean"))?;
+        }
+    } else if edits {
+        return Err(bad(FILL_SET, "anchor settings require an anchor source"));
+    }
+    Ok(source)
 }
 
 /// `layer.fill.set {effect, input}`: the source of a filter effect's image input `id`, or its default gray back (`clear`)

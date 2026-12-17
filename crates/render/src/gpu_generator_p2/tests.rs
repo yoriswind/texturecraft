@@ -344,7 +344,7 @@ fn a_micro_height_read_from_an_anchor_matches_the_cpu() {
     let micro = MicroDetails {
         enabled: true,
         normal: false,
-        height_source: Some(Source::Anchor { anchor, channel: Channel::Height, ramp: Vec::new() }),
+        height_source: Some(Source::Anchor { anchor, channel: Channel::Height, ramp: Vec::new(), levels: Default::default(), transparent: false }),
         ..MicroDetails::defaults(GeneratorKind::Curvature).unwrap()
     };
     let mut mask = Mask::new(MaskBackground::Black);
@@ -371,7 +371,7 @@ fn anchor_reader(project: &mut Project, anchor: LayerId) -> Layer {
     let micro = MicroDetails::defaults(GeneratorKind::Curvature).map(|defaults| MicroDetails {
         enabled: true,
         normal: false,
-        height_source: Some(Source::Anchor { anchor, channel: Channel::Height, ramp: Vec::new() }),
+        height_source: Some(Source::Anchor { anchor, channel: Channel::Height, ramp: Vec::new(), levels: Default::default(), transparent: false }),
         ..defaults
     });
     let mut mask = Mask::new(MaskBackground::Black);

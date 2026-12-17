@@ -3544,7 +3544,10 @@ impl<'a, 'b> Texel<'a, 'b> {
             return (ch.default_value(), 0.0);
         }
 
-        let cover = if covers_all { 1.0 } else { self.cover(fill.sources.values(), projection, sampling, depth) };
+        let mut cover = if covers_all { 1.0 } else { self.cover(fill.sources.values(), projection, sampling, depth) };
+        if let Some(Source::Anchor { anchor, channel, transparent: true, .. }) = source {
+            cover *= self.anchored_coverage(*anchor, *channel);
+        }
         if let Some((name, normal_format)) = source.and_then(|source| self.image_read(source))
             && sampling.alpha_coverage
             && cover > 0.0
@@ -3617,6 +3620,30 @@ impl<'a, 'b> Texel<'a, 'b> {
         values.unwrap_or_else(|| channel.default_value())
     }
 
+    /// Coverage is independent of the value, including for black and signed zero.
+    fn anchored_coverage(&self, anchor: LayerId, channel: Channel) -> f32 {
+        self.anchors.iter().rev().find(|(id, ..)| *id == anchor).and_then(|(_, _, _, coverage)| coverage.get(channel.index()).copied()).unwrap_or(0.0)
+    }
+
+    fn remapped_anchor(&self, anchor: LayerId, channel: Channel, levels: &texturecraft_core::Levels, transparent: bool) -> [f32; 3] {
+        let mut value = self.anchored(anchor, channel);
+        if transparent {
+            let coverage = self.anchored_coverage(anchor, channel);
+            if coverage > 0.0 && coverage < 1.0 {
+                let background = channel.default_value();
+                value = std::array::from_fn(|i| (value[i] - background[i] * (1.0 - coverage)) / coverage);
+            }
+        }
+        if *levels == texturecraft_core::Levels::default() {
+            return value;
+        }
+        let kind = if self.is_mask_anchor(anchor) { ChannelKind::Scalar } else { channel.kind() };
+        match kind {
+            ChannelKind::Color => levels.apply_rgb(value),
+            kind => per_unit(kind, value, |v| levels.apply(v)),
+        }
+    }
+
     /// Whether anchor point `anchor` sits in a mask, where every channel holds the mask's gray.
     fn is_mask_anchor(&self, anchor: LayerId) -> bool {
         self.anchors.iter().rev().find(|(id, ..)| *id == anchor).is_some_and(|(_, _, mask, _)| *mask)
@@ -3639,8 +3666,8 @@ impl<'a, 'b> Texel<'a, 'b> {
         match source {
             Source::Uniform(value) => *value,
 
-            Source::Anchor { anchor, channel, ramp } if kind == ChannelKind::Color && !ramp.is_empty() => {
-                let value = self.anchored(*anchor, *channel);
+            Source::Anchor { anchor, channel, ramp, levels, transparent } if kind == ChannelKind::Color && !ramp.is_empty() => {
+                let value = self.remapped_anchor(*anchor, *channel, levels, *transparent);
 
                 // Signed values (height) span -1..1; a mask anchor's gray already spans 0..1 in every channel
                 let signed = channel.kind() == ChannelKind::Signed && !self.is_mask_anchor(*anchor);
@@ -3669,7 +3696,14 @@ impl<'a, 'b> Texel<'a, 'b> {
                 let name = self.tile_image(tiles);
                 self.image_value::<false>(name, *normal_format, projection, sampling, kind).0
             }
-            Source::Anchor { anchor, channel, .. } => self.anchor_value(*anchor, *channel, kind),
+            Source::Anchor { anchor, channel, levels, transparent, .. } => {
+                let value = self.remapped_anchor(*anchor, *channel, levels, *transparent);
+                if matches!(channel.kind(), ChannelKind::Color | ChannelKind::NormalMap) && matches!(kind, ChannelKind::Scalar | ChannelKind::Signed) {
+                    [lum(value); 3]
+                } else {
+                    value
+                }
+            }
         }
     }
 
@@ -4196,7 +4230,11 @@ impl<'a, 'b> Texel<'a, 'b> {
                         }
 
                         let fill = texel.source(source, projection, *sampling, ChannelKind::Scalar);
-                        let cover = if effect.covers_all { 1.0 } else { texel.cover(std::iter::once(source), projection, *sampling, effect.depth.as_deref()) };
+                        let mut cover =
+                            if effect.covers_all { 1.0 } else { texel.cover(std::iter::once(source), projection, *sampling, effect.depth.as_deref()) };
+                        if let Source::Anchor { anchor, channel, transparent: true, .. } = source {
+                            cover *= texel.anchored_coverage(*anchor, *channel);
+                        }
                         (fill, cover)
                     };
 
@@ -4297,7 +4335,9 @@ impl<'a, 'b> Texel<'a, 'b> {
                     self.coverage = parent_coverage;
                     if mask > 0.0 {
                         mix_group(acc, &inner, &node.chans, mask);
-                        cover_group(&mut self.coverage, &inner_coverage, &node.chans, mask);
+                        if self.inp.track_anchor_coverage {
+                            cover_group(&mut self.coverage, &inner_coverage, &node.chans, mask);
+                        }
                     }
                 }
                 Content::Fill { .. } | Content::Paint { .. } if mask > 0.0 => {
@@ -4311,7 +4351,9 @@ impl<'a, 'b> Texel<'a, 'b> {
                         for chan_plan in &node.chans {
                             if let Some((value, coverage)) = self.tape_content(&node.content, chan_plan) {
                                 apply(acc, chan_plan, value, coverage, mask);
-                                cover_channel(&mut self.coverage, chan_plan, coverage, mask);
+                                if self.inp.track_anchor_coverage {
+                                    cover_channel(&mut self.coverage, chan_plan, coverage, mask);
+                                }
                             }
                         }
                     }
@@ -4323,7 +4365,9 @@ impl<'a, 'b> Texel<'a, 'b> {
                                 for chan_plan in &node.chans {
                                     if let Some((value, coverage)) = self.content_to(&node.content, chan_plan, *cut) {
                                         apply(&mut cut_acc, chan_plan, value, coverage, mask);
-                                        cover_channel(&mut cut_coverage, chan_plan, coverage, mask);
+                                        if self.inp.track_anchor_coverage {
+                                            cover_channel(&mut cut_coverage, chan_plan, coverage, mask);
+                                        }
                                     }
                                 }
                                 (cut_acc, cut_coverage)
@@ -4358,7 +4402,9 @@ impl<'a, 'b> Texel<'a, 'b> {
             };
             if let Some((value, coverage)) = content {
                 apply(acc, chan_plan, value, coverage, mask);
-                cover_channel(&mut self.coverage, chan_plan, coverage, mask);
+                if self.inp.track_anchor_coverage {
+                    cover_channel(&mut self.coverage, chan_plan, coverage, mask);
+                }
             }
         }
     }
@@ -6815,7 +6861,7 @@ mod tests {
         mask.effects.push(Effect::new(
             fixture.project.alloc_id(),
             EffectKind::Fill {
-                source: Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() },
+                source: Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false },
                 projection: Projection::default(),
                 sampling: Default::default(),
             },
@@ -7851,7 +7897,7 @@ soft {soft:?}"
         let lower = fill_layer(&mut fixture.project, original_color, 0.5);
         let anchor = content_fx(&mut fixture, lower, EffectKind::Anchor);
         let upper = fill_layer(&mut fixture.project, original_color, 0.5);
-        let source = Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() };
+        let source = Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false };
 
         let matcher = ColorMatch { source_mode: SourceColorMode::Input, target_color, custom_variation: false, ..ColorMatch::LIBRARY };
         let effect_id = content_fx(&mut fixture, upper, EffectKind::Filter(Filter::ColorMatch(matcher)));
@@ -8015,7 +8061,22 @@ soft {soft:?}"
         f.project.insert_layer(0, Layer::new(layer, "Paint", LayerKind::Paint, &[Channel::BaseColor]), None, false).unwrap();
         let paint = content_fx(&mut f, layer, EffectKind::Paint);
         let anchor = content_fx(&mut f, layer, EffectKind::Anchor);
-        f.pixels.layer_mut(paint, Channel::BaseColor, (64, 64)).set(3, 3, &[0, 0, 0, u16::MAX]);
+        let data = f.pixels.layer_mut(paint, Channel::BaseColor, (64, 64));
+        data.set(3, 3, &[to_u16(0.5), to_u16(0.5), to_u16(0.5), u16::MAX]);
+        data.set(5, 3, &[0, 0, 0, u16::MAX]);
+        let reader = f.project.alloc_id();
+        let mut fill = Fill::default();
+        fill.sources.insert(
+            Channel::BaseColor,
+            Source::Anchor {
+                anchor,
+                channel: Channel::BaseColor,
+                ramp: Vec::new(),
+                levels: texturecraft_core::Levels { out_low: 0.1, out_high: 0.5, ..Default::default() },
+                transparent: true,
+            },
+        );
+        f.project.insert_layer(0, Layer::new(reader, "Reader", LayerKind::Fill(fill), &[Channel::BaseColor]), Some(layer), false).unwrap();
 
         let images = ImageStore::default();
         let inputs = inputs(&f, &images, None);
@@ -8026,10 +8087,20 @@ soft {soft:?}"
             let mut texel = Texel::new(&evaluation, x, y, (y * TILE + x) as usize, 0.0);
             let mut values = Channel::ALL.map(Channel::default_value);
             texel.eval(&nodes, &mut values);
-            texel.anchors.iter().find(|(id, ..)| *id == anchor).map(|(_, _, _, coverage)| coverage[Channel::BaseColor.index()])
+            texel
+                .anchors
+                .iter()
+                .find(|(id, ..)| *id == anchor)
+                .map(|(_, values, _, coverage)| (values[Channel::BaseColor.index()], coverage[Channel::BaseColor.index()]))
         };
-        assert!(sample(3, 3).is_some_and(|coverage| coverage > 0.99));
-        assert!(sample(4, 3).is_some_and(|coverage| coverage == 0.0));
+        let (painted, opaque) = sample(3, 3).unwrap();
+        let (empty, transparent) = sample(4, 3).unwrap();
+        assert!(close(painted, empty), "the recorded values match");
+        assert!(opaque > 0.99 && transparent == 0.0);
+        assert!(sample(5, 3).is_some_and(|(_, coverage)| coverage > 0.99), "black also has coverage");
+        let out = run(&f, None);
+        assert!(close(out.value(Channel::BaseColor, 3, 3), [0.3; 3]), "Levels remap the covered value");
+        assert!(close(out.value(Channel::BaseColor, 4, 3), [0.5; 3]), "empty texels retain the lower stack");
     }
 
     #[test]
@@ -8065,7 +8136,7 @@ soft {soft:?}"
         let anchor = content_fx(&mut f, low, EffectKind::Anchor);
         let top = fill_layer(&mut f.project, [1.0; 3], 0.5);
         let mut mask = Mask::new(MaskBackground::Black);
-        let source = Source::Anchor { anchor, channel: Channel::Height, ramp: Vec::new() };
+        let source = Source::Anchor { anchor, channel: Channel::Height, ramp: Vec::new(), levels: Default::default(), transparent: false };
         mask.effects.push(Effect::new(f.project.alloc_id(), EffectKind::Fill { source, projection: Projection::default(), sampling: Default::default() }));
         f.project.layer_mut(top).unwrap().mask = Some(mask.clone());
 
@@ -8087,7 +8158,7 @@ soft {soft:?}"
     fn anchor_reader(fixture: &mut Fixture, anchor: LayerId) -> LayerId {
         let top = fill_layer(&mut fixture.project, [1.0; 3], 0.5);
         let mut mask = Mask::new(MaskBackground::Black);
-        let source = Source::Anchor { anchor, channel: Channel::Roughness, ramp: Vec::new() };
+        let source = Source::Anchor { anchor, channel: Channel::Roughness, ramp: Vec::new(), levels: Default::default(), transparent: false };
         mask.effects
             .push(Effect::new(fixture.project.alloc_id(), EffectKind::Fill { source, projection: Projection::default(), sampling: Default::default() }));
         fixture.project.layer_mut(top).unwrap().mask = Some(mask);
@@ -8167,7 +8238,10 @@ soft {soft:?}"
         let anchor = content_fx(&mut fixture, low, EffectKind::Anchor);
         let reader = fixture.project.alloc_id();
         let mut read = Fill::default();
-        read.sources.insert(Channel::BaseColor, Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() });
+        read.sources.insert(
+            Channel::BaseColor,
+            Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false },
+        );
         let layer = Layer::new(reader, "Reader", LayerKind::Fill(read), &[Channel::BaseColor]);
         fixture.project.insert_layer(0, layer, None, false).unwrap();
         let before = run(&fixture, None);
@@ -8196,7 +8270,10 @@ soft {soft:?}"
         let anchor = content_fx(&mut fixture, low, EffectKind::Anchor);
         let reader = fixture.project.alloc_id();
         let mut read = Fill::default();
-        read.sources.insert(Channel::BaseColor, Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() });
+        read.sources.insert(
+            Channel::BaseColor,
+            Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false },
+        );
         let layer = Layer::new(reader, "Reader", LayerKind::Fill(read), &[Channel::BaseColor]);
         fixture.project.insert_layer(0, layer, None, false).unwrap();
         let uncut = run(&fixture, None).value(Channel::BaseColor, 5, 5);
@@ -9263,7 +9340,10 @@ soft {soft:?}"
         let anchor = content_fx(&mut f, low, EffectKind::Anchor);
         let id = f.project.alloc_id();
         let mut fill = Fill::default();
-        fill.sources.insert(Channel::Roughness, Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() });
+        fill.sources.insert(
+            Channel::Roughness,
+            Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false },
+        );
         f.project.insert_layer(0, Layer::new(id, "Top", LayerKind::Fill(fill), &[Channel::Roughness]), None, false).unwrap();
         let expect = texturecraft_core::lum([0.2, 0.4, 0.6]);
         assert!(close(run(&f, None).value(Channel::Roughness, 9, 9), [expect; 3]));
@@ -9280,10 +9360,16 @@ soft {soft:?}"
             let anchor = content_fx(&mut f, low, EffectKind::Anchor);
             let id = f.project.alloc_id();
             let mut fill = Fill::default();
-            fill.sources.insert(Channel::BaseColor, Source::Anchor { anchor, channel: Channel::BaseColor, ramp: RAMP.to_vec() });
+            fill.sources.insert(
+                Channel::BaseColor,
+                Source::Anchor { anchor, channel: Channel::BaseColor, ramp: RAMP.to_vec(), levels: Default::default(), transparent: false },
+            );
 
             // A scalar channel reading the same anchor with stops keeps reading its gray
-            fill.sources.insert(Channel::Roughness, Source::Anchor { anchor, channel: Channel::BaseColor, ramp: RAMP.to_vec() });
+            fill.sources.insert(
+                Channel::Roughness,
+                Source::Anchor { anchor, channel: Channel::BaseColor, ramp: RAMP.to_vec(), levels: Default::default(), transparent: false },
+            );
             fill.sources.insert(Channel::Metallic, Source::Uniform([0.3; 3]));
             let channels = [Channel::BaseColor, Channel::Roughness, Channel::Metallic];
             f.project.insert_layer(0, Layer::new(id, "Top", LayerKind::Fill(fill), &channels), None, false).unwrap();
@@ -9305,7 +9391,10 @@ soft {soft:?}"
             let anchor = content_fx(&mut f, low, EffectKind::Anchor);
             let id = f.project.alloc_id();
             let mut fill = Fill::default();
-            fill.sources.insert(Channel::BaseColor, Source::Anchor { anchor, channel: Channel::Height, ramp: RAMP.to_vec() });
+            fill.sources.insert(
+                Channel::BaseColor,
+                Source::Anchor { anchor, channel: Channel::Height, ramp: RAMP.to_vec(), levels: Default::default(), transparent: false },
+            );
             f.project.insert_layer(0, Layer::new(id, "Top", LayerKind::Fill(fill), &[Channel::BaseColor]), None, false).unwrap();
             let out = run(&f, None);
             assert!(close(out.value(Channel::BaseColor, 9, 9), want), "height {height}: {:?}", out.value(Channel::BaseColor, 9, 9));
@@ -9328,7 +9417,8 @@ soft {soft:?}"
                 f.project.layer_mut(low).unwrap().mask = Some(mask);
                 let id = f.project.alloc_id();
                 let mut fill = Fill::default();
-                fill.sources.insert(Channel::BaseColor, Source::Anchor { anchor, channel, ramp: RAMP.to_vec() });
+                fill.sources
+                    .insert(Channel::BaseColor, Source::Anchor { anchor, channel, ramp: RAMP.to_vec(), levels: Default::default(), transparent: false });
                 f.project.insert_layer(0, Layer::new(id, "Top", LayerKind::Fill(fill), &[Channel::BaseColor]), None, false).unwrap();
                 let out = run(&f, None);
 

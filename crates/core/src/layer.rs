@@ -730,10 +730,25 @@ pub enum Source {
         channel: Channel,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ramp: Vec<[f32; 3]>,
+        /// Optional Levels applied to the recorded value before a gradient map.
+        #[serde(default, skip_serializing_if = "anchor_levels_are_default")]
+        levels: Levels,
+        /// Use the recorded stack's coverage as the source's coverage.
+        #[serde(default, skip_serializing_if = "is_false")]
+        transparent: bool,
     },
 }
 
+fn anchor_levels_are_default(levels: &Levels) -> bool {
+    *levels == Levels::default()
+}
+
 impl Source {
+    /// Whether this source needs the recorded stack coverage.
+    pub fn uses_anchor_coverage(&self) -> bool {
+        matches!(self, Source::Anchor { transparent: true, .. })
+    }
+
     pub fn uniform_of(c: Channel) -> Source {
         Source::Uniform(c.default_value())
     }
@@ -2880,10 +2895,29 @@ mod tests {
     }
 
     #[test]
+    fn anchor_settings_round_trip_with_neutral_legacy_defaults() {
+        let legacy = serde_json::json!({"Anchor": {"anchor": 7, "channel": "BaseColor"}});
+        let source: Source = serde_json::from_value(legacy).unwrap();
+        let saved = serde_json::to_value(&source).unwrap();
+        assert!(saved["Anchor"].get("levels").is_none());
+        assert!(saved["Anchor"].get("transparent").is_none());
+        let adjusted = Source::Anchor {
+            anchor: LayerId(7),
+            channel: Channel::Height,
+            ramp: Vec::new(),
+            levels: Levels { out_low: 0.2, ..Default::default() },
+            transparent: true,
+        };
+        let reopened: Source = serde_json::from_value(serde_json::to_value(&adjusted).unwrap()).unwrap();
+        assert_eq!(reopened, adjusted);
+    }
+
+    #[test]
     fn gradient_map_stops_round_trip_and_sources_without_them_save_as_before() {
         let ramp = vec![[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
         let procedural = |ramp: Vec<[f32; 3]>| Source::Procedural { pattern: Procedural::new(ProceduralKind::Clouds), low: [0.25; 3], high: [0.75; 3], ramp };
-        let anchor = |ramp: Vec<[f32; 3]>| Source::Anchor { anchor: LayerId(7), channel: Channel::BaseColor, ramp };
+        let anchor =
+            |ramp: Vec<[f32; 3]>| Source::Anchor { anchor: LayerId(7), channel: Channel::BaseColor, ramp, levels: Default::default(), transparent: false };
         for source in [procedural(ramp.clone()), anchor(ramp.clone())] {
             let json = serde_json::to_value(&source).unwrap();
             assert!(json.to_string().contains("\"ramp\""), "{json}");
@@ -2933,7 +2967,7 @@ mod tests {
         let mut fill_layer = Layer::new(LayerId(1), "l", LayerKind::Paint, &[Channel::BaseColor]);
         assert!(!fill_layer.reads_anchor());
 
-        let source = Source::Anchor { anchor: LayerId(9), channel: Channel::Height, ramp: Vec::new() };
+        let source = Source::Anchor { anchor: LayerId(9), channel: Channel::Height, ramp: Vec::new(), levels: Default::default(), transparent: false };
         fill_layer.mask = Some(Mask {
             effects: vec![Effect::new(LayerId(2), EffectKind::Fill { source, projection: Projection::default(), sampling: Default::default() })],
             ..Mask::new(MaskBackground::Black)
@@ -2967,7 +3001,10 @@ mod tests {
         let defaults = MicroDetails::defaults(GeneratorKind::Curvature).unwrap();
 
         assert!(micro.enabled && micro.height, "{micro:?}");
-        assert_eq!(micro.height_source, Some(Source::Anchor { anchor: LayerId(9), channel: Channel::Height, ramp: Vec::new() }));
+        assert_eq!(
+            micro.height_source,
+            Some(Source::Anchor { anchor: LayerId(9), channel: Channel::Height, ramp: Vec::new(), levels: Default::default(), transparent: false })
+        );
         assert!(micro.height_intensity < defaults.height_intensity, "a weaker amount reads a gentler height");
         assert_eq!((micro.curvature_type, micro.ao_radius, micro.normal_source.clone()), (defaults.curvature_type, defaults.ao_radius, None));
         assert!(EffectKind::Generator(generator.clone()).reads(Some(LayerId(9))));

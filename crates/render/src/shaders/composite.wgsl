@@ -291,6 +291,10 @@ fn triplanar_weights(normal: vec3<f32>, sharpness: f32) -> vec3<f32> {
     return weights / (weights.x + weights.y + weights.z);
 }
 
+fn anchor_level_param(layer: Operation, index: u32) -> f32 {
+    return bitcast<f32>(srgb[u32(layer.high.w) + index]);
+}
+
 fn value(layer: Operation, uv: vec2<f32>, surface: Surface) -> vec3<f32> {
     if enable_anchor_reads && layer.ids.y == 15u {
         let pixel = vec2<u32>(uv * vec2<f32>(params.source.xy));
@@ -298,6 +302,26 @@ fn value(layer: Operation, uv: vec2<f32>, surface: Surface) -> vec3<f32> {
         if layer.ids.z != 0u {
             let captured = filter_value(layer.ids.z - 1u, pixel);
             color = select(color, captured.rgb, captured.a > 0.0);
+            if (layer.ids.w & 8u) != 0u && captured.a > 0.0 && captured.a < 1.0 {
+                color = (captured.rgb - layer.low.rgb * (1.0 - captured.a)) / captured.a;
+            }
+        }
+        if (layer.ids.w & 4u) != 0u {
+            let clamps = (layer.ids.w & 16u) != 0u;
+            let rgb = (layer.ids.w & 32u) != 0u;
+            for (var component = 0u; component < 3u; component++) {
+                var value = color[component];
+                if rgb && (layer.ids.w & (1u << (6u + component))) != 0u {
+                    let start = 5u + component * 5u;
+                    value = remap_levels(value, vec3(anchor_level_param(layer, start), anchor_level_param(layer, start + 1u), anchor_level_param(layer, start + 2u)),
+                        vec2(anchor_level_param(layer, start + 3u), anchor_level_param(layer, start + 4u)), clamps);
+                }
+                let signed = (layer.ids.w & 2u) != 0u;
+                let unit = select(value, value * 0.5 + 0.5, signed);
+                let mapped = remap_levels(unit, vec3(anchor_level_param(layer, 0u), anchor_level_param(layer, 1u), anchor_level_param(layer, 2u)),
+                    vec2(anchor_level_param(layer, 3u), anchor_level_param(layer, 4u)), clamps);
+                color[component] = select(mapped, mapped * 2.0 - 1.0, signed);
+            }
         }
         if layer.procedural.z > 0u {
             let lightness = luminance(color);
@@ -353,6 +377,19 @@ fn decal_alpha_image(word: u32, uv: vec2<f32>) -> u32 {
 
 // Sample either a placed fill with coverage or a plain UV value with full coverage
 fn fill_value(layer: Operation, uv: vec2<f32>, surface: Surface, raw: bool) -> vec4<f32> {
+    var result = projected_fill_value(layer, uv, surface, raw);
+    if enable_anchor_reads && layer.ids.y == 15u && (layer.ids.w & 8u) != 0u {
+        var coverage = 0.0;
+        if layer.ids.z != 0u {
+            let pixel = vec2<u32>(uv * vec2<f32>(params.source.xy));
+            coverage = filter_value(layer.ids.z - 1u, pixel).a;
+        }
+        result.a *= coverage;
+    }
+    return result;
+}
+
+fn projected_fill_value(layer: Operation, uv: vec2<f32>, surface: Surface, raw: bool) -> vec4<f32> {
     // Share one value call so inlining does not duplicate the pattern library
     var source = layer;
     var at = uv;

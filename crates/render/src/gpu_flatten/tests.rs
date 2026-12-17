@@ -188,13 +188,41 @@ fn a_layer_reading_an_anchor_point_flattens_on_the_gpu_as_on_the_cpu() {
     let anchor = project.alloc_id();
     project.layers.get_mut(&paint).unwrap().content_effects.push(Effect::new(anchor, EffectKind::Anchor));
     let reader = project.alloc_id();
-    let sources = BTreeMap::from([(Channel::BaseColor, Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() })]);
+    let sources = BTreeMap::from([(
+        Channel::BaseColor,
+        Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false },
+    )]);
     let mut layer = Layer::new(reader, "Reader", LayerKind::Fill(Fill { sources, ..Fill::default() }), &[Channel::BaseColor]);
     layer.channels.insert(Channel::BaseColor, ChannelBlend { mode: BlendMode::Multiply, opacity: 0.5 });
     project.insert_layer(0, layer, Some(paint), false).unwrap();
     ramp_mask(&mut project, &mut pixels, reader);
 
     assert_layer_matches(&mut gpu, (&project, &pixels), reader, "layer reading an anchor point");
+}
+
+#[test]
+fn an_anchor_with_levels_and_coverage_matches_the_cpu() {
+    let Some(mut gpu) = headless() else { return };
+    let mut project = project();
+    let mut pixels = PixelStore::default();
+    let paint = paint_layer(&mut project, &mut pixels, None);
+    let anchor = project.alloc_id();
+    project.layers.get_mut(&paint).unwrap().content_effects.push(Effect::new(anchor, EffectKind::Anchor));
+    let source = Source::Anchor {
+        anchor,
+        channel: Channel::BaseColor,
+        ramp: Vec::new(),
+        levels: texturecraft_core::Levels { out_low: 0.15, out_high: 0.8, ..Default::default() },
+        transparent: true,
+    };
+    let reader = Layer::new(
+        project.alloc_id(),
+        "Reader",
+        LayerKind::Fill(Fill { sources: BTreeMap::from([(Channel::BaseColor, source)]), ..Default::default() }),
+        &[Channel::BaseColor],
+    );
+    let reader = project.insert_layer(0, reader, Some(paint), false).unwrap();
+    assert_layer_matches(&mut gpu, (&project, &pixels), reader, "anchor Levels and coverage");
 }
 
 /// A dark fill lighting its own material (PBR Validate: a metal only with its own metal at Multiply half opacity
@@ -240,14 +268,20 @@ fn a_folder_reading_an_anchor_point_below_it_flattens_on_the_gpu_as_on_the_cpu()
     let anchor = project.alloc_id();
     project.layers.get_mut(&paint).unwrap().content_effects.push(Effect::new(anchor, EffectKind::Anchor));
     let folder = folder(&mut project, &mut pixels, Some((paint, false)));
-    let sources = BTreeMap::from([(Channel::BaseColor, Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() })]);
+    let sources = BTreeMap::from([(
+        Channel::BaseColor,
+        Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false },
+    )]);
     let mut reader = Layer::new(project.alloc_id(), "Reader", LayerKind::Fill(Fill { sources, ..Fill::default() }), &[Channel::BaseColor]);
     reader.channels.insert(Channel::BaseColor, ChannelBlend { mode: BlendMode::Multiply, opacity: 0.5 });
     let first = project.layers[&folder].children()[0];
     let reader = project.insert_layer(0, reader, Some(first), false).unwrap();
     let inner = project.alloc_id();
     project.layers.get_mut(&first).unwrap().content_effects.push(Effect::new(inner, EffectKind::Anchor));
-    let sources = BTreeMap::from([(Channel::BaseColor, Source::Anchor { anchor: inner, channel: Channel::BaseColor, ramp: Vec::new() })]);
+    let sources = BTreeMap::from([(
+        Channel::BaseColor,
+        Source::Anchor { anchor: inner, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false },
+    )]);
     let mut inside = Layer::new(project.alloc_id(), "Inside", LayerKind::Fill(Fill { sources, ..Fill::default() }), &[Channel::BaseColor]);
     inside.channels.insert(Channel::BaseColor, ChannelBlend { mode: BlendMode::Multiply, opacity: 0.5 });
     project.insert_layer(0, inside, Some(reader), false).unwrap();
@@ -421,7 +455,10 @@ fn a_layer_under_a_folder_with_a_disabled_anchor_mask_flattens_on_the_gpu_as_on_
     mask.effects.push(Effect::new(project.alloc_id(), EffectKind::Anchor));
     mask.enabled = false;
     project.layers.get_mut(&folder).unwrap().mask = Some(mask);
-    let sources = BTreeMap::from([(Channel::BaseColor, Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() })]);
+    let sources = BTreeMap::from([(
+        Channel::BaseColor,
+        Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false },
+    )]);
     let mut reader = Layer::new(project.alloc_id(), "Reader", LayerKind::Fill(Fill { sources, ..Fill::default() }), &[Channel::BaseColor]);
     reader.channels.insert(Channel::BaseColor, ChannelBlend { mode: BlendMode::Multiply, opacity: 0.5 });
     let reader = project.insert_layer(0, reader, Some(paint), false).unwrap();
@@ -480,7 +517,7 @@ fn a_folder_whose_mask_reads_the_stack_below_flattens_on_the_gpu_as_on_the_cpu()
     let folder = folder(&mut project, &mut pixels, Some((paint, false)));
     let mut mask = Mask::new(MaskBackground::Black);
     let read = EffectKind::Fill {
-        source: Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() },
+        source: Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false },
         projection: Default::default(),
         sampling: Default::default(),
     };
@@ -573,8 +610,8 @@ fn anchor_mask(project: &mut Project, pixels: &mut PixelStore, layer: LayerId) -
 /// A fill at Multiply half opacity reading anchor point `colour` in its colour and `rough` in its roughness
 fn anchor_reader(project: &mut Project, (colour, rough): (LayerId, LayerId)) -> Layer {
     let sources = BTreeMap::from([
-        (Channel::BaseColor, Source::Anchor { anchor: colour, channel: Channel::BaseColor, ramp: Vec::new() }),
-        (Channel::Roughness, Source::Anchor { anchor: rough, channel: Channel::Roughness, ramp: Vec::new() }),
+        (Channel::BaseColor, Source::Anchor { anchor: colour, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false }),
+        (Channel::Roughness, Source::Anchor { anchor: rough, channel: Channel::Roughness, ramp: Vec::new(), levels: Default::default(), transparent: false }),
     ]);
     let mut reader = Layer::new(project.alloc_id(), "Reader", LayerKind::Fill(Fill { sources, ..Fill::default() }), &[Channel::BaseColor, Channel::Roughness]);
     for channel in [Channel::BaseColor, Channel::Roughness] {

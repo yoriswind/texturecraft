@@ -360,7 +360,7 @@ pub(crate) fn anchor_source(s: &Session, cmd: &str, reader: LayerId, anchor: Lay
     let order: Vec<LayerId> = s.doc.project.walk(ts).into_iter().map(|(id, _)| id).collect();
     let pos = |id: LayerId| order.iter().position(|x| *x == id);
     match (pos(owner), pos(reader)) {
-        (Some(o), Some(r)) if o < r => Ok(Source::Anchor { anchor, channel, ramp: Vec::new() }),
+        (Some(o), Some(r)) if o < r => Ok(Source::Anchor { anchor, channel, ramp: Vec::new(), levels: Default::default(), transparent: false }),
         _ => Err(bad(cmd, "the anchor point must be on a layer below this one in the same texture set")),
     }
 }
@@ -1127,7 +1127,19 @@ pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value> {
             };
             let channel_param = channel_param(CMD, params, "anchorChannel")?;
             match u64p(params, "anchor").map(LayerId).or(current.filter(|_| channel_param.is_some())) {
-                Some(anchor) => Some(anchor_source(session, CMD, owner, anchor, channel_param.unwrap_or(channel))?),
+                Some(anchor) => {
+                    let mut updated = anchor_source(session, CMD, owner, anchor, channel_param.unwrap_or(channel))?;
+                    if let (
+                        Source::Anchor { levels, transparent, ramp, .. },
+                        Source::Anchor { levels: old_levels, transparent: old_transparent, ramp: old_ramp, .. },
+                    ) = (&mut updated, source)
+                    {
+                        *levels = *old_levels;
+                        *transparent = *old_transparent;
+                        *ramp = old_ramp.clone();
+                    }
+                    Some(updated)
+                }
                 None => None,
             }
         }

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use texturecraft_core::{FillSymmetry, Filter, LayerId, PreparedGradient, Project, Projection, Sampling, TileGrid, udim_at};
+use texturecraft_core::{EffectKind, FillSymmetry, Filter, LayerId, LayerKind, PreparedGradient, Project, Projection, Sampling, TileGrid, udim_at};
 use texturecraft_geom::glam::Vec2;
 
 use super::Inputs;
@@ -17,6 +17,8 @@ use crate::projector_view::ProjectorView;
 pub(super) struct EvaluationInputs<'a> {
     inputs: &'a Inputs<'a>,
     pub(super) tile_grid: Option<TileGrid>,
+    /// Only stacks with an opted-in source need independent coverage tracking.
+    pub(super) track_anchor_coverage: bool,
     pub(super) projectors: &'a ProjectorDepthCache,
     environment: OnceLock<EnvironmentSh>,
     instance_draws: OnceLock<HashMap<(usize, LayerId), usize>>,
@@ -37,6 +39,18 @@ impl<'a> EvaluationInputs<'a> {
         Self {
             inputs,
             tile_grid: inputs.tile_grid(),
+            track_anchor_coverage: inputs.project.layers.values().any(|layer| {
+                let fill = matches!(&layer.kind, LayerKind::Fill(fill) if fill.sources.values().any(|s| s.uses_anchor_coverage()));
+                fill || layer.content_effects.iter().chain(layer.mask.iter().flat_map(|m| &m.effects)).any(|effect| {
+                    let sources = match &effect.kind {
+                        EffectKind::Fill { source, .. } => source.uses_anchor_coverage(),
+                        EffectKind::Material(fill) => fill.sources.values().any(|s| s.uses_anchor_coverage()),
+                        EffectKind::Generator(generator) => generator.sources().any(|s| s.uses_anchor_coverage()),
+                        _ => false,
+                    };
+                    sources || effect.inputs.values().any(|s| s.uses_anchor_coverage())
+                })
+            }),
             projectors,
             environment: OnceLock::new(),
             instance_draws: OnceLock::new(),

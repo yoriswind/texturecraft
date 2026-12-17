@@ -30,7 +30,16 @@ fn source_json(source: &Source) -> Value {
         Source::Image { name, normal_format: NormalFormat::DirectX } => json!({ "image": name, "normalFormat": "directX" }),
         Source::ImageTiles { tiles, normal_format: NormalFormat::OpenGl } => json!({ "imageTiles": tiles }),
         Source::ImageTiles { tiles, normal_format: NormalFormat::DirectX } => json!({ "imageTiles": tiles, "normalFormat": "directX" }),
-        Source::Anchor { anchor, channel, ramp } => with_ramp(json!({ "anchor": anchor.0, "channel": channel.id() }), ramp),
+        Source::Anchor { anchor, channel, ramp, levels, transparent } => {
+            let mut out = with_ramp(json!({ "anchor": anchor.0, "channel": channel.id() }), ramp);
+            if *levels != texturecraft_core::Levels::default() {
+                out["anchorLevels"] = json!(levels);
+            }
+            if *transparent {
+                out["anchorTransparent"] = json!(true);
+            }
+            out
+        }
     }
 }
 

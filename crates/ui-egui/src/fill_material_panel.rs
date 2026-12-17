@@ -278,7 +278,26 @@ pub(crate) fn source_card(
         Source::Anchor { anchor, channel, .. } if slot_of == SourceSlot::Grayscale && !crate::dock::anchor_in_mask(app, anchor) => {
             anchor_channel_row(app, sheet, base, reader, channel);
         }
-        Source::Image { .. } | Source::ImageTiles { .. } | Source::Anchor { .. } => {}
+        Source::Anchor { levels, transparent, .. } => {
+            if sheet.fold(tr("Anchor settings"), None, false) {
+                let choices = [tr("Channel value"), tr("Source coverage")];
+                if let Some(choice) = sheet.switch(tr("Transparent regions"), &choices, usize::from(transparent)) {
+                    app.run("layer.fill.set", set(json!({"anchorTransparent": choice == 1})));
+                }
+                let mut curve = levels.combined();
+                let (edit, _) = sheet.embed(|ui| crate::levels_editor::levels_editor(ui, ("anchor_levels", fill_key(base), slot_of.key()), &[], &mut curve));
+                if let Some(merge) = edit {
+                    let mut params = set(json!({"anchorLevels": curve}));
+                    params["merge"] = json!(merge);
+                    app.run("layer.fill.set", params);
+                }
+                let mut clamp = levels.clamp;
+                if sheet.check(tr("Clamp"), &mut clamp) {
+                    app.run("layer.fill.set", set(json!({"anchorLevels": {"clamp": clamp}})));
+                }
+            }
+        }
+        Source::Image { .. } | Source::ImageTiles { .. } => {}
     }
     sheet.close_card();
 }

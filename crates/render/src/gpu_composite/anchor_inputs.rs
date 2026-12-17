@@ -6,6 +6,7 @@ pub(super) struct AnchorInputs {
     pub(super) reads: Vec<(u32, Channel)>,
     pub(super) draw_ranges: Vec<std::ops::Range<u32>>,
     pub(super) next: u32,
+    pub(super) coverage: bool,
 }
 
 impl AnchorInputs {

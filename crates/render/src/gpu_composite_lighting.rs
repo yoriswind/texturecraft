@@ -876,7 +876,10 @@ mod tests {
                 material.content_effects.push(Effect::new(anchor, EffectKind::Anchor));
             }
             if let Some(LayerKind::Fill(fill)) = lit_layer(project).map(|layer| &mut layer.kind) {
-                fill.sources.insert(Channel::Roughness, Source::Anchor { anchor, channel: Channel::Roughness, ramp: Vec::new() });
+                fill.sources.insert(
+                    Channel::Roughness,
+                    Source::Anchor { anchor, channel: Channel::Roughness, ramp: Vec::new(), levels: Default::default(), transparent: false },
+                );
             }
         };
         let (pixels, images) = (PixelStore::default(), ImageStore::default());

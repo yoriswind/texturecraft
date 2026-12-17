@@ -478,7 +478,7 @@ fn capture_project(project: &Project, ts: usize, anchor: LayerId) -> Result<Proj
         set.channels.push((Channel::Height, ChannelFormat::L16F));
     }
     let id = captured.alloc_id();
-    let source = Source::Anchor { anchor, channel: Channel::Height, ramp: Vec::new() };
+    let source = Source::Anchor { anchor, channel: Channel::Height, ramp: Vec::new(), levels: Default::default(), transparent: false };
     let fill = Fill { sources: BTreeMap::from([(Channel::Height, source)]), ..Fill::default() };
     let reader = Layer::new(id, "Micro anchor height", LayerKind::Fill(fill), &[Channel::Height]);
     captured.insert_layer(ts, reader, None, false).map_err(|_| "The micro anchor height reader does not fit the texture set.")?;

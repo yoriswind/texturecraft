@@ -406,7 +406,7 @@ impl FilterPlan {
             self.anchor_slots[read] = self.stages.len() as u32 + 1;
             self.stages.push(FilterStage {
                 layer,
-                preceding,
+                preceding: preceding | if inputs.coverage { 1 << 27 } else { 0 },
                 filter: None,
                 cell: 1,
                 anchor: material.map(|(first, cut)| (channel, first, cut)),

@@ -359,7 +359,7 @@ mod tests {
         let fill = Fill { sources: BTreeMap::from([(Channel::BaseColor, Source::Uniform([0.6, 0.3, 0.2]))]), ..Default::default() };
         let mut layer = Layer::new(owner, "Surface", LayerKind::Fill(fill), &channels);
         let mut mask = Mask::new(MaskBackground::Black);
-        let anchored = Source::Anchor { anchor: anchor_id, channel: Channel::Height, ramp: Vec::new() };
+        let anchored = Source::Anchor { anchor: anchor_id, channel: Channel::Height, ramp: Vec::new(), levels: Default::default(), transparent: false };
         mask.effects.push(effect(EffectKind::Fill { source: anchored, projection: Projection::default(), sampling: Sampling::SAVED_BEFORE }));
         let image = Source::Image { name: "Pattern".into(), normal_format: NormalFormat::default() };
         let projection = Projection::Uv { scale: [2.0, 1.0], rotation: 15.0, offset: [0.1, 0.0] };
@@ -603,7 +603,7 @@ mod tests {
 
             // A fill above reads the anchor's roughness, cut after the effects below it
             let reader = project.alloc_id();
-            let source = Source::Anchor { anchor: LayerId(950), channel: Channel::Roughness, ramp: Vec::new() };
+            let source = Source::Anchor { anchor: LayerId(950), channel: Channel::Roughness, ramp: Vec::new(), levels: Default::default(), transparent: false };
             let fill = Fill { sources: BTreeMap::from([(Channel::Roughness, source)]), ..Default::default() };
             project.insert_layer(0, Layer::new(reader, "Reader", LayerKind::Fill(fill), &[Channel::Roughness]), None, false).unwrap();
             (project, pixels, owner)
@@ -1180,7 +1180,8 @@ mod tests {
         };
         let contrast = effect(EffectKind::Filter(Filter::ContrastLuminosity { contrast: 0.4, luminosity: 0.05 }));
         let color = || Some(Source::Uniform([0.8, 0.3, 0.1]));
-        let anchored = || Some(Source::Anchor { anchor: BELOW_ANCHOR, channel: Channel::BaseColor, ramp: Vec::new() });
+        let anchored =
+            || Some(Source::Anchor { anchor: BELOW_ANCHOR, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false });
         let tiles = || {
             let tile = texturecraft_core::TileGenerator { amount: [6, 6], ..texturecraft_core::TileGenerator::default() };
             let pattern = texturecraft_core::Procedural {

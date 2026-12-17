@@ -827,12 +827,31 @@ fn source_operation(
 
         // One image per UV tile only where a fill reads it (`fill_source_operation`)
         Some(Source::ImageTiles { .. }) => return None,
-        Some(Source::Anchor { anchor, channel: read_channel, ramp }) => {
+        Some(Source::Anchor { anchor, channel: read_channel, ramp, levels, transparent }) => {
             let (reference, is_mask) = inputs.anchors.read(*anchor, *read_channel);
             let gray =
                 matches!(read_channel.kind(), ChannelKind::Color | ChannelKind::NormalMap) && matches!(channel, ChannelKind::Scalar | ChannelKind::Signed);
             op.ids = [0, ANCHOR_SOURCE, reference, u32::from(gray) | (u32::from(read_channel.kind() == ChannelKind::Signed && !is_mask) << 1)];
             op.low[..3].copy_from_slice(&read_channel.default_value());
+            if *transparent {
+                inputs.anchors.coverage = true;
+                op.ids[3] |= 1 << 3;
+            }
+            if *levels != texturecraft_core::Levels::default() && read_channel.kind() != ChannelKind::NormalMap {
+                op.ids[3] |= (1 << 2) | (u32::from(levels.clamp) << 4) | (u32::from(!is_mask && read_channel.kind() == ChannelKind::Color) << 5);
+                for (index, curve) in levels.rgb.iter().enumerate() {
+                    if *curve != texturecraft_core::LevelsCurve::default() {
+                        op.ids[3] |= 1 << (6 + index);
+                    }
+                }
+                let curves = [levels.combined(), levels.rgb[0], levels.rgb[1], levels.rgb[2]];
+                let words = curves.map(|c| [c.in_low, c.in_high, c.gamma, c.out_low, c.out_high]);
+                let offset = inputs.pack_params(words.as_flattened())?;
+                if offset >= 1 << 24 {
+                    return None;
+                }
+                op.high[3] = offset as f32;
+            }
             if channel == ChannelKind::Color && !ramp.is_empty() {
                 op.procedural[1..3].copy_from_slice(&inputs.pack_rgb(ramp)?);
             }
@@ -961,7 +980,7 @@ fn generator_operation(generator: &Generator, inputs: &mut ProceduralInputs, pat
 
     // A micro detail saved before Micro Details: its anchor's height times the amount
     if let Some((anchor, amount)) = generator.earlier_micro() {
-        let source = Source::Anchor { anchor, channel: Channel::Height, ramp: Vec::new() };
+        let source = Source::Anchor { anchor, channel: Channel::Height, ramp: Vec::new(), levels: Default::default(), transparent: false };
         let source = source_operation(Some(&source), &Projection::default(), Sampling::SAVED_BEFORE, [0.0; 3], ChannelKind::Signed, inputs)?;
         inputs.generator_sources.push(source);
         op.effects[2] = inputs.generator_sources.len() as u32;
@@ -1392,7 +1411,7 @@ mod procedural_tests {
         let folder = project.alloc_id();
         project.insert_layer(0, Layer::new(folder, "Folder", LayerKind::folder(), &channels), None, false).unwrap();
         let reader = project.alloc_id();
-        let source = Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() };
+        let source = Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false };
         let fill = Fill { sources: BTreeMap::from([(Channel::BaseColor, source)]), ..Fill::default() };
         let mut layer = Layer::new(reader, "Anchor reader", LayerKind::Fill(fill), &channels);
         layer.visible = false;
@@ -1420,7 +1439,7 @@ mod procedural_tests {
         mask.effects.push(Effect::new(
             mask_effect,
             EffectKind::Fill {
-                source: Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() },
+                source: Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false },
                 projection: Projection::default(),
                 sampling: Sampling::SAVED_BEFORE,
             },
@@ -1477,18 +1496,27 @@ mod procedural_tests {
         let owner = project.alloc_id();
         let source = BTreeMap::from([(
             Channel::BaseColor,
-            Source::Anchor { anchor: mask_anchor, channel: Channel::BaseColor, ramp: vec![[0.1, 0.15, 0.3], [0.8, 0.45, 0.2]] },
+            Source::Anchor {
+                anchor: mask_anchor,
+                channel: Channel::BaseColor,
+                ramp: vec![[0.1, 0.15, 0.3], [0.8, 0.45, 0.2]],
+                levels: Default::default(),
+                transparent: false,
+            },
         )]);
         let mut layer = Layer::new(owner, "Reader", LayerKind::Fill(Fill { sources: source, ..Fill::default() }), &channels);
         let mut mask = Mask::new(MaskBackground::Black);
         let mut generator = crate::gpu_composite::oracle::earlier_generator(GeneratorKind::AmbientOcclusion);
         generator.micro = MicroDetails::of_anchor(GeneratorKind::AmbientOcclusion, height_anchor, 0.8).map(Box::new);
-        generator.inputs.insert(BakedMap::AmbientOcclusion, Source::Anchor { anchor: mask_anchor, channel: Channel::BaseColor, ramp: Vec::new() });
+        generator.inputs.insert(
+            BakedMap::AmbientOcclusion,
+            Source::Anchor { anchor: mask_anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false },
+        );
         generator.global.blur = 0.7;
         mask.effects.push(Effect::new(project.alloc_id(), EffectKind::Generator(generator)));
 
         // P1: the section and light controls read anchors as their inputs too, as a gray and as a direction, and P2's texture slot
-        let anchored = Source::Anchor { anchor: mask_anchor, channel: Channel::BaseColor, ramp: Vec::new() };
+        let anchored = Source::Anchor { anchor: mask_anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false };
         let mut section = Generator::new(GeneratorKind::AmbientOcclusion);
         section.inputs.insert(BakedMap::AmbientOcclusion, anchored.clone());
         section.section = section.section.map(|section| texturecraft_core::SectionParameters { balance: 0.3, ..section });
@@ -1506,7 +1534,13 @@ mod procedural_tests {
         let mut mix_height = Effect::new(
             project.alloc_id(),
             EffectKind::Fill {
-                source: Source::Anchor { anchor: after_group_anchor, channel: Channel::Height, ramp: Vec::new() },
+                source: Source::Anchor {
+                    anchor: after_group_anchor,
+                    channel: Channel::Height,
+                    ramp: Vec::new(),
+                    levels: Default::default(),
+                    transparent: false,
+                },
                 projection: Projection::default(),
                 sampling: Sampling::SAVED_BEFORE,
             },
@@ -1603,7 +1637,9 @@ mod procedural_tests {
         let reader = project.alloc_id();
         let sources = [(Channel::Opacity, mask_anchor), (Channel::Roughness, content_anchor), (Channel::Metallic, material_anchor)]
             .into_iter()
-            .map(|(target, anchor)| (target, Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() }))
+            .map(|(target, anchor)| {
+                (target, Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new(), levels: Default::default(), transparent: false })
+            })
             .collect();
         project.insert_layer(0, Layer::new(reader, "Reader", LayerKind::Fill(Fill { sources, ..Default::default() }), &channels), None, false).unwrap();
 
@@ -2005,7 +2041,16 @@ mod procedural_tests {
         let micro = MicroDetails { enabled: true, ..MicroDetails::defaults(GeneratorKind::Curvature).unwrap() };
         let curvature = Generator { micro: Some(Box::new(micro.clone())), ..oracle::earlier_generator(GeneratorKind::Curvature) };
         assert!(gpu(&curvature), "Micro Details");
-        let anchored = MicroDetails { height_source: Some(Source::Anchor { anchor: LayerId(7), channel: Channel::Height, ramp: Vec::new() }), ..micro };
+        let anchored = MicroDetails {
+            height_source: Some(Source::Anchor {
+                anchor: LayerId(7),
+                channel: Channel::Height,
+                ramp: Vec::new(),
+                levels: Default::default(),
+                transparent: false,
+            }),
+            ..micro
+        };
         assert!(gpu(&Generator { micro: Some(Box::new(anchored)), ..curvature.clone() }), "a micro height from an anchor point");
         assert!(gpu(&oracle::earlier_generator(GeneratorKind::Curvature)), "the bake's own detail sizes after micro curvature's");
     }

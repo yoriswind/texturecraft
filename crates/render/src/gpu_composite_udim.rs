@@ -872,7 +872,7 @@ mod tests {
             let mut mask = Mask::new(MaskBackground::Black);
             let anchored = MicroDetails {
                 height: true,
-                height_source: Some(Source::Anchor { anchor, channel: Channel::Height, ramp: Vec::new() }),
+                height_source: Some(Source::Anchor { anchor, channel: Channel::Height, ramp: Vec::new(), levels: Default::default(), transparent: false }),
                 ..micro(GeneratorKind::Dirt)
             };
             let mut dirt = Effect::new(
