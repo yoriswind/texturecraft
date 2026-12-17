@@ -363,6 +363,7 @@ pub struct NewProject {
     /// Use UV Tile workflow: Some(true) makes UV tile (UDIM) texture sets; otherwise each set paints tile 1001.
     pub uv_tiles: Option<bool>,
     /// Create a separate texture set for each source material and UV tile.
+    #[serde(default)]
     pub separate_uv_tiles: bool,
     /// Project template name (built-in or the user's).
     #[serde(default = "default_template")]
