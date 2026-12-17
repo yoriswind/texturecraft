@@ -362,7 +362,7 @@ fn the_toolbar_path_list_hides_a_stored_path_and_undo_restores_it() {
 
     toolbar_click(&mut h, "Paths");
     h.run_steps(2);
-    h.get_by_label("Hide path").click();
+    h.get_by_label("Hide path in Paths menu").click();
     h.run_steps(2);
     assert!(h.state().session.paths(effect).unwrap()[0].hidden);
     assert_eq!(h.state().session.history_labels().len(), before + 1);
