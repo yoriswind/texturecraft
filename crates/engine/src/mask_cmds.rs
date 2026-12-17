@@ -317,6 +317,9 @@ fn push_effect_in(
             (false, MaskOwner::Shared) => s.doc.project.mask_owner(id),
         };
         let layer = s.doc.project.layer_mut(id)?;
+        if content && matches!(layer.kind, texturecraft_core::LayerKind::Adjustment) && !kind.supports_adjustment() {
+            return Err(bad("effect.add", "adjustment layers currently support only point inversion"));
+        }
         let background = if matches!(kind, EffectKind::Generator(_) | EffectKind::Fill { .. } | EffectKind::ColorSelection(_)) {
             MaskBackground::Black
         } else {
@@ -1167,6 +1170,13 @@ pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value> {
         Some(kind) => swapped_generator_kind(session, effect, kind)?,
         None => None,
     };
+    if !on_mask
+        && current_effect
+            .is_some_and(|(owner, _)| session.doc.project.layer(owner).is_ok_and(|layer| matches!(layer.kind, texturecraft_core::LayerKind::Adjustment)))
+        && (swapped_generator.is_some() || swapped.as_ref().is_some_and(|(kind, _)| !kind.supports_adjustment()))
+    {
+        return Err(bad(CMD, "adjustment layers currently support only point inversion"));
+    }
 
     let mesh = session.mesh.clone();
     session.edit("Edit effect", |session| {

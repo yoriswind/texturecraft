@@ -318,6 +318,8 @@ enum Content<'a> {
         covers_all: bool,
     },
     Group(Vec<Node<'a>>),
+    /// Effects operate on the incoming material rather than on a layer's own pixels.
+    Adjustment,
 }
 
 struct EffectPlan<'a> {
@@ -3008,6 +3010,7 @@ fn plan_content<'a>(
         .collect::<Vec<_>>();
     let content = match &layer.kind {
         LayerKind::Paint => Content::Paint { preview: previews(inp, PaintTarget::Layer(layer.id)) },
+        LayerKind::Adjustment => Content::Adjustment,
         LayerKind::Fill(fill) => {
             let (depth, covers_all) = fill_coverage(inp, &fill.projection, fill.sampling);
             let projection = (!place.offset.is_none()).then(|| Box::new(place.offset.apply(&fill.projection)));
@@ -4262,6 +4265,18 @@ impl<'a, 'b> Texel<'a, 'b> {
             }
             let mask = self.tape_mask(node);
             match &node.content {
+                Content::Adjustment if mask > 0.0 => {
+                    for channel in &node.chans {
+                        let Some(value) = acc.get(channel.ch).copied() else { continue };
+                        let mut adjusted = value;
+                        for effect in &channel.effects {
+                            (adjusted, _) = self.content_effect(effect, channel, adjusted, 1.0);
+                        }
+                        if let Some(slot) = acc.get_mut(channel.ch) {
+                            *slot = mix3(value, adjusted, channel.opacity * mask);
+                        }
+                    }
+                }
                 // Masked-out groups still run when they record anchors or hold the stop layer
                 Content::Group(children) if mask > 0.0 || node.has_anchor || self.stop.is_some() => {
                     let mut inner = *acc;
@@ -4494,7 +4509,7 @@ impl<'a, 'b> Texel<'a, 'b> {
                         self.fill_place_texel(FillPlace { fill, projection, depth: depth.as_deref(), covers_all: *covers_all }, source, ch)
                     }
                     Content::Paint { preview } => self.painted(chan_plan.data.as_deref(), chan_plan, *preview),
-                    Content::Group(_) => return None,
+                    Content::Group(_) | Content::Adjustment => return None,
                 };
                 (value, coverage, 0)
             }
@@ -7264,6 +7279,46 @@ soft {soft:?}"
         let eid = f.project.alloc_id();
         f.project.layer_mut(id).unwrap().content_effects.push(Effect::new(eid, kind));
         eid
+    }
+
+    #[test]
+    fn adjustment_inverts_only_the_lower_material_and_respects_visibility() {
+        let mut f = fixture();
+        let bottom = fill_layer(&mut f.project, [0.8, 0.2, 0.1], 0.2);
+        let adjustment = f.project.alloc_id();
+        let mut layer = Layer::new(adjustment, "Invert", LayerKind::Adjustment, &[Channel::BaseColor]);
+        layer.channels.get_mut(&Channel::BaseColor).unwrap().opacity = 0.25;
+        f.project.insert_layer(0, layer, Some(bottom), false).unwrap();
+        content_fx(&mut f, adjustment, EffectKind::Filter(Filter::Invert));
+        let out = run(&f, None);
+        assert!(close(out.value(Channel::BaseColor, 5, 5), [0.65, 0.35, 0.3]));
+        assert!(close(out.value(Channel::Roughness, 5, 5), [0.2; 3]));
+
+        let top = fill_layer(&mut f.project, [0.0, 0.0, 1.0], 0.7);
+        assert!(close(run(&f, None).value(Channel::BaseColor, 5, 5), [0.0, 0.0, 1.0]));
+        f.project.layer_mut(top).unwrap().visible = false;
+        f.project.layer_mut(adjustment).unwrap().visible = false;
+        assert!(close(run(&f, None).value(Channel::BaseColor, 5, 5), [0.8, 0.2, 0.1]));
+    }
+
+    #[test]
+    fn nested_adjustment_uses_incoming_material_and_respects_masks() {
+        use texturecraft_core::{Mask, MaskBackground};
+
+        let mut f = fixture();
+        fill_layer(&mut f.project, [1.0, 0.0, 0.0], 0.2);
+        let group = f.project.alloc_id();
+        let mut folder = Layer::new(group, "Folder", LayerKind::folder(), &[Channel::BaseColor]);
+        folder.channels.get_mut(&Channel::BaseColor).unwrap().opacity = 0.5;
+        f.project.insert_layer(0, folder, None, false).unwrap();
+        let adjustment = f.project.alloc_id();
+        let mut layer = Layer::new(adjustment, "Invert", LayerKind::Adjustment, &[Channel::BaseColor]);
+        layer.mask = Some(Mask::new(MaskBackground::White));
+        f.project.insert_layer(0, layer, Some(group), true).unwrap();
+        content_fx(&mut f, adjustment, EffectKind::Filter(Filter::Invert));
+        assert!(close(run(&f, None).value(Channel::BaseColor, 5, 5), [0.5; 3]));
+        f.project.layer_mut(adjustment).unwrap().mask.as_mut().unwrap().background = MaskBackground::Black;
+        assert!(close(run(&f, None).value(Channel::BaseColor, 5, 5), [1.0, 0.0, 0.0]));
     }
 
     #[test]

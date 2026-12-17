@@ -91,6 +91,9 @@ fn paste(session: &mut Session, params: &Value) -> Result<Value> {
     // An instance's content and (unless it has its own) mask belong to its source
     let owner = if content { session.doc.project.content_layer(layer).map_or(layer, |source| source.id) } else { session.doc.project.mask_owner(layer) };
     let owner_layer = session.doc.project.layer(owner)?;
+    if content && matches!(owner_layer.kind, texturecraft_core::LayerKind::Adjustment) && !effect.kind.supports_adjustment() {
+        return Err(bad(CMD, "adjustment layers currently support only point inversion"));
+    }
     if content && owner_layer.is_group() {
         return Err(EngineError::Other(format!("\"{}\" is a folder: content effects go on paint and fill layers", owner_layer.name)));
     }

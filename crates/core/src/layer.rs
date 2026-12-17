@@ -174,6 +174,8 @@ pub enum LayerKind {
     Paint,
     /// A procedural or uniform material applied everywhere (shaped by the mask).
     Fill(Fill),
+    /// Filters the material accumulated below this layer in its current stack.
+    Adjustment,
     /// A folder of layers, bottom → top.
     Group {
         children: Vec<LayerId>,
@@ -201,6 +203,7 @@ impl LayerKind {
         match self {
             LayerKind::Paint => "paint",
             LayerKind::Fill(_) => "fill",
+            LayerKind::Adjustment => "adjustment",
             LayerKind::Group { .. } => "group",
             LayerKind::Instance { .. } => "instance",
         }
@@ -2337,6 +2340,11 @@ fn is_saved_compare_hardness(hardness: &f32) -> bool {
 }
 
 impl EffectKind {
+    /// Point filters currently evaluated against the incoming adjustment material.
+    pub fn supports_adjustment(&self) -> bool {
+        matches!(self, Self::Filter(Filter::Invert | Filter::InvertOff))
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             EffectKind::Paint => "Paint",
@@ -2443,7 +2451,9 @@ impl Layer {
 
     /// Whether the layer's result depends on the stack below it: it reads an anchor point, or its mask compares channels of the stack
     pub fn reads_stack(&self) -> bool {
-        self.reads_anchor() || self.mask.iter().flat_map(|mask| mask.effects.iter()).any(|effect| effect.visible && effect.kind.reads_stack())
+        matches!(self.kind, LayerKind::Adjustment)
+            || self.reads_anchor()
+            || self.mask.iter().flat_map(|mask| mask.effects.iter()).any(|effect| effect.visible && effect.kind.reads_stack())
     }
 }
 

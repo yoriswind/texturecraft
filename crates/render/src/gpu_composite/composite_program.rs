@@ -627,6 +627,9 @@ impl CompositeProgram {
             }
 
             let Some(layer) = project.content_layer(id) else { continue };
+            if matches!(layer.kind, LayerKind::Adjustment) {
+                return Err("Adjustment layers use CPU compositing.");
+            }
             let geometry_mask = geometry.register(inherited_geometry, own.geometry_mask.as_deref());
             let mask = project.layers.get(&project.mask_owner(id)).and_then(|owner| owner.mask.as_ref()).filter(|m| m.enabled);
             let reads_below_cut = |effect: &Effect| effect.visible && (effect.reads(None) || effect.kind.reads_stack());

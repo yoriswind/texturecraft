@@ -967,6 +967,14 @@ impl Project {
             return Err(CoreError::Invalid(format!("project format {} is newer than this TextureCraft supports ({FORMAT_VERSION})", self.format_version)));
         }
 
+        if self
+            .layers
+            .values()
+            .any(|layer| matches!(layer.kind, LayerKind::Adjustment) && layer.content_effects.iter().any(|effect| !effect.kind.supports_adjustment()))
+        {
+            return Err(CoreError::Invalid("adjustment layers currently support only point inversion".into()));
+        }
+
         if let Some(t) = self.texture_sets.iter().find(|t| !t.uv_tiles.is_empty() && (t.tile_grid().is_none() || !t.uv_tiles.is_sorted_by(|a, b| a < b))) {
             return Err(CoreError::Invalid(format!("texture set \"{}\" has invalid UV tiles {:?}", t.name, t.uv_tiles)));
         }

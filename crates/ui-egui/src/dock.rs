@@ -659,6 +659,7 @@ fn layer_row(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, depth: usize
         let kind = tr(match &layer.kind {
             LayerKind::Paint => "Paint layer",
             LayerKind::Fill(_) => "Fill layer",
+            LayerKind::Adjustment => "Adjustment layer",
             LayerKind::Group { .. } => "Folder",
             LayerKind::Instance { .. } => "Instance",
         });
@@ -827,6 +828,9 @@ fn content_glyph(p: &egui::Painter, tk: &Tokens, thumb: Rect, layer: &Layer) {
         }
         LayerKind::Paint => {
             p.text(thumb.center(), egui::Align2::CENTER_CENTER, ic::PAINT_BRUSH, egui::FontId::proportional(thumb.width() * 0.45), tk.text_dim);
+        }
+        LayerKind::Adjustment => {
+            p.text(thumb.center(), egui::Align2::CENTER_CENTER, ic::SLIDERS_HORIZONTAL, egui::FontId::proportional(thumb.width() * 0.45), tk.text_dim);
         }
         LayerKind::Group { .. } => {
             p.text(thumb.center(), egui::Align2::CENTER_CENTER, ic::FOLDER_SIMPLE, egui::FontId::proportional(thumb.width() * 0.5), tk.text);

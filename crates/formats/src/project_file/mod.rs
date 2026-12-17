@@ -25,7 +25,7 @@ use std::io::{Cursor, Read, Seek, Write};
 use std::sync::Arc;
 
 use texturecraft_compose::{BakedMaps, PixelStore};
-use texturecraft_core::{BakePaintTarget, BakedMap, FORMAT_VERSION, LayerId, Project, TANGENT_BENT_NORMAL_VERSION};
+use texturecraft_core::{BakePaintTarget, BakedMap, FORMAT_VERSION, LayerId, LayerKind, Project, TANGENT_BENT_NORMAL_VERSION};
 use texturecraft_geom::glam::Vec2;
 use texturecraft_texel::{TILE_AREA, TileImage};
 use zip::write::SimpleFileOptions;
@@ -227,6 +227,9 @@ fn write_baked(w: &mut dyn Write, res: u32, h: u32, comps: usize, data: &[f32]) 
 /// The zip entries of a project file, in file order. Bodies run later, possibly on other threads.
 fn entries(project_file: &ProjectFile<impl Borrow<Vec<u8>>, impl Borrow<Vec<u8>>>) -> Result<Vec<Entry<'_>>> {
     project_file.validate_mesh_uvs()?;
+    if project_file.project.layers.values().any(|layer| matches!(layer.kind, LayerKind::Adjustment)) {
+        return Err(FormatError::Invalid("Adjustment layers require an assigned archive format version.".into()));
+    }
 
     let deflate = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).large_file(true);
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
