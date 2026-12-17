@@ -7300,12 +7300,14 @@ soft {soft:?}"
     fn nested_folder_backdrop_response_cannot_recover_child_coverage() {
         let render = |multiply: bool| {
             let mut f = fixture();
-            let base = fill_layer(&mut f.project, [0.0; 3], 0.2);
-            let LayerKind::Fill(fill) = &mut f.project.layer_mut(base).unwrap().kind else { unreachable!() };
+            let id = f.project.alloc_id();
+            let mut fill = Fill::default();
             fill.sources.insert(
                 Channel::BaseColor,
                 Source::Procedural { pattern: Procedural::new(ProceduralKind::Checker), low: [0.1; 3], high: [0.9; 3], ramp: Vec::new() },
             );
+            let layer = Layer::new(id, "Backdrop", LayerKind::Fill(fill), &[Channel::BaseColor]);
+            f.project.insert_layer(0, layer, None, false).unwrap();
             let backdrop = run(&f, None);
             let folder = |f: &mut Fixture, parent| {
                 let id = f.project.alloc_id();
