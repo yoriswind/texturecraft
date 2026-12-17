@@ -5055,7 +5055,7 @@ pub fn composite_linear_tiles(
 fn evaluate_tiles<T: Copy + Default + Send + Sync>(
     inp: &mut EvaluationInputs,
     tiles: &[(u32, u32)],
-    mut below: Option<&mut BelowCache>,
+    below: Option<&mut BelowCache>,
     cancelled: impl Fn() -> bool,
     encode: impl Fn([f32; 3], &Lane, &mut [T]) + Sync,
     mut consume: impl FnMut((u32, u32), &[Channel], Vec<Option<Arc<Vec<T>>>>),
@@ -5066,6 +5066,9 @@ fn evaluate_tiles<T: Copy + Default + Send + Sync>(
         prepare_generators(inp, None);
     }
 
+    // The ordinary split tape does not represent effects on a folder's
+    // child composite. Leave that cache available for the ordinary stack.
+    let mut below = below.filter(|_| inp.private_folders.is_empty());
     let split = below.as_deref_mut().and_then(|b| b.prepare(inp));
 
     // Avoid caching tiles that would immediately evict each other
@@ -7561,6 +7564,8 @@ soft {soft:?}"
         };
         let roughness = add_folder(Channel::Roughness, 0.2, Filter::Invert)?;
         let metallic = add_folder(Channel::Metallic, 0.3, Filter::Posterize { levels: 2.0, alpha: false })?;
+        let hot = f.project.alloc_id();
+        f.project.insert_layer(0, Layer::new(hot, "Hot", LayerKind::Paint, &[Channel::BaseColor]), None, false).map_err(|_| "hot layer")?;
         let legacy = try_private_folders(&f, &[])?;
         let only_roughness = try_private_folder(&f, roughness)?;
         let only_metallic = try_private_folder(&f, metallic)?;
@@ -7571,6 +7576,29 @@ soft {soft:?}"
             assert_eq!(value(other, channel), value(&legacy, channel));
             assert_eq!(value(&both, channel), value(own, channel));
         }
+
+        let mut cache = BelowCache::default();
+        cache.budget = Some(8 * 1024 * 1024);
+        cache.set_hot(Some(hot));
+        let tiles = all_tiles(f.gbuf.width, f.gbuf.height);
+        let channels = f.project.texture_sets[0].channel_list();
+        let images = ImageStore::default();
+        let input = inputs(&f, &images, None);
+        let mut cached = Composite::new(&channels, f.gbuf.width);
+        composite_tiles_cached(&input, &mut cached, &tiles, Some(&mut cache));
+        assert_eq!(cached, legacy);
+        assert!(!cache.is_empty(), "warm the ordinary split cache before opting in");
+        let cached_bytes = cache.bytes();
+
+        let selected = [roughness, metallic];
+        let projectors = ProjectorDepthCache::default();
+        let mut private = EvaluationInputs::new(&input, &projectors);
+        private.private_folders = &selected;
+        composite_evaluation_tiles(&mut private, &mut cached, &tiles, Some(&mut cache));
+        assert_eq!(cached, both, "the ordinary cached prefix would hide the opted-in effects");
+        assert_eq!(cache.bytes(), cached_bytes);
+        composite_tiles_cached(&input, &mut cached, &tiles, Some(&mut cache));
+        assert_eq!(cached, legacy, "the same ordinary prefix remains reusable after private evaluation");
         Ok(())
     }
 
