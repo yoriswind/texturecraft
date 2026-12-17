@@ -30,8 +30,8 @@ pub(super) struct EvaluationInputs<'a> {
     field_geometry: OnceLock<u64>,
     /// The project is the session's own stack as the viewport composites it, not one cut down (a histogram's, a thumbnail's, a solo layer's)
     session_stack: bool,
-    /// Explicitly selected by the validated private fixture. Ordinary evaluation leaves this empty.
-    pub(super) private_folders: &'a [LayerId],
+    /// Folder occurrences with an explicit authored content stack.
+    pub(super) private_folders: Vec<LayerId>,
 }
 
 impl<'a> EvaluationInputs<'a> {
@@ -50,7 +50,19 @@ impl<'a> EvaluationInputs<'a> {
             gradients: Mutex::default(),
             field_geometry: OnceLock::new(),
             session_stack: false,
-            private_folders: &[],
+            private_folders: inputs
+                .project
+                .texture_sets
+                .get(inputs.ts)
+                .into_iter()
+                .flat_map(|set| &set.stack)
+                .copied()
+                .filter(|id| {
+                    inputs.project.layers.get(id).is_some_and(|layer| {
+                        layer.is_group() && layer.visible && layer.authored_folder_content && layer.content_effects.iter().any(|effect| effect.visible)
+                    })
+                })
+                .collect(),
         }
     }
 

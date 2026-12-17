@@ -305,6 +305,9 @@ impl Session {
     }
 
     pub fn from_project_file(project_file: ProjectFile) -> Result<Session> {
+        if project_file.project.has_authored_folder_content() {
+            return Err(EngineError::Other("Folder content effects require an archive version that supports them.".into()));
+        }
         if project_file.project.has_authored_content_generators() {
             return Err(EngineError::Other("Content generators require an archive version that supports them.".into()));
         }

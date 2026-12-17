@@ -1,7 +1,7 @@
 //! Content effects, HSL and anchor points through engine commands.
 
 use serde_json::{Value, json};
-use texturecraft_engine::core::{Channel, EffectKind, LayerId, Projection, Source};
+use texturecraft_engine::core::{Channel, Effect, EffectKind, Filter, LayerId, Projection, Source};
 use texturecraft_engine::geom::primitives;
 use texturecraft_engine::{Session, StackTarget, execute};
 
@@ -27,6 +27,39 @@ fn close(color: [f32; 3], expected: [f32; 3]) -> bool {
 
 fn id(reply: Value, key: &str) -> u64 {
     reply[key].as_u64().unwrap()
+}
+
+#[test]
+fn authored_folder_uses_normal_cpu_evaluation_but_refuses_the_current_archive() {
+    let mut s = session();
+    let folder = LayerId(id(execute(&mut s, "layer.add.group", &Value::Null).unwrap(), "layer"));
+    let child = LayerId(id(execute(&mut s, "layer.add.fill", &json!({"roughness": 0.2})).unwrap(), "layer"));
+    assert!(close(center(&mut s, Channel::Roughness), [0.2; 3]));
+
+    s.edit("Stage authored folder effect", |s| {
+        let effect = Effect::new(s.doc.project.alloc_id(), EffectKind::Filter(Filter::Invert));
+        let folder = s.doc.project.layer_mut(folder)?;
+        folder.authored_folder_content = true;
+        folder.content_effects.push(effect);
+        Ok(())
+    })
+    .unwrap();
+    assert!(close(center(&mut s, Channel::Roughness), [0.8; 3]));
+    let history = s.history_labels();
+    assert!(
+        s.edit("Invalid folder marker", |s| {
+            s.doc.project.layer_mut(child)?.authored_folder_content = true;
+            Ok(())
+        })
+        .is_err()
+    );
+    assert!(!s.doc.project.layer(child).unwrap().authored_folder_content);
+    assert_eq!(s.history_labels(), history);
+    assert!(s.to_project_bytes().is_err());
+    assert!(Session::from_project_file(s.project_file()).is_err());
+
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    assert!(close(center(&mut s, Channel::Roughness), [0.2; 3]));
 }
 
 #[test]

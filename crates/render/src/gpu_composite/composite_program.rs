@@ -632,6 +632,9 @@ impl CompositeProgram {
             let reads_below_cut = |effect: &Effect| effect.visible && (effect.reads(None) || effect.kind.reads_stack());
             let mask_reads_below_cut = || first_layer != 0 && mask.is_some_and(|mask| mask.effects.iter().any(reads_below_cut));
             if let LayerKind::Group { children, contents, .. } = &layer.kind {
+                if layer.authored_folder_content && layer.content_effects.iter().any(|effect| effect.visible) {
+                    return Err("Authored folder content effects require CPU compositing.");
+                }
                 if depth > texturecraft_core::project::MAX_DEPTH {
                     continue;
                 }

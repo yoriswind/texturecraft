@@ -118,6 +118,9 @@ pub struct Layer {
     /// Effects applied to the layer's content, bottom → top.
     #[serde(default)]
     pub content_effects: Vec<Effect>,
+    /// The folder's content effects consume its isolated child composite.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub authored_folder_content: bool,
     /// Color tag (0..8), shown as a stripe on the layer row.
     #[serde(default)]
     pub color_tag: Option<u8>,
@@ -218,6 +221,7 @@ impl Layer {
             channels: channels.iter().map(|c| (*c, ChannelBlend::default())).collect(),
             mask: None,
             content_effects: Vec::new(),
+            authored_folder_content: false,
             color_tag: None,
             height_mask: HeightMask::default(),
             geometry_mask: None,

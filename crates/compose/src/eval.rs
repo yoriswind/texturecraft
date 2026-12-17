@@ -4958,6 +4958,117 @@ fn apply(acc: &mut Acc, c: &ChanPlan, v: [f32; 3], cov: f32, mask: f32) -> f32 {
     w
 }
 
+/// Validate authored folder effects before adopting an edited document.
+pub fn validate_authored_folder_contents(project: &Project) -> Result<(), &'static str> {
+    for layer in project.layers.values().filter(|layer| layer.authored_folder_content) {
+        let (ts, _, _) = project.locate(layer.id).ok_or("authored folder is outside a texture set")?;
+        validate_folder_content_scope(project, ts, layer.id)?;
+    }
+    Ok(())
+}
+
+/// Folder content currently requires an owned top-level draw. Reject unsupported
+/// descendants rather than accepting an edit whose effects would be omitted.
+fn validate_folder_content_scope(project: &Project, ts: usize, folder: LayerId) -> Result<(), &'static str> {
+    fn check(project: &Project, id: LayerId, root: bool, depth: usize) -> Result<(), &'static str> {
+        if depth > texturecraft_core::project::MAX_DEPTH {
+            return Err("folder depth");
+        }
+        let layer = project.layers.get(&id).ok_or("missing layer")?;
+        if layer.height_mask.enabled || layer.geometry_mask.is_some() {
+            return Err("unsupported folder geometry or height mask");
+        }
+        if let Some(mask) = &layer.mask
+            && mask.effects.iter().filter(|e| e.visible).any(|e| {
+                !matches!(e.kind, EffectKind::Fill { source: Source::Uniform(_) | Source::Procedural { .. }, .. })
+                    && (root || !matches!(e.kind, EffectKind::Paint | EffectKind::Anchor))
+            })
+        {
+            return Err("unsupported folder mask");
+        }
+        if root {
+            if !layer.is_group()
+                || layer.content_effects.iter().filter(|e| e.visible).any(|e| {
+                    !matches!(e.kind, EffectKind::Filter(Filter::Invert | Filter::Posterize { alpha: false, .. } | Filter::Blur { .. }) | EffectKind::Anchor)
+                })
+            {
+                return Err("unsupported folder effect");
+            }
+        } else if layer.content_effects.iter().any(|e| e.visible && !matches!(e.kind, EffectKind::Anchor | EffectKind::Filter(Filter::Invert))) {
+            return Err("unsupported child content effects");
+        }
+        match &layer.kind {
+            LayerKind::Group { children, .. } => {
+                for child in children {
+                    check(project, *child, false, depth + 1)?;
+                }
+            }
+            LayerKind::Fill(fill) => {
+                if fill.sources.values().any(|s| !matches!(s, Source::Uniform(_) | Source::Procedural { .. } | Source::Anchor { .. })) {
+                    return Err("unsupported child source");
+                }
+            }
+            LayerKind::Paint => {}
+            LayerKind::Instance { .. } => return Err("unsupported child instance"),
+        }
+        Ok(())
+    }
+    fn visit(
+        project: &Project,
+        channels: &[Channel],
+        id: LayerId,
+        depth: usize,
+        available: &mut std::collections::BTreeSet<LayerId>,
+    ) -> Result<(), &'static str> {
+        if depth > texturecraft_core::project::MAX_DEPTH {
+            return Err("folder depth");
+        }
+        let layer = project.layers.get(&id).ok_or("child")?;
+        if !layer.visible {
+            return Ok(());
+        }
+        if layer.is_group() && layer.content_effects.iter().any(|e| e.visible) {
+            return Err("nested private folder effects unsupported");
+        }
+        // A layer's mask is evaluated before its content and children.
+        // Keep reads limited to anchors from earlier layers.
+        if let LayerKind::Fill(fill) = &layer.kind {
+            for source in fill.sources.values() {
+                if let Source::Anchor { anchor, channel, .. } = source
+                    && (!available.contains(anchor) || !channels.contains(channel))
+                {
+                    return Err("unsupported child anchor source");
+                }
+            }
+        }
+        let mask_effects = layer.mask.iter().filter(|m| m.enabled).flat_map(|m| &m.effects);
+        for effect in mask_effects.chain(&layer.content_effects).filter(|e| e.visible) {
+            if matches!(effect.kind, EffectKind::Anchor) {
+                available.insert(effect.id);
+            }
+        }
+        for child in layer.children() {
+            visit(project, channels, *child, depth + 1, available)?;
+        }
+        Ok(())
+    }
+
+    let set = project.texture_sets.get(ts).ok_or("missing texture set")?;
+    let layer = project.layers.get(&folder).ok_or("missing folder")?;
+    if !set.stack.contains(&folder) || project.layers.values().any(|candidate| candidate.instance_source() == Some(folder)) {
+        return Err("authored folder effects require a top-level folder with no instances");
+    }
+    check(project, folder, true, 0)?;
+    let channels = set.channel_list();
+    let mut available = std::collections::BTreeSet::new();
+    // Record child anchors in draw order. The parent mask and opacity affect its
+    // mixed result, while child anchors record inside the unmasked stack.
+    for child in layer.children() {
+        visit(project, &channels, *child, 0, &mut available)?;
+    }
+    Ok(())
+}
+
 /// Composite `tiles` of texture set `inp.ts` into `out` (other tiles are left as they are).
 pub fn composite_tiles(inp: &Inputs, out: &mut Composite, tiles: &[(u32, u32)]) {
     composite_tiles_cached(inp, out, tiles, None);
@@ -7442,107 +7553,18 @@ soft {soft:?}"
     }
 
     fn try_private_folders(f: &Fixture, folders: &[LayerId]) -> Result<Composite, &'static str> {
-        fn check(project: &Project, id: LayerId, root: bool, depth: usize) -> Result<(), &'static str> {
-            if depth > texturecraft_core::project::MAX_DEPTH {
-                return Err("folder depth");
-            }
-            let layer = project.layers.get(&id).ok_or("missing layer")?;
-            if layer.height_mask.enabled || layer.geometry_mask.is_some() {
-                return Err("unsupported folder geometry or height mask");
-            }
-            if let Some(mask) = &layer.mask
-                && mask.effects.iter().filter(|e| e.visible).any(|e| {
-                    !matches!(e.kind, EffectKind::Fill { source: Source::Uniform(_) | Source::Procedural { .. }, .. })
-                        && (root || !matches!(e.kind, EffectKind::Paint | EffectKind::Anchor))
-                })
-            {
-                return Err("unsupported folder mask");
-            }
-            if root {
-                if !layer.is_group()
-                    || !layer.content_effects.iter().any(|e| e.visible)
-                    || layer.content_effects.iter().filter(|e| e.visible).any(|e| {
-                        !matches!(
-                            e.kind,
-                            EffectKind::Filter(Filter::Invert | Filter::Posterize { alpha: false, .. } | Filter::Blur { .. }) | EffectKind::Anchor
-                        )
-                    })
-                {
-                    return Err("unsupported folder effect");
-                }
-            } else if layer.content_effects.iter().any(|e| e.visible && !matches!(e.kind, EffectKind::Anchor | EffectKind::Filter(Filter::Invert))) {
-                return Err("unsupported child content effects");
-            }
-            match &layer.kind {
-                LayerKind::Group { children, .. } => {
-                    for child in children {
-                        check(project, *child, false, depth + 1)?;
-                    }
-                }
-                LayerKind::Fill(fill) => {
-                    if fill.sources.values().any(|s| !matches!(s, Source::Uniform(_) | Source::Procedural { .. } | Source::Anchor { .. })) {
-                        return Err("unsupported child source");
-                    }
-                }
-                LayerKind::Paint => {}
-                LayerKind::Instance { .. } => return Err("unsupported child instance"),
-            }
-            Ok(())
-        }
-        // Ordinary evaluation visits masks, then group children in stack order.
-        // Child anchors remain in the shared list after the group is mixed;
-        // the group's mask and opacity affect its visible result, not the
-        // accumulator on which its children record their anchors.
-        fn visit(project: &Project, id: LayerId, depth: usize, available: &mut std::collections::BTreeSet<LayerId>) -> Result<(), &'static str> {
-            if depth > texturecraft_core::project::MAX_DEPTH {
-                return Err("folder depth");
-            }
-            let layer = project.layers.get(&id).ok_or("child")?;
-            if !layer.visible {
-                return Ok(());
-            }
-            if layer.is_group() && layer.content_effects.iter().any(|e| e.visible) {
-                return Err("nested private folder effects unsupported");
-            }
-            // A layer's mask is evaluated before its content and children.
-            // Keep reads limited to anchors from earlier layers.
-            if let LayerKind::Fill(fill) = &layer.kind {
-                for source in fill.sources.values() {
-                    if let Source::Anchor { anchor, channel, .. } = source
-                        && (!available.contains(anchor) || !project.texture_sets[0].channel_list().contains(channel))
-                    {
-                        return Err("unsupported child anchor source");
-                    }
-                }
-            }
-            let mask_effects = layer.mask.iter().filter(|m| m.enabled).flat_map(|m| &m.effects);
-            for effect in mask_effects.chain(&layer.content_effects).filter(|e| e.visible) {
-                if matches!(effect.kind, EffectKind::Anchor) {
-                    available.insert(effect.id);
-                }
-            }
-            for child in layer.children() {
-                visit(project, *child, depth + 1, available)?;
-            }
-            Ok(())
-        }
         for &folder in folders {
-            check(&f.project, folder, true, 0)?;
-            // Spatial sampling stops at the exact top-level occurrence.
-            let root = f.project.layers.get(&folder).ok_or("folder")?;
-            if !root.visible || !f.project.texture_sets[0].stack.contains(&folder) {
-                return Err("private folder must be a visible top-level occurrence");
+            let layer = f.project.layers.get(&folder).ok_or("missing folder")?;
+            if !layer.visible || !layer.content_effects.iter().any(|effect| effect.visible) {
+                return Err("expected an active authored folder");
             }
-            let mut available = std::collections::BTreeSet::new();
-            for child in root.children() {
-                visit(&f.project, *child, 0, &mut available)?;
-            }
+            validate_folder_content_scope(&f.project, 0, folder)?;
         }
         let images = ImageStore::default();
         let inputs = inputs(f, &images, None);
         let projectors = ProjectorDepthCache::default();
         let mut inputs = EvaluationInputs::new(&inputs, &projectors);
-        inputs.private_folders = folders;
+        inputs.private_folders = folders.to_vec();
         let mut out = Composite::new(&f.project.texture_sets[0].channel_list(), f.gbuf.width);
         composite_evaluation_tiles(&mut inputs, &mut out, &all_tiles(f.gbuf.width, f.gbuf.height), None);
         Ok(out)
@@ -7593,12 +7615,16 @@ soft {soft:?}"
         let selected = [roughness, metallic];
         let projectors = ProjectorDepthCache::default();
         let mut private = EvaluationInputs::new(&input, &projectors);
-        private.private_folders = &selected;
+        private.private_folders = selected.to_vec();
         composite_evaluation_tiles(&mut private, &mut cached, &tiles, Some(&mut cache));
         assert_eq!(cached, both, "the ordinary cached prefix would hide the opted-in effects");
         assert_eq!(cache.bytes(), cached_bytes);
         composite_tiles_cached(&input, &mut cached, &tiles, Some(&mut cache));
         assert_eq!(cached, legacy, "the same ordinary prefix remains reusable after private evaluation");
+        for folder in selected {
+            f.project.layer_mut(folder).map_err(|_| "folder")?.authored_folder_content = true;
+        }
+        assert_eq!(run(&f, None), both, "the ordinary entry point evaluates marked folders");
         Ok(())
     }
 
@@ -7753,7 +7779,7 @@ soft {soft:?}"
             let inputs = inputs(&f, &images, None);
             let projectors = ProjectorDepthCache::default();
             let mut inputs = EvaluationInputs::new(&inputs, &projectors);
-            inputs.private_folders = std::slice::from_ref(&folder);
+            inputs.private_folders = vec![folder];
             let field = filter_region(
                 &inputs,
                 &[Channel::Roughness],

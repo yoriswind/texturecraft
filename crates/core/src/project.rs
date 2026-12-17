@@ -659,6 +659,11 @@ pub struct Project {
 }
 
 impl Project {
+    /// Whether the project uses authored folder contents.
+    pub fn has_authored_folder_content(&self) -> bool {
+        self.layers.values().any(|layer| layer.authored_folder_content)
+    }
+
     /// Whether the project uses content-generator semantics without an archive floor.
     pub fn has_authored_content_generators(&self) -> bool {
         self.layers

@@ -976,6 +976,9 @@ impl Session {
             if changed && let Some(id) = self.doc.project.instance_cycle() {
                 return Err(EngineError::Other(format!("instance layer {} would draw itself", id.0)));
             }
+            if changed {
+                texturecraft_compose::eval::validate_authored_folder_contents(&self.doc.project).map_err(|error| EngineError::Other(error.into()))?;
+            }
 
             Ok((value, changed))
         });
