@@ -120,6 +120,7 @@ fn flattened_layers_search_shows_generated_images_and_excludes_identical_imports
     button(&harness, "Reset query").click();
     harness.run_steps(3);
     assert!(!harness.state().ui.shelf_flattened_only);
+    harness.state_mut().ui.shelf_path = vec!["project".into(), "Textures".into()];
     harness.state_mut().ui.shelf_filter = "Imported copy".into();
     harness.run_steps(3);
     assert!(harness.query_by_label(&imported).is_some());
@@ -435,19 +436,18 @@ fn the_panes_list_the_reference_rows_and_grey_the_missing_ones() {
     harness.state_mut().ui.shelf_panes.filter_by_path = true;
     harness.run_steps(3);
 
-    let saved = ["SAVED SEARCHES", "All", "Favorites", "3D Assets", "Flattened layers"];
+    let saved = ["SAVED SEARCHES", "All", "Favorites", "Flattened layers", "3D Assets"];
     let paths = ["FILTER BY PATH", "All libraries", "Project", "Starter assets", "Your assets", "System fonts", "User fonts"];
     for rows in [&saved[..], &paths[..]] {
         let tops: Vec<f32> = rows.iter().map(|label| latest_node_with_label(&harness, label).rect().top()).collect();
         assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{rows:?} run top to bottom: {tops:?}");
     }
-    for label in ["3D Assets", "Flattened layers", "System fonts", "User fonts"] {
+    for label in ["3D Assets", "System fonts", "User fonts"] {
         assert!(latest_node_with_label(&harness, label).accesskit_node().is_disabled(), "{label} is greyed");
     }
-    for label in ["All", "Favorites", "All libraries", "Project", "Starter assets", "Your assets"] {
+    for label in ["All", "Favorites", "Flattened layers", "All libraries", "Project", "Starter assets", "Your assets"] {
         assert!(!latest_node_with_label(&harness, label).accesskit_node().is_disabled(), "{label} works");
     }
-    assert!(shows_not_available(&mut harness, "Flattened layers"), "a greyed saved search explains itself");
     assert!(shows_not_available(&mut harness, "User fonts"), "a greyed library explains itself");
 
     button(&harness, "Hide non-applicable folders").click();
