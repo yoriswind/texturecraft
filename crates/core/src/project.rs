@@ -13,7 +13,10 @@ pub use crate::env_alignment::EnvAlignment;
 pub use crate::shadow_mode::ShadowMode;
 
 /// Latest project file format that TextureCraft can read.
-pub const FORMAT_VERSION: u32 = FILTER_BLEND_VERSION;
+pub const FORMAT_VERSION: u32 = DISPLAY_EFFECT_CONTROLS_VERSION;
+
+/// First format that preserves non-default vignette, sharpen and film grain controls.
+pub const DISPLAY_EFFECT_CONTROLS_VERSION: u32 = 6;
 
 /// First format that blends filter results on content and masks
 pub const FILTER_BLEND_VERSION: u32 = 5;
@@ -684,8 +687,12 @@ impl Project {
         }
     }
 
-    /// The on-disk version that preserves the project's UV layout when read back.
+    /// The earliest on-disk version that preserves this project without lowering its current version.
     pub fn save_format_version(&self) -> u32 {
+        if !self.display.effect_controls.is_default() {
+            return self.format_version.max(DISPLAY_EFFECT_CONTROLS_VERSION);
+        }
+
         let uses_filter_blends = self.layers.values().any(|layer| {
             layer.content_effects.iter().chain(layer.mask.iter().flat_map(|mask| &mask.effects)).any(|effect| {
                 matches!(effect.kind, crate::EffectKind::Filter(_)) && (effect.blend != crate::BlendMode::Replace || !effect.channel_blends.is_empty())

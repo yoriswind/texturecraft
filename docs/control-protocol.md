@@ -952,7 +952,7 @@ None is an undo step.
 `grainSize` (1–8 pixels), and `grainColored`. These controls affect the
 material view and Rendering mode. The original scalar amounts and the
 `postEffects` master switch remain available. Partial updates preserve other
-controls.
+controls. Saving non-default effect controls requires project format 6.
 
 `display.set` also takes `alignment` (`world` or `camera`: the environment, and the key light with it,
 turns with the camera about the vertical axis), `shadowMode` (`intensive`, `average` or `lightweight`, the

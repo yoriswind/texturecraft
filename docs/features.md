@@ -344,9 +344,9 @@ Everything TextureCraft does today, by area. What's still missing is in [`ROADMA
   the default). Nightly shows its fixed profile path in the same row.
 - **Autosave**: each project keeps its own copy in the data folder's `autosave`, named
   `<name>-copy-<suffix>.tcraft` after its saved file (or, until it is saved, the project), so projects made from
-  one mesh never overwrite each other's copy. When a filter blend requires format 5, autosave keeps
-  the previous checkpoint in a separate file. Older builds can open that earlier copy, but only
-  a build that supports format 5 can recover the newer edits. Opening a copy from the current desktop profile's
+  one mesh never overwrite each other's copy. Filter blends that require format 5 and display effect
+  controls that require format 6 each use a separate recovery file, preserving any earlier checkpoints.
+  Open each checkpoint in a build that supports its format. Opening a copy from the current desktop profile's
   autosave folder starts an unsaved project. Save asks where to keep the recovered work.
 - A **Settings window** (Edit › Settings) with General, Shortcuts and Libraries pages; changes
   apply on OK and Cancel drops them. General holds the language (or the system's), the 3D view's

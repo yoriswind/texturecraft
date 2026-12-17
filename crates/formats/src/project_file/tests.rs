@@ -141,6 +141,31 @@ fn legacy_filter_modes_keep_the_old_picture_and_new_blends_round_trip() {
 }
 
 #[test]
+fn display_effect_controls_require_a_new_format_only_when_used() {
+    use texturecraft_core::project::{DISPLAY_EFFECT_CONTROLS_VERSION, FILTER_BLEND_VERSION};
+
+    for version in [TANGENT_BENT_NORMAL_VERSION, REBUILT_MESH_UVS_VERSION, FILTER_BLEND_VERSION] {
+        let mut pf = sample().pf;
+        pf.project.format_version = version;
+        pf.project.display.vignette = 0.7;
+        let reopened = load_project_bytes(&save_project_bytes(&pf).unwrap()).unwrap();
+        assert_same(&pf, &reopened);
+
+        pf.project.display.effect_controls.vignette_enabled = false;
+        pf.project.display.effect_controls.vignette_center = [0.25, 0.7];
+        pf.project.display.effect_controls.sharpen_size = 3;
+        pf.project.display.effect_controls.grain_colored = true;
+        let mut reopened = load_project_bytes(&save_project_bytes(&pf).unwrap()).unwrap();
+        pf.project.format_version = DISPLAY_EFFECT_CONTROLS_VERSION;
+        assert_same(&pf, &reopened);
+
+        reopened.project.display.effect_controls = Default::default();
+        let resaved = load_project_bytes(&save_project_bytes(&reopened).unwrap()).unwrap();
+        assert_same(&reopened, &resaved);
+    }
+}
+
+#[test]
 fn legacy_bakes_load_as_is_without_layout_conversion() {
     let mut sample = sample();
     sample.pf.project.format_version = 1;
