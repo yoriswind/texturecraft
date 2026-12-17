@@ -42,7 +42,8 @@ var<private> want_key: u32;
 var<private> skip_back: bool;
 var<private> backface_by_name: bool;
 
-fn accept(i: u32, d: vec3<f32>) -> bool {
+fn accept(hit: Hit, d: vec3<f32>, seed: u32) -> bool {
+    let i = hit.idx;
     if (want_key != NONE && tris[i * 4u].w != want_key) {
         return false;
     }

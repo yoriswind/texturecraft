@@ -17,6 +17,7 @@ struct Params {
     sigma: vec4<f32>,   // subsurface extinction per color channel
     eye: vec4<f32>,     // camera position
     lens: vec4<f32>,    // focus depth along the view axis, lens radius (0: pinhole), transmission IOR, dielectric F0 scale
+    visibility: vec4<f32>,
     // Per texture set (array layer): width, height, bit mask of 1×1 placeholder kinds (bit 8: Smooth (Sobel) height to normal), height strength
     sets: array<vec4<f32>, SET_ENTRIES>,
     // Per texture set, four to an entry: how much more the height slope tilts down the texture than across it
@@ -60,11 +61,15 @@ fn pcg3d(a: vec3<u32>) -> vec3<u32> {
 }
 
 // xorshift32, as `Rng::next`.
-fn rnd() -> f32 {
+fn next_u32() -> u32 {
     rng ^= rng << 13u;
     rng ^= rng >> 17u;
     rng ^= rng << 5u;
-    return f32(rng >> 8u) / 16777216.0;
+    return rng;
+}
+
+fn rnd() -> f32 {
+    return f32(next_u32() >> 8u) / 16777216.0;
 }
 
 fn luminance(c: vec3<f32>) -> f32 {
@@ -196,16 +201,54 @@ fn sample_env() -> vec4<f32> {
 
 // ---- Ray casts ----
 
-fn accept(i: u32, d: vec3<f32>) -> bool {
-    return true;
+fn accept(hit: Hit, d: vec3<f32>, seed: u32) -> bool {
+    if (seed == 0u) {
+        return true;
+    }
+
+    // Use the original triangle number, independent of BVH visit order
+    let triangle = tris[hit.idx * 4u + 3u].w;
+    let noise = f32(pcg3d(vec3<u32>(seed, triangle, 0u)).x >> 8u) / 16777216.0;
+    let point = hit_base(hit);
+    return !surface_hidden(point.color.a, dot(point.geo, d) <= 0.0, noise, P.visibility);
 }
 
 fn traverse(o: vec3<f32>, d: vec3<f32>, tmax: f32, any_hit: bool) -> Hit {
     return traverse_from(0u, o, d, tmax, any_hit);
 }
 
+struct VisibleHit {
+    hit: Hit,
+    point: HitBase,
+}
+
+fn visible_hit(o: vec3<f32>, d: vec3<f32>) -> VisibleHit {
+    var result: VisibleHit;
+    var skipped = 0.0;
+    if (P.visibility.x < 0.5 && P.visibility.w < 0.5) {
+        result.hit = traverse(o, d, BIG, false);
+        if (result.hit.idx == NONE) {
+            return result;
+        }
+        result.point = hit_base(result.hit);
+        if (!surface_hidden(result.point.color.a, dot(result.point.geo, d) <= 0.0, rnd(), P.visibility)) {
+            return result;
+        }
+        skipped = result.hit.t;
+    }
+
+    result.hit = traverse_filtered(0u, o, d, skipped, BIG, false, next_u32());
+    if (result.hit.idx != NONE) {
+        result.point = hit_base(result.hit);
+    }
+    return result;
+}
+
 fn occluded(o: vec3<f32>, d: vec3<f32>) -> bool {
-    return traverse(o, d, BIG, true).idx != NONE;
+    if (P.visibility.x < 0.5 && P.visibility.w < 0.5) {
+        return traverse(o, d, BIG, true).idx != NONE;
+    }
+    return traverse_filtered(0u, o, d, 0.0, BIG, true, next_u32()).idx != NONE;
 }
 
 // ---- Materials ----
@@ -252,7 +295,6 @@ struct Surface {
     f0: vec3<f32>,
     roughness: f32,
     emissive: vec3<f32>,
-    opacity: f32,
     anisotropy: f32,
     coat: f32,
     coat_roughness: f32,
@@ -282,18 +324,42 @@ fn rnm(base: vec3<f32>, detail: vec3<f32>) -> vec3<f32> {
 const SPECULAR_ROUGHNESS_FLOOR: f32 = 0.045;
 const SHEEN_ROUGHNESS_FLOOR: f32 = 0.07;
 
-fn surface(hit: Hit, o: vec3<f32>, d: vec3<f32>) -> Surface {
+struct HitBase {
+    layer: u32,
+    uv: vec2<f32>,
+    geo: vec3<f32>,
+    color: vec4<f32>,
+}
+
+fn hit_base(hit: Hit) -> HitBase {
     let p0 = tri_p(hit.idx, 0u);
     let p1 = tri_p(hit.idx, 1u);
     let p2 = tri_p(hit.idx, 2u);
     let ix = tris[hit.idx * 4u + 3u].xyz;
     let layer_in = tris[hit.idx * 4u].w;
     let layer = select(P.cfg.w, layer_in, layer_in < P.cfg.w);
+    let u = hit.u;
+    let v = hit.v;
+    let w0 = 1.0 - u - v;
+    let geo = normalize_or(cross(p1 - p0, p2 - p0), vec3<f32>(0.0, 1.0, 0.0));
+    let a0 = verts[ix.x * 2u + 1u];
+    let a1 = verts[ix.y * 2u + 1u];
+    let a2 = verts[ix.z * 2u + 1u];
+    let uv = vec2<f32>(verts[ix.x * 2u].w, a0.w) * w0 + vec2<f32>(verts[ix.y * 2u].w, a1.w) * u + vec2<f32>(verts[ix.z * 2u].w, a2.w) * v;
+    let base_t = textureLoad(t_base, texel(layer, 0u, uv, 0, 0, i32(textureDimensions(t_base).y)), layer, 0);
+    return HitBase(layer, uv, geo, base_t);
+}
+
+fn surface(hit: Hit, point: HitBase, o: vec3<f32>, d: vec3<f32>) -> Surface {
+    let layer = point.layer;
+    let uv = point.uv;
+    var geo = point.geo;
+    let base_t = point.color;
+    let ix = tris[hit.idx * 4u + 3u].xyz;
     let tsign = select(1.0, -1.0, bitcast<f32>(tris[hit.idx * 4u + 1u].w) < 0.0);
     let u = hit.u;
     let v = hit.v;
     let w0 = 1.0 - u - v;
-    var geo = normalize_or(cross(p1 - p0, p2 - p0), vec3<f32>(0.0, 1.0, 0.0));
     let nrm = vertex_normal(ix.x, geo) * w0 + vertex_normal(ix.y, geo) * u + vertex_normal(ix.z, geo) * v;
     var n_geo = normalize_or(nrm, geo);
     let front = dot(geo, d) <= 0.0;
@@ -308,10 +374,8 @@ fn surface(hit: Hit, o: vec3<f32>, d: vec3<f32>) -> Surface {
     let a0 = verts[ix.x * 2u + 1u];
     let a1 = verts[ix.y * 2u + 1u];
     let a2 = verts[ix.z * 2u + 1u];
-    let uv = vec2<f32>(verts[ix.x * 2u].w, a0.w) * w0 + vec2<f32>(verts[ix.y * 2u].w, a1.w) * u + vec2<f32>(verts[ix.z * 2u].w, a2.w) * v;
     let tw = a0.xyz * w0 + a1.xyz * u + a2.xyz * v;
 
-    let base_t = textureLoad(t_base, texel(layer, 0u, uv, 0, 0, i32(textureDimensions(t_base).y)), layer, 0);
     let orm = textureLoad(t_orm, texel(layer, 1u, uv, 0, 0, i32(textureDimensions(t_orm).y)), layer, 0);
     let nrm_t = textureLoad(t_normal, texel(layer, 2u, uv, 0, 0, i32(textureDimensions(t_normal).y)), layer, 0);
     let hgt = textureLoad(t_height, texel(layer, 3u, uv, 0, 0, i32(textureDimensions(t_height).y)), layer, 0);
@@ -373,7 +437,6 @@ fn surface(hit: Hit, o: vec3<f32>, d: vec3<f32>) -> Surface {
     s.f0 = f0;
     s.roughness = clamp(orm.g, SPECULAR_ROUGHNESS_FLOOR, 1.0);
     s.emissive = emi.rgb;
-    s.opacity = clamp(base_t.a, 0.0, 1.0);
     s.anisotropy = clamp(lobes.b, 0.0, 1.0);
     s.coat = clamp(lobes.r, 0.0, 1.0);
     s.coat_roughness = max(clamp(lobes.g, 0.0, 1.0), SPECULAR_ROUGHNESS_FLOOR);
@@ -731,11 +794,11 @@ fn trace(o_in: vec3<f32>, d_in: vec3<f32>) -> Sample {
     var out = Sample(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), 0.0, false);
     var thr = vec3<f32>(1.0);
     var l = vec3<f32>(0.0);
-    var bounce = 0u;
     var brdf_pdf = -1.0;
     let bounces = P.cfg.x;
-    for (var it = 0u; it < bounces + 24u; it++) {
-        let hit = traverse(o, d, BIG, false);
+    for (var bounce = 0u; bounce <= bounces; bounce++) {
+        let visible = visible_hit(o, d);
+        let hit = visible.hit;
         if (hit.idx == NONE) {
             if (brdf_pdf < 0.0) {
                 return Sample(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), 0.0, false);
@@ -747,11 +810,7 @@ fn trace(o_in: vec3<f32>, d_in: vec3<f32>) -> Sample {
             l += clamp_firefly(thr * env(d) * w);
             break;
         }
-        let s = surface(hit, o, d);
-        if (rnd() > s.opacity) {
-            o = s.pos - s.geo * eps;
-            continue;
-        }
+        let s = surface(hit, visible.point, o, d);
         if (!out.hit) {
             out.hit = true;
             out.albedo = min(s.diffuse + s.f0, vec3<f32>(1.0));
@@ -816,7 +875,6 @@ fn trace(o_in: vec3<f32>, d_in: vec3<f32>) -> Sample {
         }
         o += geo * eps * select(-1.0, 1.0, dot(wi, geo) >= 0.0);
         d = wi;
-        bounce += 1u;
     }
     if (!out.hit) {
         return out;

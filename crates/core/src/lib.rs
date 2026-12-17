@@ -68,6 +68,7 @@ pub mod source_warp;
 pub mod stylized_lighting;
 pub mod stylized_shading;
 pub mod sun_and_sky;
+mod surface_visibility;
 pub mod symmetry_kind;
 pub mod target_color_mode;
 pub mod threshold_mode;

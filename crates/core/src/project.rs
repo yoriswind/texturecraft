@@ -11,6 +11,7 @@ use crate::{
 
 pub use crate::env_alignment::EnvAlignment;
 pub use crate::shadow_mode::ShadowMode;
+pub use crate::surface_visibility::SurfaceVisibility;
 
 /// Latest project file format that TextureCraft can read.
 pub const FORMAT_VERSION: u32 = REBUILT_MESH_UVS_VERSION;
@@ -483,6 +484,8 @@ pub struct DisplaySettings {
     /// Displacement: the viewport moves the surface by the height channel (a finer copy of the
     /// mesh, same depth as height-to-normal). Painting still follows the base surface.
     pub displacement: bool,
+    /// Coverage of the built-in shader in the 3D view and Rendering mode.
+    pub visibility: SurfaceVisibility,
     /// Subsurface scattering (where the Scattering weight channel is painted): linear color of
     /// the light that travels under the surface; each channel scales how far it travels.
     pub scatter_color: [f32; 3],
@@ -612,6 +615,7 @@ impl Default for DisplaySettings {
             spec_gloss: false,
             parallax: false,
             displacement: false,
+            visibility: SurfaceVisibility::default(),
             scatter_color: [1.0, 0.4, 0.25],
             scatter_radius: 0.1,
             ior: 1.5,

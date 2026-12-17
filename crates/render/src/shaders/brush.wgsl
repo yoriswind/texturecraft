@@ -61,7 +61,7 @@ const IMAGE_ALPHA_KIND: u32 = 8u;
 
 const LAST_COVER: u32 = 0x80000000u;
 
-fn accept(i: u32, direction: vec3<f32>) -> bool { return true; }
+fn accept(hit: Hit, direction: vec3<f32>, seed: u32) -> bool { return true; }
 
 fn unit(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
     let l = length(v);

@@ -22,10 +22,10 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 use texturecraft_compose::{Composite, ImageRes};
-use texturecraft_core::project::{DisplaySettings, EnvAlignment, LEGACY_DIELECTRIC_F0_SCALE, ToneMapping};
+use texturecraft_core::project::{DisplaySettings, EnvAlignment, LEGACY_DIELECTRIC_F0_SCALE, SurfaceVisibility, ToneMapping};
 use texturecraft_core::{Channel, HeightToNormalMethod};
 use texturecraft_geom::glam::{Vec2, Vec3};
-use texturecraft_geom::{Bvh, Mesh, OrbitCamera};
+use texturecraft_geom::{Bvh, Hit, Mesh, OrbitCamera};
 
 mod denoise_guide;
 #[cfg(test)]
@@ -81,6 +81,7 @@ pub struct TraceScene {
     pub(crate) light: Option<Arc<EnvSampler>>,
     /// Specular/glossiness shading (Specular color is F0, base color is diffuse).
     pub spec_gloss: bool,
+    pub visibility: SurfaceVisibility,
     /// Ray offset off surfaces, scaled to the mesh.
     pub(crate) eps: f32,
     /// Subsurface scattering extinction per color channel (1 / mean free path, world units).
@@ -127,6 +128,7 @@ impl TraceScene {
             tri_set: Arc::new(tri_set),
             light,
             spec_gloss: false,
+            visibility: SurfaceVisibility::default(),
             eps,
             scatter_sigma: Vec3::ONE,
             radius,
@@ -164,6 +166,7 @@ impl TraceScene {
         let mut scene = TraceScene::new(mesh, bvh, sets, env, display.env_rotation.to_radians());
         scene.env_camera = display.env_alignment == EnvAlignment::Camera;
         scene.spec_gloss = display.spec_gloss;
+        scene.visibility = display.visibility;
         scene.set_scatter(display.scatter_color, display.scatter_radius);
         scene.ior = display.ior;
         scene.dielectric_f0_scale = display.dielectric_f0_scale();
@@ -576,12 +579,16 @@ impl Rng {
         Rng(texturecraft_texel::noise::pcg3d(x, y, pass.wrapping_mul(7919).wrapping_add(17))[0] | 1)
     }
 
-    fn next(&mut self) -> f32 {
+    fn next_u32(&mut self) -> u32 {
         // xorshift32
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 17;
         self.0 ^= self.0 << 5;
-        (self.0 >> 8) as f32 / (1u32 << 24) as f32
+        self.0
+    }
+
+    fn next(&mut self) -> f32 {
+        (self.next_u32() >> 8) as f32 / (1u32 << 24) as f32
     }
 }
 
@@ -626,16 +633,38 @@ fn rnm(base: Vec3, detail: Vec3) -> Vec3 {
     (t * t.dot(u) - u * t.z).normalize_or(Vec3::Z)
 }
 
+/// Visibility needs just the face orientation and one texture lookup, even for shadow rays
+struct SurfacePoint<'a> {
+    indices: [usize; 3],
+    geo: Vec3,
+    texel: Option<(&'a TraceSet, [u32; 2], [u32; 2])>,
+}
+
+fn surface_point(scene: &TraceScene, triangle: u32, u: f32, v: f32) -> Option<SurfacePoint<'_>> {
+    let mesh = &scene.mesh;
+    let first_index = triangle as usize * 3;
+    let indices = [*mesh.indices.get(first_index)? as usize, *mesh.indices.get(first_index + 1)? as usize, *mesh.indices.get(first_index + 2)? as usize];
+    let points = indices.map(|index| mesh.positions.get(index).copied().unwrap_or(Vec3::ZERO));
+    let geo = (points[1] - points[0]).cross(points[2] - points[0]).normalize_or(Vec3::Y);
+    let uvs = indices.map(|index| mesh.uvs.get(index).copied().unwrap_or(Vec2::ZERO));
+    let uv = uvs[0] * (1.0 - u - v) + uvs[1] * u + uvs[2] * v;
+    let surface_texel = scene.tri_set.get(triangle as usize).and_then(|index| scene.sets.get(*index)).map(|set| {
+        let width = set.composite.resolution.max(1);
+        let height = set.composite.height.max(1);
+        let x = ((uv.x * width as f32).floor() as i32).rem_euclid(width as i32) as u32;
+        let y = ((uv.y * height as f32).floor() as i32).rem_euclid(height as i32) as u32;
+        (set, [width, height], [x, y])
+    });
+    Some(SurfacePoint { indices, geo, texel: surface_texel })
+}
+
 fn surface(scene: &TraceScene, triangle: u32, u: f32, v: f32, origin: Vec3, direction: Vec3, distance: f32) -> Option<Surface> {
     // Match the minimum roughness in the GPU tracer
     const SPECULAR_ROUGHNESS_FLOOR: f32 = 0.045;
     const SHEEN_ROUGHNESS_FLOOR: f32 = 0.07;
 
     let mesh = &scene.mesh;
-    let first_index = triangle as usize * 3;
-    let indices = [*mesh.indices.get(first_index)? as usize, *mesh.indices.get(first_index + 1)? as usize, *mesh.indices.get(first_index + 2)? as usize];
-    let points = indices.map(|index| mesh.positions.get(index).copied().unwrap_or(Vec3::ZERO));
-    let mut geo = (points[1] - points[0]).cross(points[2] - points[0]).normalize_or(Vec3::Y);
+    let SurfacePoint { indices, mut geo, texel: surface_texel } = surface_point(scene, triangle, u, v)?;
     let normals = indices.map(|index| mesh.normals.get(index).copied().unwrap_or(geo));
     let mut interpolated_normal = lerp3(normals[0], normals[1], normals[2], u, v).normalize_or(geo);
 
@@ -647,19 +676,10 @@ fn surface(scene: &TraceScene, triangle: u32, u: f32, v: f32, origin: Vec3, dire
         interpolated_normal = -interpolated_normal;
     }
 
-    let uvs = indices.map(|index| mesh.uvs.get(index).copied().unwrap_or(Vec2::ZERO));
-    let uv = uvs[0] * (1.0 - u - v) + uvs[1] * u + uvs[2] * v;
     let tangents = indices.map(|index| mesh.tangents.get(index).copied().unwrap_or(texturecraft_geom::glam::Vec4::X));
     let mesh_tangent = lerp3(tangents[0].truncate(), tangents[1].truncate(), tangents[2].truncate(), u, v);
     let sign = if tangents[0].w < 0.0 { -1.0 } else { 1.0 };
 
-    let surface_texel = scene.tri_set.get(triangle as usize).and_then(|index| scene.sets.get(*index)).map(|set| {
-        let width = set.composite.resolution.max(1);
-        let height = set.composite.height.max(1);
-        let x = ((uv.x * width as f32).floor() as i32).rem_euclid(width as i32) as u32;
-        let y = ((uv.y * height as f32).floor() as i32).rem_euclid(height as i32) as u32;
-        (set, [width, height], [x, y])
-    });
     let sample_channel = |channel: Channel| surface_texel.map_or_else(|| channel.default_value(), |(set, _, [x, y])| set.composite.value(channel, x, y));
     let base = Vec3::from(sample_channel(Channel::BaseColor));
 
@@ -1070,6 +1090,55 @@ fn clamp_firefly(c: Vec3) -> Vec3 {
     if lum > 32.0 { c * (32.0 / lum) } else { c }
 }
 
+fn hidden(scene: &TraceScene, opacity: f32, front: bool, noise: f32) -> bool {
+    let v = scene.visibility;
+    // Match the display texture's high byte at hard cutout boundaries
+    let opacity = if v.cutout { f32::from(texturecraft_texel::to_u16(opacity) >> 8) / 255.0 } else { opacity };
+    let coverage = v.coverage(opacity);
+    (v.single_sided && !front) || coverage < noise || ((v.cutout || v.single_sided) && coverage <= 0.0)
+}
+
+fn visible_surface(scene: &TraceScene, origin: Vec3, direction: Vec3, rng: &mut Rng) -> Option<Surface> {
+    let mut skipped = 0.0;
+    if !scene.visibility.cutout && !scene.visibility.single_sided {
+        // Keep ordinary opaque camera hits on the original path and random stream
+        let hit = scene.bvh.closest(origin, direction, f32::MAX)?;
+        let s = surface(scene, hit.tri, hit.u, hit.v, origin, direction, hit.t)?;
+        if !hidden(scene, s.opacity, s.front, rng.next()) {
+            return Some(s);
+        }
+
+        skipped = hit.t;
+    }
+
+    let hit = filtered_hit(scene, origin, direction, skipped, false, rng)?;
+    surface(scene, hit.tri, hit.u, hit.v, origin, direction, hit.t)
+}
+
+/// A ray tests each candidate at most once in the filtered BVH traversal
+fn filtered_hit(scene: &TraceScene, origin: Vec3, direction: Vec3, skipped: f32, shadow: bool, rng: &mut Rng) -> Option<Hit> {
+    // Hash the original triangle number so soft edges do not depend on BVH visit order
+    let seed = rng.next_u32();
+    scene.bvh.traverse_filtered(origin, direction, f32::MAX, shadow, |hit| {
+        if hit.t <= skipped {
+            return false;
+        }
+
+        let Some(point) = surface_point(scene, hit.tri, hit.u, hit.v) else { return false };
+        let opacity = point.texel.map_or_else(|| Channel::Opacity.default_value(), |(set, _, [x, y])| set.composite.value(Channel::Opacity, x, y));
+        let noise = (texturecraft_texel::noise::pcg3d(seed, hit.tri, 0)[0] >> 8) as f32 / (1u32 << 24) as f32;
+        !hidden(scene, opacity[0].clamp(0.0, 1.0), point.geo.dot(direction) <= 0.0, noise)
+    })
+}
+
+fn occluded(scene: &TraceScene, origin: Vec3, direction: Vec3, rng: &mut Rng) -> bool {
+    if !scene.visibility.cutout && !scene.visibility.single_sided {
+        return scene.bvh.occluded(origin, direction, f32::MAX);
+    }
+
+    filtered_hit(scene, origin, direction, 0.0, true, rng).is_some()
+}
+
 /// Next-event estimation toward the environment from `pos` (geometric normal `geo`): `eval`
 /// gives the BRDF × cos toward a direction and the density of the path's own sampling of it.
 fn next_event(scene: &TraceScene, pos: Vec3, geo: Vec3, thr: Vec3, env_rotation: (f32, f32), rng: &mut Rng, eval: impl Fn(Vec3) -> (Vec3, f32)) -> Vec3 {
@@ -1080,7 +1149,7 @@ fn next_event(scene: &TraceScene, pos: Vec3, geo: Vec3, thr: Vec3, env_rotation:
     }
 
     let (f, pdf_brdf) = eval(wl);
-    if f.max_element() <= 0.0 || scene.bvh.occluded(pos + geo * scene.eps, wl, f32::MAX) {
+    if f.max_element() <= 0.0 || occluded(scene, pos + geo * scene.eps, wl, rng) {
         return Vec3::ZERO;
     }
 
@@ -1094,25 +1163,18 @@ fn trace(scene: &TraceScene, mut o: Vec3, mut d: Vec3, settings: &TraceSettings,
     let mut first: Option<(Vec3, Vec3, f32)> = None;
     let mut thr = Vec3::ONE;
     let mut l = Vec3::ZERO;
-    let mut bounce = 0u32;
 
     // Density of the BRDF sample that produced `d` (None for the camera ray)
     let mut brdf_pdf: Option<f32> = None;
 
-    // Cutout surfaces don't count as bounces; cap them so a stack of cards can't loop forever
-    for _ in 0..settings.bounces + 24 {
-        let Some(hit) = scene.bvh.closest(o, d, f32::MAX) else {
+    // Only a visible surface spends a bounce
+    for bounce in 0..=settings.bounces {
+        let Some(s) = visible_surface(scene, o, d, rng) else {
             let pdf = brdf_pdf?;
             let w = if scene.light.is_some() { mis(pdf, scene.env_pdf(d, env_rotation)) } else { 1.0 };
             l += clamp_firefly(thr * scene.env(d, env_rotation) * w);
             break;
         };
-
-        let Some(s) = surface(scene, hit.tri, hit.u, hit.v, o, d, hit.t) else { break };
-        if rng.next() > s.opacity {
-            o = s.pos - s.geo * scene.eps;
-            continue;
-        }
 
         if first.is_none() {
             first = Some(((s.diffuse + s.f0).min(Vec3::ONE), s.n, (s.pos - origin).length()));
@@ -1176,10 +1238,29 @@ fn trace(scene: &TraceScene, mut o: Vec3, mut d: Vec3, settings: &TraceSettings,
         let side = if wi.dot(geo) >= 0.0 { 1.0 } else { -1.0 };
         o += geo * scene.eps * side;
         d = wi;
-        bounce += 1;
     }
     let (albedo, normal, depth) = first?;
     Some(Sample { radiance: if l.is_finite() { l } else { Vec3::ZERO }, albedo, normal, depth })
+}
+
+#[cfg(test)]
+pub(crate) fn layered_cards(last_visible: bool, cutout: bool) -> Arc<Mesh> {
+    let count = 33;
+    let mut positions = Vec::new();
+    let mut uvs = Vec::new();
+    for i in 0..count {
+        let z = -(i as f32) / count as f32;
+        let visible = last_visible && i == count - 1;
+        let mut card = [Vec3::new(-2.0, -2.0, z), Vec3::new(2.0, -2.0, z), Vec3::new(0.0, 2.0, z)];
+        if !cutout && !visible {
+            card.swap(0, 1);
+        }
+
+        positions.extend(card);
+        uvs.extend([Vec2::splat(if visible { 48.5 / 64.0 } else { 0.25 }); 3]);
+    }
+
+    Arc::new(Mesh::from_parts(positions, None, uvs, (0..3 * count).collect(), "cards").unwrap())
 }
 
 #[cfg(test)]
@@ -1585,6 +1666,89 @@ mod tests {
             let avg = furnace(&[(Channel::BaseColor, [1.0; 3]), (Channel::Roughness, [rough; 3]), (Channel::Transmission, [1.0; 3])]);
             assert!(avg.max_element() <= 1.05 && avg.min_element() > 0.5, "roughness {rough}: {avg}");
         }
+    }
+
+    fn deep_stack(last_visible: bool, cutout: bool) -> TraceScene {
+        let mesh = layered_cards(last_visible, cutout);
+        let bvh = Arc::new(Bvh::new(&mesh));
+        let env = Arc::new(EnvImage { width: 8, height: 4, data: vec![[1.0; 3]; 32] });
+        let mut material = material_scene(env, &[(Channel::Opacity, [if cutout { 0.0 } else { 1.0 }; 3])]);
+        material.sets[0].composite.channels.get_mut(&Channel::Opacity).unwrap().set(48, 48, &[u16::MAX]);
+        let mut scene = TraceScene::new(mesh, bvh, material.sets, material.env, 0.0);
+        scene.visibility.cutout = cutout;
+        scene.visibility.single_sided = !cutout;
+        scene
+    }
+
+    #[test]
+    fn shadow_rays_only_stop_at_visible_cards_in_deep_stacks() {
+        for cutout in [true, false] {
+            for visible in [false, true] {
+                let scene = deep_stack(visible, cutout);
+                assert_eq!(occluded(&scene, Vec3::Z, Vec3::NEG_Z, &mut Rng::new(4, 2, 1)), visible);
+            }
+        }
+    }
+
+    #[test]
+    fn camera_rays_skip_deep_stacks_without_spending_bounces() {
+        for cutout in [true, false] {
+            for visible in [true, false] {
+                let scene = deep_stack(visible, cutout);
+                let sample = trace(&scene, Vec3::Z, Vec3::NEG_Z, &TraceSettings { bounces: 0 }, scene.env_rotation.sin_cos(), &mut Rng::new(4, 2, 1));
+                assert_eq!(sample.is_some(), visible);
+            }
+        }
+    }
+
+    #[test]
+    fn shadow_ray_can_escape_after_the_last_hidden_crossing() {
+        let count = 24;
+        let positions = (0..count)
+            .flat_map(|i| {
+                let z = -(i as f32);
+                [Vec3::new(-1.0, -1.0, z), Vec3::new(1.0, -1.0, z), Vec3::new(0.0, 1.0, z)]
+            })
+            .collect();
+        let uvs = (0..count).flat_map(|_| [Vec2::ZERO, Vec2::X, Vec2::Y]).collect();
+        let mesh = Arc::new(Mesh::from_parts(positions, None, uvs, (0..3 * count).collect(), "cards").unwrap());
+        let bvh = Arc::new(Bvh::new(&mesh));
+        let env = Arc::new(EnvImage { width: 8, height: 4, data: vec![[1.0; 3]; 32] });
+        let material = material_scene(env, &[(Channel::Opacity, [0.0; 3])]);
+        let mut scene = TraceScene::new(mesh, bvh, material.sets, material.env, 0.0);
+        let mut rng = Rng::new(4, 2, 1);
+        assert!(occluded(&scene, Vec3::Z, Vec3::NEG_Z, &mut rng));
+        scene.visibility.cutout = true;
+        assert!(!occluded(&scene, Vec3::Z, Vec3::NEG_Z, &mut rng));
+    }
+
+    #[test]
+    fn visibility_applies_to_shadow_and_camera_rays() {
+        let env = Arc::new(EnvImage { width: 8, height: 4, data: vec![[1.0; 3]; 32] });
+        let mut scene = material_scene(env, &[(Channel::Opacity, [0.5; 3])]);
+        scene.visibility.cutout = true;
+        let outside = Vec3::new(0.1, 0.1, 4.0);
+        let check = |scene: &TraceScene, origin: Vec3, visible: bool| {
+            let mut rng = Rng::new(4, 2, 1);
+            let d = Vec3::NEG_Z;
+            let sample = trace(scene, origin, d, &TraceSettings { bounces: 0 }, scene.env_rotation.sin_cos(), &mut rng);
+            assert_eq!(sample.is_some(), visible, "camera ray");
+            assert_eq!(occluded(scene, origin, d, &mut rng), visible, "shadow ray");
+        };
+        scene.visibility.threshold = 0.501;
+        check(&scene, outside, true);
+        scene.visibility.threshold = 0.75;
+        check(&scene, outside, false);
+        scene.visibility.threshold = 0.25;
+        check(&scene, outside, true);
+        check(&scene, Vec3::ZERO, true);
+        scene.visibility.single_sided = true;
+        check(&scene, outside, true);
+        check(&scene, Vec3::ZERO, false);
+
+        let mut clear = material_scene(scene.env.clone(), &[(Channel::Opacity, [0.0; 3])]);
+        clear.visibility.single_sided = true;
+        check(&clear, outside, false);
     }
 
     /// Mean radiance of the center ray from +z at the unit sphere, with an environment that is

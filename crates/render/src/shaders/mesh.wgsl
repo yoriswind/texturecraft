@@ -23,6 +23,7 @@ struct Globals {
     scatter: vec4<f32>,  // xyz per-channel diffuse wrap at scattering weight 1 (0 = Lambert), w G-buffer holds the scattering light (1)
     fwd: vec4<f32>,      // xyz camera view direction (unit), w -
     disp: vec4<f32>,     // x displacement on (1), y world units per unit of height at strength 1, z vertex spacing in UV units, w UV view normal mixing (1: combine)
+    visibility: vec4<f32>,
     refr: vec4<f32>,     // x screen-space refraction on (1), y lods of the scene behind, z refraction depth (world units), w dielectric F0 scale
     highlight: vec4<f32>, // rgb highlighted set's edge color in the scene (before exposure and tone mapping), a opacity
     highlight_shift: vec4<f32>, // xy sideways shift of each highlight line copy (clip units), zw -
@@ -410,7 +411,7 @@ fn fs_gbuf(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
         if (i.hover == HOVERED_SET_INSTANCE) {
             z = -z;
         }
-    } else if (textureSample(t_base, samp, i.uv).a < hash12(i.clip.xy)) {
+    } else if (mesh_surface(i, front).hidden) {
         discard;
     }
 
@@ -461,7 +462,18 @@ fn height_slope(uv: vec2<f32>, ts: vec2<f32>, use_sobel: bool) -> vec2<f32> {
     return select(sharp, sobel, use_sobel);
 }
 
-fn shade_mesh(i: VOut, front: bool) -> Shaded {
+struct MeshSurface {
+    n_geo: vec3<f32>,
+    t: vec3<f32>,
+    b: vec3<f32>,
+    v: vec3<f32>,
+    uv: vec2<f32>,
+    base: vec4<f32>,
+    hidden: bool,
+}
+
+// Depth and color need the same shifted alpha and frame dither at cutout edges
+fn mesh_surface(i: VOut, front: bool) -> MeshSurface {
     var n_geo = normalize(i.nrm);
     if (!front) {
         n_geo = -n_geo;
@@ -475,9 +487,22 @@ fn shade_mesh(i: VOut, front: bool) -> Shaded {
         uv = parallax_uv(uv, vec3<f32>(dot(v, t), dot(v, b), dot(v, n_geo)));
     }
 
+    let base = textureSample(t_base, samp, uv);
+    let hidden = surface_hidden(base.a, front, hash12(i.clip.xy + g.material.z * DITHER_FRAME_STEP), g.visibility);
+    return MeshSurface(n_geo, t, b, v, uv, base, hidden);
+}
+
+fn shade_mesh(i: VOut, front: bool) -> Shaded {
+    let surface = mesh_surface(i, front);
+    let n_geo = surface.n_geo;
+    let t = surface.t;
+    let b = surface.b;
+    let v = surface.v;
+    let uv = surface.uv;
+
     // A lit single-channel view puts the channel on a plain lit material: the other channels' lobes are left out
     let solo_lit = g.env.w > 0.5 && i32(g.mode.x + 0.5) == 1;
-    var base_s = textureSample(t_base, samp, uv);
+    var base_s = surface.base;
     var orm = textureSample(t_orm, samp, uv);
     let nrm_t = textureSample(t_nrm, samp, uv);
     let nrm_s = nrm_t.xyz;
@@ -565,8 +590,7 @@ fn shade_mesh(i: VOut, front: bool) -> Shaded {
         return Shaded(neutral_color(n, n_geo, t, b, v, i.wpos, orm.r, aux.rgb), vec3<f32>(0.0));
     }
 
-    // Change the alpha dither each frame so accumulation smooths it
-    if (base_s.a < hash12(i.clip.xy + g.material.z * DITHER_FRAME_STEP)) {
+    if (surface.hidden) {
         discard;
     }
 
