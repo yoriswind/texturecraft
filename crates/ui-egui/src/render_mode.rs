@@ -456,7 +456,7 @@ fn scene_key(session: &texturecraft_engine::Session, composites: bool) -> String
         .project
         .texture_sets
         .iter()
-        .map(|set| (set.material, set.atlas_height_strength(), set.atlas_height_y_factor(), set.height_in_normal(), set.height_to_normal))
+        .map(|set| (set.material, &set.shader, set.atlas_height_strength(), set.atlas_height_y_factor(), set.height_in_normal(), set.height_to_normal))
         .collect();
 
     let mut display = session.doc.project.display.clone();
@@ -466,7 +466,7 @@ fn scene_key(session: &texturecraft_engine::Session, composites: bool) -> String
     display.post_effects = false;
     (display.bloom, display.vignette, display.sharpen, display.grain) = (0.0, 0.0, 0.0, 0.0);
 
-    format!("{}|{revisions:?}|{sets:?}|{env_image:?}|{display:?}", session.mesh_id)
+    format!("{}|{revisions:?}|{sets:?}|{env_image:?}|{display:?}|{:?}", session.mesh_id, session.doc.project.shaders)
 }
 
 /// [`scene_key`] of the GPU render. It takes texture changes in by copying the display textures
