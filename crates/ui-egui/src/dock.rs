@@ -689,9 +689,8 @@ fn layer_row(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, depth: usize
     let (mut name_rect, show_blend) = layer_name_layout(rect, x);
     let mut geometry_control = false;
     const GEOMETRY_BADGE_WIDTH: f32 = 36.0;
-    let link_space = if linked { MIN_NAME_WIDTH + ROW_CONTROL_GAP } else { 0.0 };
     if let Some(mask) = &layer.geometry_mask
-        && name_rect.width() >= GEOMETRY_BADGE_WIDTH + link_space
+        && name_rect.width() >= GEOMETRY_BADGE_WIDTH + ROW_CONTROL_GAP + MIN_NAME_WIDTH
         && let Some((set, _, _)) = app.session.doc.project.locate(layer.id)
     {
         let parts = texturecraft_engine::set_cmds::parts(&app.session, set);
@@ -700,8 +699,10 @@ fn layer_row(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, depth: usize
         let size = vec2(GEOMETRY_BADGE_WIDTH, ROW_CONTROL_HEIGHT + ROW_STACK_GAP);
         let badge = Rect::from_min_size(pos2(name_rect.right() - size.x, rect.center().y - size.y / 2.0), size);
         name_rect.max.x = badge.left() - ROW_CONTROL_GAP;
-        let label = trf("Geometry mask: {shown} of {total} parts ({layer})", &[("shown", &shown), ("total", &total), ("layer", &layer.name)]);
-        let response = ui.put(badge, egui::Button::new(format!("{shown}/{total}"))).on_hover_text(&label);
+        let count = format!("{shown}/{total}");
+        let description = trf("Geometry mask: {shown} of {total} parts ({layer})", &[("shown", &shown), ("total", &total), ("layer", &layer.name)]);
+        let label = format!("{count} {description}");
+        let response = ui.put(badge, egui::Button::new(count)).on_hover_text(description);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
         ui.ctx().accesskit_node_builder(response.id, |node| node.set_has_popup(egui::accesskit::HasPopup::Menu));
         geometry_control = response.clicked();

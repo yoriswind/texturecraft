@@ -1482,7 +1482,7 @@ fn geometry_mask_badge_and_row_menu_manage_parts() {
     };
     let selected = h.state().session.selected_layer();
     let tool = h.state().session.tool.tool;
-    h.get_by_label("Geometry mask: 1 of 2 parts (Source parts)").click();
+    h.get_by_label("1/2 Geometry mask: 1 of 2 parts (Source parts)").click();
     h.run_steps(3);
     assert_eq!(h.state().session.selected_layer(), selected);
     assert_eq!(h.state().session.tool.tool, tool);
@@ -1502,10 +1502,10 @@ fn geometry_mask_badge_and_row_menu_manage_parts() {
     h.get_by_label("Exclude all parts").click();
     h.run_steps(3);
     assert_eq!(h.state().session.doc.project.layers[&destination].geometry_mask, Some(vec![]));
-    assert!(h.query_by_label("Geometry mask: 0 of 2 parts (Destination parts)").is_some());
+    assert!(h.query_by_label("0/2 Geometry mask: 0 of 2 parts (Destination parts)").is_some());
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
-    h.get_by_label("Geometry mask: 0 of 2 parts (Destination parts)").click();
+    h.get_by_label("0/2 Geometry mask: 0 of 2 parts (Destination parts)").click();
     h.run_steps(3);
     h.get_by_label("Show on all parts").click();
     h.run_steps(3);
