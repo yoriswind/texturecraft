@@ -1819,7 +1819,6 @@ fn filter_region(
             let draw = (id, place.instance);
             let lit_layer =
                 if lit_prefix { plan_node(inputs, id, channels, tile_x, tile_y, 0, Some(below), false, place, None).filter(|node| node.lights) } else { None };
-            let anchor_nodes = below_plan(inputs, draw, channels, (tile_x, tile_y), Some(below), lit_layer.is_some());
             let preview_tile = inputs.preview.and_then(|preview| preview.alpha.tile(tile_x, tile_y));
             let height_nodes = if heights { plan_in(inputs, &[id], &[Channel::Height], tile_x, tile_y, 0, Some(below), place, None) } else { Vec::new() };
             let mut mask = None;
@@ -1836,8 +1835,12 @@ fn filter_region(
                     mask = Some(mask_stack);
                 }
                 Job::Content(channel) => {
-                    nodes = plan_in(inputs, &[id], &[channel], tile_x, tile_y, 0, Some(below), place, None);
-                    if let Some(channel_plan) = nodes.first_mut().and_then(|node| node.chans.first_mut()) {
+                    let planned = if inputs.private_folder.0 == Some(id) { channels } else { std::slice::from_ref(&channel) };
+                    nodes = plan_in(inputs, &[id], planned, tile_x, tile_y, 0, Some(below), place, None);
+                    if let Some(channel_plan) = nodes
+                        .first_mut()
+                        .and_then(|node| if node.private_folder { node.chans.iter_mut().find(|c| c.ch == channel.index()) } else { node.chans.first_mut() })
+                    {
                         if content_generator.is_some() {
                             generator_maps = channel_plan.effects.get(index).map(|effect| effect.maps.clone()).unwrap_or_default();
                         }
@@ -1846,12 +1849,25 @@ fn filter_region(
                     }
                 }
             }
+            let needs_folder_anchors = matches!(nodes.first(), Some(Node { content: Content::Group(children), private_folder: true, .. })
+                if children.iter().any(|child| child.has_anchor));
+            let anchor_nodes = if needs_folder_anchors {
+                stack_plan_below(inputs, draw, channels, (tile_x, tile_y), Some(below))
+            } else {
+                below_plan(inputs, draw, channels, (tile_x, tile_y), Some(below), lit_layer.is_some())
+            };
             for (x, y, offset) in tile_texels(inputs.gbuf, tile_x, tile_y) {
                 let mut texel = Texel::new(inputs, x, y, offset, stroke_at(preview_tile, offset));
                 if !anchor_nodes.is_empty() {
                     texel.anchors_below(&anchor_nodes, (id, place.instance));
                 }
 
+                if needs_folder_anchors
+                    && let Some(Node { content: Content::Group(children), .. }) = nodes.first()
+                    && let Some(outer) = texel.below
+                {
+                    texel.folder_anchors(children, outer);
+                }
                 if let Some(layer) = &lit_layer {
                     texel.light(layer);
                 }
@@ -1865,7 +1881,7 @@ fn filter_region(
                     (None, Some(Node { content: Content::Group(children), chans, private_folder: true, .. })) => {
                         channel.map_or([0.0; 4], |channel| {
                             let ch = channel.index();
-                            let chan_plan = chans.first();
+                            let chan_plan = chans.iter().find(|c| c.ch == ch);
                             let start = chan_plan.and_then(|c| c.field_before(index));
                             let (mut value, mut alpha, skip) = match start.and_then(|(stage, field)| field.get(x, y).map(|pixel| (stage, pixel))) {
                                 Some((stage, pixel)) => ([pixel[0], pixel[1], pixel[2]], pixel[3], stage + 1),
@@ -4376,11 +4392,8 @@ impl<'a, 'b> Texel<'a, 'b> {
                     // Ordinary group evaluation records child anchors in the
                     // group's unmasked inner stack. The enclosing mask is
                     // applied only when the group is mixed into its parent.
-                    if children.iter().any(|child| child.has_anchor) {
-                        let mut visible = *acc;
-                        if self.eval(children, &mut visible) {
-                            return true;
-                        }
+                    if self.folder_anchors(children, *acc) {
+                        return true;
                     }
                     let (mut values, mut child_coverage) = self.folder_prefix(children);
                     // Each anchor sees the visible folder prefix over the real
@@ -4491,6 +4504,12 @@ impl<'a, 'b> Texel<'a, 'b> {
             }
         }
         false
+    }
+
+    /// Publish child anchors using the ordinary, unmasked inner stack. The
+    /// enclosing folder's mask and opacity are applied only when it is mixed.
+    fn folder_anchors(&mut self, children: &[Node], mut visible: Acc) -> bool {
+        children.iter().any(|child| child.has_anchor) && self.eval(children, &mut visible)
     }
 
     /// The child-composited prefix before any folder effects or folder mask.
@@ -7467,19 +7486,16 @@ soft {soft:?}"
             Ok(())
         }
         check(&f.project, folder, true, 0)?;
+        // Spatial sampling stops at this exact top-level occurrence.
+        if !f.project.texture_sets[0].stack.contains(&folder) || !f.project.layers.get(&folder).is_some_and(|layer| layer.visible) {
+            return Err("private folder must be a visible top-level occurrence");
+        }
         // Ordinary evaluation visits masks, then group children in stack order.
         // Child anchors remain in the shared list after the group is mixed;
         // the group's mask and opacity affect its visible result, not the
         // accumulator on which its children record their anchors.
         let root = f.project.layers.get(&folder).ok_or("folder")?;
-        let has_spatial = root.content_effects.iter().any(|e| e.visible && matches!(e.kind, EffectKind::Filter(Filter::Blur { .. })));
-        fn visit(
-            project: &Project,
-            id: LayerId,
-            depth: usize,
-            has_spatial: bool,
-            available: &mut std::collections::BTreeSet<LayerId>,
-        ) -> Result<(), &'static str> {
+        fn visit(project: &Project, id: LayerId, depth: usize, available: &mut std::collections::BTreeSet<LayerId>) -> Result<(), &'static str> {
             if depth > texturecraft_core::project::MAX_DEPTH {
                 return Err("folder depth");
             }
@@ -7494,8 +7510,8 @@ soft {soft:?}"
             // Keep reads limited to anchors from earlier layers.
             if let LayerKind::Fill(fill) = &layer.kind {
                 for source in fill.sources.values() {
-                    if let Source::Anchor { anchor, .. } = source
-                        && (!available.contains(anchor) || has_spatial)
+                    if let Source::Anchor { anchor, channel, .. } = source
+                        && (!available.contains(anchor) || !project.texture_sets[0].channel_list().contains(channel))
                     {
                         return Err("unsupported child anchor source");
                     }
@@ -7504,20 +7520,17 @@ soft {soft:?}"
             let mask_effects = layer.mask.iter().filter(|m| m.enabled).flat_map(|m| &m.effects);
             for effect in mask_effects.chain(&layer.content_effects).filter(|e| e.visible) {
                 if matches!(effect.kind, EffectKind::Anchor) {
-                    if has_spatial {
-                        return Err("spatial child anchor unsupported");
-                    }
                     available.insert(effect.id);
                 }
             }
             for child in layer.children() {
-                visit(project, *child, depth + 1, has_spatial, available)?;
+                visit(project, *child, depth + 1, available)?;
             }
             Ok(())
         }
         let mut available = std::collections::BTreeSet::new();
         for child in root.children() {
-            visit(&f.project, *child, 0, has_spatial, &mut available)?;
+            visit(&f.project, *child, 0, &mut available)?;
         }
         let images = ImageStore::default();
         let inputs = inputs(f, &images, None);
@@ -7527,6 +7540,45 @@ soft {soft:?}"
         let mut out = Composite::new(&f.project.texture_sets[0].channel_list(), f.gbuf.width);
         composite_evaluation_tiles(&mut inputs, &mut out, &all_tiles(f.gbuf.width, f.gbuf.height), None);
         Ok(out)
+    }
+
+    #[test]
+    fn private_folder_blur_reads_child_anchor_at_each_halo_texel() -> Result<(), &'static str> {
+        let render = |right: f32| -> Result<Composite, &'static str> {
+            let mut f = fixture();
+            f.gbuf = UvGBuffer::new(&f.mesh, 0, 256, 256);
+            f.project.texture_sets[0].resolution = 256;
+            let backdrop = f.project.alloc_id();
+            f.project.insert_layer(0, Layer::new(backdrop, "Backdrop", LayerKind::Paint, &[Channel::Roughness]), None, false).map_err(|_| "backdrop")?;
+            let paint = f.pixels.layer_mut(backdrop, Channel::Roughness, (256, 256));
+            for x in TILE - 8..TILE + 8 {
+                paint.set(x, 5, &[to_u16(if x < TILE { 0.2 } else { right }), to_u16(1.0)]);
+            }
+            let folder = f.project.alloc_id();
+            f.project.insert_layer(0, Layer::new(folder, "Folder", LayerKind::folder(), &[Channel::Roughness]), None, false).map_err(|_| "folder")?;
+            let producer = f.project.alloc_id();
+            let mut fill = Fill::default();
+            fill.sources.insert(Channel::Roughness, Source::Uniform([0.2; 3]));
+            let mut layer = Layer::new(producer, "Producer", LayerKind::Fill(fill), &[Channel::Roughness]);
+            layer.channels.insert(Channel::Roughness, ChannelBlend { mode: BlendMode::Normal, opacity: 0.5 });
+            let anchor = f.project.alloc_id();
+            layer.content_effects.push(Effect::new(anchor, EffectKind::Anchor));
+            f.project.insert_layer(0, layer, Some(folder), true).map_err(|_| "producer")?;
+            let reader = f.project.alloc_id();
+            let mut fill = Fill::default();
+            fill.sources.insert(Channel::Roughness, Source::Anchor { anchor, channel: Channel::Roughness, ramp: Vec::new() });
+            f.project.insert_layer(0, Layer::new(reader, "Reader", LayerKind::Fill(fill), &[Channel::Roughness]), Some(folder), true).map_err(|_| "reader")?;
+            let blur = Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: false }));
+            f.project.layer_mut(folder).map_err(|_| "folder")?.content_effects.push(blur);
+            try_private_folder(&f, folder)
+        };
+        let high = render(0.9)?;
+        let low = render(0.1)?;
+        let a = high.value(Channel::Roughness, TILE - 1, 5)[0];
+        let b = low.value(Channel::Roughness, TILE - 1, 5)[0];
+        assert!(a - b > 0.01, "the neighboring tile's backdrop must reach the child anchor: {a}, {b}");
+        assert_eq!(high.value(Channel::Roughness, 5, 5), low.value(Channel::Roughness, 5, 5));
+        Ok(())
     }
 
     #[test]
