@@ -1853,14 +1853,19 @@ fn filter_region(
                         [texel.mask(mask_stack), ramp, texture, 0.0]
                     }
                     (None, Some(Node { content: Content::Group(children), private_folder: true, .. })) => {
-                        let (values, coverage) = texel.folder_prefix(children);
                         channel.map_or([0.0; 4], |channel| {
                             let ch = channel.index();
-                            let mut value = values[ch];
-                            let mut alpha = coverage[ch];
+                            let (mut value, mut alpha, skip) =
+                                match node.chans.first().and_then(|c| c.start).and_then(|(stage, field)| field.get(x, y).map(|pixel| (stage, pixel))) {
+                                    Some((stage, pixel)) => ([pixel[0], pixel[1], pixel[2]], pixel[3], stage + 1),
+                                    None => {
+                                        let (values, coverage) = texel.folder_prefix(children);
+                                        (values[ch], coverage[ch], 0)
+                                    }
+                                };
                             if let Some(c) = node.chans.first() {
                                 // Plans are truncated at the spatial cut above.
-                                for effect in &c.effects {
+                                for effect in c.effects.iter().skip(skip) {
                                     (value, alpha) = texel.content_effect(effect, c, value, alpha);
                                 }
                             }
@@ -7409,10 +7414,9 @@ soft {soft:?}"
             if root {
                 let visible: Vec<_> = layer.content_effects.iter().filter(|e| e.visible).collect();
                 if visible.iter().any(|e| matches!(e.kind, EffectKind::Filter(Filter::Blur { .. })))
-                    && (visible.iter().any(|e| matches!(e.kind, EffectKind::Anchor))
-                        || visible.iter().filter(|e| matches!(e.kind, EffectKind::Filter(Filter::Blur { .. }))).count() > 1)
+                    && visible.iter().any(|e| matches!(e.kind, EffectKind::Anchor))
                 {
-                    return Err("private folder blur cannot be combined with anchors or another blur");
+                    return Err("private folder blur cannot be combined with anchors");
                 }
                 if !layer.is_group()
                     || !layer.content_effects.iter().any(|e| e.visible)
@@ -7455,6 +7459,38 @@ soft {soft:?}"
         let mut out = Composite::new(&f.project.texture_sets[0].channel_list(), f.gbuf.width);
         composite_evaluation_tiles(&mut inputs, &mut out, &all_tiles(f.gbuf.width, f.gbuf.height), None);
         Ok(out)
+    }
+
+    #[test]
+    fn private_folder_second_blur_reads_the_previous_field() -> Result<(), &'static str> {
+        let render = |with_first_blur: bool| -> Result<Composite, &'static str> {
+            let mut f = fixture();
+            f.gbuf = UvGBuffer::new(&f.mesh, 0, 256, 256);
+            f.project.texture_sets[0].resolution = 256;
+            let folder = f.project.alloc_id();
+            f.project.insert_layer(0, Layer::new(folder, "Folder", LayerKind::folder(), &[Channel::Roughness]), None, false).map_err(|_| "folder")?;
+            let child = f.project.alloc_id();
+            f.project.insert_layer(0, Layer::new(child, "Paint", LayerKind::Paint, &[Channel::Roughness]), Some(folder), true).map_err(|_| "child")?;
+            let paint = f.pixels.layer_mut(child, Channel::Roughness, (256, 256));
+            paint.set(TILE - 1, 5, &[to_u16(0.2), to_u16(1.0)]);
+            paint.set(TILE, 5, &[to_u16(0.8), to_u16(1.0)]);
+            let first = Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: false }));
+            let middle = Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Posterize { levels: 2.0, alpha: false }));
+            let last = Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: false }));
+            f.project.layer_mut(folder).map_err(|_| "folder")?.content_effects = if with_first_blur { vec![first, middle, last] } else { vec![middle, last] };
+            try_private_folder(&f, folder)
+        };
+        let full = render(true)?;
+        let without_first = render(false)?;
+        let mut different = 0;
+        for x in TILE - 4..TILE + 5 {
+            if (full.value(Channel::Roughness, x, 5)[0] - without_first.value(Channel::Roughness, x, 5)[0]).abs() > 0.005 {
+                different += 1;
+            }
+        }
+        assert!(different > 0, "the first Blur must contribute through its prepared field");
+        assert_eq!(full.value(Channel::Roughness, 5, 5), without_first.value(Channel::Roughness, 5, 5));
+        Ok(())
     }
 
     #[test]
