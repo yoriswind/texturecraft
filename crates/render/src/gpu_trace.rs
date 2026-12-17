@@ -319,6 +319,45 @@ fn bits(v: Vec3, w: u32) -> [u32; 4] {
 }
 
 impl GpuTracer {
+    /// Read the fixed material-ball block from the retained trace accumulators.
+    #[cfg(feature = "test-support")]
+    pub fn diagnostic_material_ball_block(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<[[f32; 4]; 3]> {
+        let acc = self.acc.as_ref()?;
+        if (acc.width, acc.height) != (64, 48) {
+            return None;
+        }
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("material-ball block"),
+            size: 3 * 64 * 16,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        for (slot, source) in [0, 1, 3].into_iter().enumerate() {
+            for row in 0..8u64 {
+                let offset = ((16 + row) * 64 + 32) * 16;
+                let dest = (slot as u64 * 64 + row * 8) * 16;
+                encoder.copy_buffer_to_buffer(&acc.acc[source], offset, &staging, dest, 8 * 16);
+            }
+        }
+        queue.submit([encoder.finish()]);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |result| drop(sender.send(result)));
+        device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).ok()?;
+        receiver.recv().ok()?.ok()?;
+        let mapped = staging.slice(..).get_mapped_range();
+        let pixels: &[[f32; 4]] = bytemuck::cast_slice(&mapped);
+        let mut means = [[0.0; 4]; 3];
+        for (slot, mean) in means.iter_mut().enumerate() {
+            for pixel in &pixels[slot * 64..(slot + 1) * 64] {
+                for channel in 0..4 {
+                    mean[channel] += pixel[channel] / 64.0;
+                }
+            }
+        }
+        Some(means)
+    }
+
     /// Whether `device` can run the tracer (compute shaders and enough bindings: not WebGL2).
     pub fn supported(device: &wgpu::Device) -> bool {
         let limits = device.limits();
