@@ -13,7 +13,10 @@ pub use crate::env_alignment::EnvAlignment;
 pub use crate::shadow_mode::ShadowMode;
 
 /// Latest project file format that TextureCraft can read.
-pub const FORMAT_VERSION: u32 = FILTER_BLEND_VERSION;
+pub const FORMAT_VERSION: u32 = EDITABLE_PATH_VERSION;
+
+/// Prospective archive version for the private composition after filter blending.
+pub const EDITABLE_PATH_VERSION: u32 = FILTER_BLEND_VERSION + 1;
 
 /// First format that blends filter results on content and masks
 pub const FILTER_BLEND_VERSION: u32 = 5;
@@ -681,8 +684,17 @@ impl Project {
         }
     }
 
-    /// The on-disk version that preserves the project's UV layout when read back.
+    /// The on-disk version needed for the project's authored features and loaded format.
     pub fn save_format_version(&self) -> u32 {
+        if self.layers.values().any(|layer| {
+            layer
+                .content_effects
+                .iter()
+                .chain(layer.mask.iter().flat_map(|mask| &mask.effects))
+                .any(|effect| matches!(&effect.kind, crate::EffectKind::Path(shapes) if shapes.iter().any(crate::PathShape::needs_editable_path_format)))
+        }) {
+            return self.format_version.max(EDITABLE_PATH_VERSION);
+        }
         let uses_filter_blends = self.layers.values().any(|layer| {
             layer.content_effects.iter().chain(layer.mask.iter().flat_map(|mask| &mask.effects)).any(|effect| {
                 matches!(effect.kind, crate::EffectKind::Filter(_)) && (effect.blend != crate::BlendMode::Replace || !effect.channel_blends.is_empty())

@@ -141,6 +141,49 @@ fn legacy_filter_modes_keep_the_old_picture_and_new_blends_round_trip() {
 }
 
 #[test]
+fn authored_path_controls_raise_the_floor_on_content_and_masks() {
+    use serde_json::json;
+    use texturecraft_core::project::EDITABLE_PATH_VERSION;
+    use texturecraft_core::{PathId, PathPointStyle, PathShape};
+
+    let legacy: PathShape = serde_json::from_value(json!({
+        "points": [[0.25, 0.5, 0.0], [0.75, 0.5, 0.0]], "uv": true,
+        "closed": false, "fill": false, "viewport": [128.0, 128.0], "paint": {}
+    }))
+    .unwrap();
+    let variations = [
+        PathShape { id: Some(PathId::Stored(5)), ..legacy.clone() },
+        PathShape { label: Some("Trim".into()), ..legacy.clone() },
+        PathShape { hidden: true, ..legacy.clone() },
+        PathShape { point_styles: vec![PathPointStyle { opacity_scale: 0.5, ..PathPointStyle::default() }], ..legacy.clone() },
+        PathShape { paint: json!({"upAxis": "negativeX"}), ..legacy.clone() },
+    ];
+
+    for mask in [false, true] {
+        let Sample { mut pf, paint } = sample();
+        let original_version = pf.project.format_version;
+        let tail = pf.project.alloc_id();
+        let effect = Effect::new(tail, EffectKind::Path(vec![legacy.clone()]));
+        let layer = pf.project.layer_mut(paint).unwrap();
+        if mask {
+            layer.mask = Some(Mask { effects: vec![effect], ..Mask::new(MaskBackground::Black) });
+        } else {
+            layer.content_effects.push(effect);
+        }
+        let original = load_project_bytes(&save_project_bytes(&pf).unwrap()).unwrap();
+        assert_eq!(original.project.format_version, original_version);
+        for shape in &variations {
+            pf.project.effect_mut(tail).unwrap().kind = EffectKind::Path(vec![shape.clone()]);
+            let mut loaded = load_project_bytes(&save_project_bytes(&pf).unwrap()).unwrap();
+            assert_eq!(loaded.project.format_version, EDITABLE_PATH_VERSION);
+            assert_eq!(loaded.project.effect(tail).unwrap().1.kind, EffectKind::Path(vec![shape.clone()]));
+            loaded.project.effect_mut(tail).unwrap().kind = EffectKind::Path(vec![legacy.clone()]);
+            assert_eq!(loaded.project.save_format_version(), EDITABLE_PATH_VERSION);
+        }
+    }
+}
+
+#[test]
 fn legacy_bakes_load_as_is_without_layout_conversion() {
     let mut sample = sample();
     sample.pf.project.format_version = 1;

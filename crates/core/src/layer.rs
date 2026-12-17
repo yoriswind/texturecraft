@@ -2280,6 +2280,11 @@ pub struct PathShape {
 }
 
 impl PathShape {
+    /// Whether readers before the editable-path format can lose authored controls.
+    pub(crate) fn needs_editable_path_format(&self) -> bool {
+        self.id.is_some() || self.label.is_some() || self.hidden || !self.point_styles.is_empty() || !self.paint["upAxis"].is_null()
+    }
+
     /// Stable identity, including for old paths before their legacy row has been persisted.
     pub fn path_id(&self, index: usize) -> crate::PathId {
         self.id.unwrap_or(crate::PathId::Legacy(index as u64))

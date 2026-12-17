@@ -205,9 +205,9 @@ mod tests {
         std::fs::read_dir(folder).unwrap().flatten().filter(|entry| entry.path().extension().is_some_and(|extension| extension == "tcraft")).count()
     }
 
-    fn check_autosave_filter_blends(saved: bool) {
+    fn check_autosave_format_checkpoints(saved: bool) {
         use serde_json::json;
-        use texturecraft_engine::core::project::FILTER_BLEND_VERSION;
+        use texturecraft_engine::core::project::{EDITABLE_PATH_VERSION, FILTER_BLEND_VERSION};
         use texturecraft_engine::formats::load_project;
 
         let folder = tempfile::tempdir().unwrap();
@@ -219,7 +219,7 @@ mod tests {
         }
 
         let save = |app: &mut TextureCraftApp| save_copy_after(app, &autosave, || {}).unwrap().0;
-        app.run("layer.add.fill", json!({})).unwrap();
+        let layer = app.run("layer.add.paint", json!({})).unwrap();
         let effect = app.run("effect.add.filter", json!({"target": "content", "filter": "invert"})).unwrap();
         let earlier = save(&mut app);
         let checkpoint = std::fs::read(&earlier).unwrap();
@@ -233,27 +233,45 @@ mod tests {
         assert_ne!(earlier, current);
         assert_eq!(std::fs::read(&earlier).unwrap(), checkpoint);
         assert!(load_project(&earlier).unwrap().project.format_version < FILTER_BLEND_VERSION);
-        assert!(load_project(&current).unwrap().project.format_version >= FILTER_BLEND_VERSION);
+        assert_eq!(load_project(&current).unwrap().project.format_version, FILTER_BLEND_VERSION);
+        let filter_checkpoint = std::fs::read(&current).unwrap();
+
+        app.run("layer.select", json!({"layer": layer["layer"]})).unwrap();
+        let changed = app.run("tool.path", json!({"uvPoints": [[0.25, 0.5], [0.75, 0.5]], "commit": true})).unwrap();
+        let path = texturecraft_engine::core::LayerId(changed["committed"]["effect"].as_u64().unwrap());
+        let current_path = save(&mut app);
+        assert_ne!(current_path, earlier);
+        assert_ne!(current_path, current);
+        assert_eq!(std::fs::read(&earlier).unwrap(), checkpoint);
+        assert_eq!(std::fs::read(&current).unwrap(), filter_checkpoint);
+        let reopened = load_project(&current_path).unwrap().project;
+        assert_eq!(reopened.format_version, EDITABLE_PATH_VERSION);
+        assert!(matches!(&reopened.effect(path).unwrap().1.kind, texturecraft_engine::core::EffectKind::Path(paths) if paths[0].id.is_some()));
+
         let run = app.session_marker.as_ref().unwrap().id();
         let copies = texturecraft_engine::autosave_cmds::recovery_copies(&autosave, &[run].into()).unwrap();
-        assert_eq!(copies.len(), 2);
+        assert_eq!(copies.len(), 3);
         assert!(copies.iter().all(|copy| copy.saved_project == app.session.path));
 
+        app.session.undo().unwrap();
+        assert_eq!(save(&mut app), current);
         app.session.undo().unwrap();
         assert_eq!(save(&mut app), earlier);
         app.session.redo().unwrap();
         assert_eq!(save(&mut app), current);
-        assert_eq!(saved_projects(&autosave), 2);
+        app.session.redo().unwrap();
+        assert_eq!(save(&mut app), current_path);
+        assert_eq!(saved_projects(&autosave), 3);
     }
 
     #[test]
-    fn autosave_filter_blends_keep_the_unsaved_projects_earlier_checkpoint() {
-        check_autosave_filter_blends(false);
+    fn unsaved_recovery_preserves_checkpoints_across_filter_and_path_changes() {
+        check_autosave_format_checkpoints(false);
     }
 
     #[test]
-    fn autosave_filter_blends_keep_the_saved_projects_earlier_checkpoint() {
-        check_autosave_filter_blends(true);
+    fn saved_recovery_preserves_checkpoints_across_filter_and_path_changes() {
+        check_autosave_format_checkpoints(true);
     }
 
     #[test]
