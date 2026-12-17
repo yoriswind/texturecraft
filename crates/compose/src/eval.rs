@@ -70,6 +70,26 @@ const MIN_BOUNDS_EXTENT: f32 = 1e-6;
 /// Stack values being composited, per channel.
 type Acc = [[f32; 3]; NCH];
 
+/// Coverage of the effective stack, independent of channel values.
+type Coverage = [f32; NCH];
+
+/// Accumulate the same effective layer weight used by `apply`.
+fn cover_channel(coverage: &mut Coverage, plan: &ChanPlan, content: f32, mask: f32) {
+    if let Some(slot) = coverage.get_mut(plan.ch) {
+        let weight = if plan.blend == BlendMode::Replace { plan.opacity * mask } else { content * plan.opacity * mask };
+        *slot += (1.0 - *slot) * weight;
+    }
+}
+
+/// Pass-through folders interpolate the child stack with the parent per channel.
+fn cover_group(parent: &mut Coverage, inner: &Coverage, plans: &[ChanPlan], mask: f32) {
+    for plan in plans {
+        if let (Some(outer), Some(child)) = (parent.get_mut(plan.ch), inner.get(plan.ch)) {
+            *outer += (*child - *outer) * plan.opacity * mask;
+        }
+    }
+}
+
 /// What the live stroke's stencil lets through at a texel ([`Stencil::paint_world`])
 type StencilPaint = Option<(Option<[f32; 3]>, f32)>;
 
@@ -3123,7 +3143,9 @@ struct Texel<'a, 'b> {
     /// `eval` stops when it reaches this layer.
     stop: Option<(LayerId, usize)>,
     /// Stack values recorded by the anchor points evaluated so far; true marks a mask anchor (gray, not channel values).
-    anchors: Vec<(LayerId, Acc, bool)>,
+    anchors: Vec<(LayerId, Acc, bool, Coverage)>,
+    /// Coverage follows the same stack and folder cuts as the material values.
+    coverage: Coverage,
     /// The stack below the layer whose mask compares its channels (recorded by `eval` there, or where it stops)
     below: Option<Acc>,
     /// The material Baked Lighting Stylized reads its highlights from: the stack with the layer it lights (its other channels) laid on
@@ -3180,6 +3202,7 @@ impl<'a, 'b> Texel<'a, 'b> {
             stroke,
             stop: None,
             anchors: Vec::new(),
+            coverage: [0.0; NCH],
             below: None,
             lit: None,
             tape: Tape::Off,
@@ -3590,13 +3613,13 @@ impl<'a, 'b> Texel<'a, 'b> {
     /// The stack value anchor point `anchor` recorded for `channel` (the channel default for an
     /// anchor not evaluated yet)
     fn anchored(&self, anchor: LayerId, channel: Channel) -> [f32; 3] {
-        let values = self.anchors.iter().rev().find(|(id, ..)| *id == anchor).and_then(|(_, values, _)| values.get(channel.index()).copied());
+        let values = self.anchors.iter().rev().find(|(id, ..)| *id == anchor).and_then(|(_, values, ..)| values.get(channel.index()).copied());
         values.unwrap_or_else(|| channel.default_value())
     }
 
     /// Whether anchor point `anchor` sits in a mask, where every channel holds the mask's gray.
     fn is_mask_anchor(&self, anchor: LayerId) -> bool {
-        self.anchors.iter().rev().find(|(id, ..)| *id == anchor).is_some_and(|(_, _, mask)| *mask)
+        self.anchors.iter().rev().find(|(id, ..)| *id == anchor).is_some_and(|(_, _, mask, _)| *mask)
     }
 
     /// 1 where a fill placed by `proj` at `coords` lands inside its 0..1 tile on every axis `sampling.wrap` does not repeat, else 0
@@ -4214,7 +4237,7 @@ impl<'a, 'b> Texel<'a, 'b> {
                 }
 
                 // Every channel of a mask anchor reads the mask's gray
-                EffectKind::Anchor => self.anchors.push((effect.id, [[value.clamp(0.0, 1.0); 3]; NCH], true)),
+                EffectKind::Anchor => self.anchors.push((effect.id, [[value.clamp(0.0, 1.0); 3]; NCH], true, [1.0; NCH])),
 
                 // Content-only effects
                 EffectKind::Material(_) => {}
@@ -4264,17 +4287,21 @@ impl<'a, 'b> Texel<'a, 'b> {
             match &node.content {
                 // Masked-out groups still run when they record anchors or hold the stop layer
                 Content::Group(children) if mask > 0.0 || node.has_anchor || self.stop.is_some() => {
+                    let parent_coverage = self.coverage;
                     let mut inner = *acc;
                     if self.eval(children, &mut inner) {
                         return true;
                     }
 
+                    let inner_coverage = self.coverage;
+                    self.coverage = parent_coverage;
                     if mask > 0.0 {
                         mix_group(acc, &inner, &node.chans, mask);
+                        cover_group(&mut self.coverage, &inner_coverage, &node.chans, mask);
                     }
                 }
                 Content::Fill { .. } | Content::Paint { .. } if mask > 0.0 => {
-                    let before = if node.anchors.iter().any(|(_, cut)| cut.is_some()) { Some(*acc) } else { None };
+                    let before = if node.anchors.iter().any(|(_, cut)| cut.is_some()) { Some((*acc, self.coverage)) } else { None };
 
                     // A layer lit by its material evaluates its other channels first (see `Texel::lit_content`)
                     if node.lights {
@@ -4284,24 +4311,26 @@ impl<'a, 'b> Texel<'a, 'b> {
                         for chan_plan in &node.chans {
                             if let Some((value, coverage)) = self.tape_content(&node.content, chan_plan) {
                                 apply(acc, chan_plan, value, coverage, mask);
+                                cover_channel(&mut self.coverage, chan_plan, coverage, mask);
                             }
                         }
                     }
 
                     // Anchors inside the content stack read the stack cut at that point, lit by the same material
                     for (anchor, cut) in &node.anchors {
-                        let recorded = match (cut, before) {
-                            (Some(cut), Some(mut cut_acc)) => {
+                        let (recorded, recorded_coverage) = match (cut, before) {
+                            (Some(cut), Some((mut cut_acc, mut cut_coverage))) => {
                                 for chan_plan in &node.chans {
                                     if let Some((value, coverage)) = self.content_to(&node.content, chan_plan, *cut) {
                                         apply(&mut cut_acc, chan_plan, value, coverage, mask);
+                                        cover_channel(&mut cut_coverage, chan_plan, coverage, mask);
                                     }
                                 }
-                                cut_acc
+                                (cut_acc, cut_coverage)
                             }
-                            _ => *acc,
+                            _ => (*acc, self.coverage),
                         };
-                        self.anchors.push((*anchor, recorded, false));
+                        self.anchors.push((*anchor, recorded, false, recorded_coverage));
                     }
                     self.lit = None;
                     continue;
@@ -4309,7 +4338,7 @@ impl<'a, 'b> Texel<'a, 'b> {
                 _ => {}
             }
             for (anchor, _) in &node.anchors {
-                self.anchors.push((*anchor, *acc, false));
+                self.anchors.push((*anchor, *acc, false, self.coverage));
             }
         }
         false
@@ -4329,6 +4358,7 @@ impl<'a, 'b> Texel<'a, 'b> {
             };
             if let Some((value, coverage)) = content {
                 apply(acc, chan_plan, value, coverage, mask);
+                cover_channel(&mut self.coverage, chan_plan, coverage, mask);
             }
         }
     }
@@ -7976,6 +8006,53 @@ soft {soft:?}"
         let (_, _, data) = flat.iter().find(|(_, t, _)| *t == (0, 0)).unwrap();
         let o = 3 * TILE as usize + 3;
         assert!((from_u16(data[o * 2]) - 0.55).abs() < 1e-3 && (from_u16(data[o * 2 + 1]) - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn anchor_coverage_distinguishes_black_paint_from_empty_texels() {
+        let mut f = fixture();
+        let layer = f.project.alloc_id();
+        f.project.insert_layer(0, Layer::new(layer, "Paint", LayerKind::Paint, &[Channel::BaseColor]), None, false).unwrap();
+        let paint = content_fx(&mut f, layer, EffectKind::Paint);
+        let anchor = content_fx(&mut f, layer, EffectKind::Anchor);
+        f.pixels.layer_mut(paint, Channel::BaseColor, (64, 64)).set(3, 3, &[0, 0, 0, u16::MAX]);
+
+        let images = ImageStore::default();
+        let inputs = inputs(&f, &images, None);
+        let projectors = ProjectorDepthCache::default();
+        let evaluation = EvaluationInputs::new(&inputs, &projectors).of_the_session_stack();
+        let nodes = plan(&evaluation, &f.project.texture_sets[0].stack, &[Channel::BaseColor], 0, 0, 0, None);
+        let sample = |x, y| {
+            let mut texel = Texel::new(&evaluation, x, y, (y * TILE + x) as usize, 0.0);
+            let mut values = Channel::ALL.map(Channel::default_value);
+            texel.eval(&nodes, &mut values);
+            texel.anchors.iter().find(|(id, ..)| *id == anchor).map(|(_, _, _, coverage)| coverage[Channel::BaseColor.index()])
+        };
+        assert!(sample(3, 3).is_some_and(|coverage| coverage > 0.99));
+        assert!(sample(4, 3).is_some_and(|coverage| coverage == 0.0));
+    }
+
+    #[test]
+    fn anchor_coverage_follows_folder_masks_and_replace_weights() {
+        let plan = |blend| ChanPlan {
+            ch: Channel::Height.index(),
+            kind: ChannelKind::Signed,
+            comps: 1,
+            blend,
+            opacity: 0.5,
+            data: None,
+            effects: Vec::new(),
+            start: None,
+        };
+        let mut parent = [0.0; NCH];
+        let mut inner = parent;
+        let normal = plan(BlendMode::Normal);
+        cover_channel(&mut inner, &normal, 0.4, 1.0);
+        cover_group(&mut parent, &inner, &[normal], 0.5);
+        assert!((parent[Channel::Height.index()] - 0.05).abs() < 1e-6);
+        let replace = plan(BlendMode::Replace);
+        cover_channel(&mut parent, &replace, 0.1, 1.0);
+        assert!((parent[Channel::Height.index()] - 0.525).abs() < 1e-6);
     }
 
     #[test]
