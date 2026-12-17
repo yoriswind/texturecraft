@@ -64,6 +64,36 @@ folder whose layers' blend modes go past a channel's range (an image would clip 
 source), in every texture set, as `layer.flatten` does, in one undo step, and replies `{layers}`;
 the source layer stays as it is.
 
+`path.list {layer?, effect?}` lists applied paths in the selected layer or one specified path
+sublayer. The result is `{paths: [{effect, id, index, label, visible, mask, points}], clipboardReady, hasDraft}`.
+Use the returned `{effect, id}` with `path.edit`, `path.remove`, `path.duplicate`, `path.copy`,
+`path.rename {effect, id, label}`, and `path.visible {effect, id, visible}`. The opaque ID stays
+attached to the path if earlier rows are removed. Existing zero-based `index` parameters also work.
+`path.paste {effect?}` adds a new path at the selected paint target or named sublayer. With an
+existing `{effect, id}` as the target, `path.pasteBrush` updates its brush settings and
+`path.pastePoints` updates its points and point styles. Points can be pasted within the same
+coordinate space (3D or UV). Apply or cancel a new path draft before changing other stored paths.
+The path clipboard lasts for the project session.
+
+`path.upAxis {axis: x|y|z|negativeX|negativeY|negativeZ|null}` sets an active 3D path's fixed
+brush up direction. `null` uses the view's up direction, which also applies to older paths.
+A brush with Follow Path enabled continues to use the path direction.
+
+`path.togglePreview {}` toggles the Path tool's next-segment preview and returns `{preview}`.
+The default shortcut is Shift+P while the Path tool is active. This is an undoable session
+view setting. It leaves the stored path, painted pixels and project file alone.
+
+Hold J (the remappable **Snap the next Path segment to an angle** shortcut) while adding
+a point to create a straight incoming segment at the configured angle step. If mesh snap
+is active, its feature pick uses the snapped ray and takes precedence when offset from it.
+`path.pointStyle {index?, straightIn?}` can also change whether the incoming segment is straight.
+
+`path.applyPreset {preset, at: [x,y], viewport?, replace?}` places one of `taperedLine`, `arch`,
+`loop` or `diamond` around a viewport point using the current brush. Pass `uvAt: [u,v]`
+instead of `at` for a 2D path. Every point must fit before the curve changes. If a path
+is already open, `replace: true` explicitly changes its curve in the same view. Undo restores
+the old curve. `path.favoritePreset {preset, favorite}` updates the saved Path favorites in one undoable action.
+
 `mask.export {layer?, path}` writes the layer's evaluated mask as a 16-bit grayscale PNG at the
 texture set's resolution: black where the mesh does not cover the texture, with the orientation
 of the exported textures (top row first). A UV-tiled set writes one file per tile, each at its

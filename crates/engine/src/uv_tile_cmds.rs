@@ -159,10 +159,10 @@ pub(crate) fn relayout(doc: &mut Document, ts: usize, old: &TextureSet, log: &mu
             let Some(layer) = doc.project.layers.get_mut(&id) else { continue };
             for effect in layer.mask.iter_mut().flat_map(|m| &mut m.effects).chain(&mut layer.content_effects) {
                 let texturecraft_core::EffectKind::Path(paths) = &mut effect.kind else { continue };
-                for point in paths.iter_mut().filter(|path| path.uv).flat_map(|path| &mut path.points) {
-                    let uv = [point[0], point[1]];
-                    let next = after.atlas_uv(before.view_uv(uv, uv));
-                    point[..2].copy_from_slice(&next);
+                for path in paths.iter_mut().filter(|path| path.uv) {
+                    for (index, point) in path.points.iter_mut().enumerate() {
+                        *point = crate::path_tool::remap_uv_path_control(&before, &after, *point, path.point_styles.get_mut(index));
+                    }
                 }
             }
         }
@@ -377,6 +377,33 @@ mod tests {
         assert_eq!(first(&s), [0.625, 0.25, 0.0]);
         s.undo().unwrap();
         assert_eq!(first(&s), [0.75, 0.5, 0.0]);
+    }
+
+    #[test]
+    fn mixed_tile_resolution_preserves_linked_tangent_endpoints_across_the_seam() {
+        use texturecraft_core::PathTangents;
+
+        let mut session = udim_session();
+        execute(&mut session, "tool.path", &json!({"uvPoints": [[0.25, 0.5], [0.625, 0.5], [0.875, 0.5]]})).unwrap();
+        let handles = PathTangents { outgoing: [-0.25, 0.125, 0.0], incoming: None, aligned: false };
+        execute(&mut session, "path.pointStyle", &json!({"index": 1, "tangents": handles})).unwrap();
+        execute(&mut session, "tool.path", &json!({"commit": true})).unwrap();
+
+        let endpoints = |session: &Session| {
+            let paths = session.doc.project.layers.values().flat_map(|layer| &layer.content_effects).find_map(|effect| session.paths(effect.id)).unwrap();
+            let [x, y, _] = paths[0].points[1];
+            let tangents = paths[0].point_styles[1].tangents.unwrap();
+            let layout = session.doc.project.texture_sets[0].block_scales();
+            let endpoint = |offset: [f32; 3]| layout.view_uv([x + offset[0], y + offset[1]], [x, y]);
+            assert!(tangents.incoming.is_none(), "the two handles stay linked");
+            [endpoint(tangents.outgoing), endpoint(tangents.incoming())]
+        };
+        let expected = [[0.375, 0.625], [0.875, 0.375]];
+        assert_eq!(endpoints(&session), expected);
+        execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
+        assert_eq!(endpoints(&session), expected);
+        session.undo().unwrap();
+        assert_eq!(endpoints(&session), expected);
     }
 
     #[test]

@@ -8,7 +8,8 @@ pub(super) struct Dab {
     pub(super) tangent: [f32; 4],
     pub(super) bitangent: [f32; 4],
     pub(super) seed: u32,
-    pub(super) padding: [u32; 3],
+    pub(super) point_opacity: f32,
+    pub(super) padding: [u32; 2],
     /// A symmetry copy's source origin with w 1, zero for any other dab.
     pub(super) source: [f32; 4],
     /// The columns of the copy's `StampSource::to_source`.

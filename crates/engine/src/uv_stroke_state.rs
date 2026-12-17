@@ -1,7 +1,7 @@
 //! Where a stroke in the 2D view is between pointer samples.
 
 use texturecraft_geom::glam::Vec2;
-use texturecraft_paint::{BrushSettings, UvStamp};
+use texturecraft_paint::{BrushSettings, UvStamp, path::DabScales};
 
 /// Shortest spacing, including stamps with zero pressure and radius.
 const MIN_UV_STAMP_STEP: f32 = 1e-5;
@@ -34,10 +34,24 @@ impl UvStrokeState {
         uv: Vec2,
         pressure: f32,
         height_over_width: f32,
+        consume: impl FnMut(&mut Vec<UvStamp>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.sample_scaled(settings, uv, pressure, height_over_width, DabScales::NEUTRAL, consume)
+    }
+
+    pub(crate) fn sample_scaled<E>(
+        &mut self,
+        settings: &BrushSettings,
+        uv: Vec2,
+        pressure: f32,
+        height_over_width: f32,
+        scales: DabScales,
         mut consume: impl FnMut(&mut Vec<UvStamp>) -> Result<(), E>,
     ) -> Result<(), E> {
-        let radius = settings.uv_stamp_radius(pressure);
-        let step = stamp_step(settings, radius);
+        let nominal_radius = settings.uv_stamp_radius(pressure);
+        let step = stamp_step(settings, scales.spacing_radius(nominal_radius));
+        let radius = scales.radius(nominal_radius);
+        let flow = scales.flow(settings.flow);
         let angle = match self.last {
             Some(previous) if settings.follow_path && uv != previous => {
                 settings.angle + ((previous.y - uv.y) * height_over_width).atan2(uv.x - previous.x).to_degrees() - 90.0

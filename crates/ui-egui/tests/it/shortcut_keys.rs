@@ -35,6 +35,26 @@ fn extra_shift_or_alt_does_not_run_a_plain_key_shortcut() {
 }
 
 #[test]
+fn path_preview_shortcut_is_rebindable_and_only_acts_in_path() {
+    let mut h = harness();
+    h.state_mut().ui.keymap.insert("path.togglePreview".into(), "F7".into());
+    h.run_steps(2);
+    assert!(h.state().session.tool.path.display.preview);
+    h.event(press(Key::F7, Modifiers::NONE, false));
+    h.run_steps(2);
+    assert!(h.state().session.tool.path.display.preview);
+
+    texturecraft_engine::execute(&mut h.state_mut().session, "layer.add.paint", &serde_json::json!({})).unwrap();
+    texturecraft_engine::execute(&mut h.state_mut().session, "tool.path", &serde_json::json!({})).unwrap();
+    h.run_steps(2);
+    h.event(press(Key::F7, Modifiers::NONE, false));
+    h.run_steps(2);
+    assert!(!h.state().session.tool.path.display.preview);
+    assert_eq!(h.state_mut().session.undo().unwrap(), "Path");
+    assert!(h.state().session.tool.path.display.preview);
+}
+
+#[test]
 fn a_held_key_runs_its_command_again() {
     let mut h = harness();
     // Tab also moves egui's keyboard focus, and a focused text field stops the second press.

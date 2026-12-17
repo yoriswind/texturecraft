@@ -660,12 +660,14 @@ pub struct Session {
     pub(crate) path_hidden_materials: BTreeSet<usize>,
     /// A path sublayer as last painted, so a repaint skips the paths an edit didn't reach.
     pub(crate) path_cache: Option<crate::path_tool::PathCache>,
+    /// One copied stored path, independent of layer, mask and effect clipboards.
+    pub(crate) path_clipboard: Option<crate::path_tool::PathClipboard>,
     /// Tiles painted since `render_paths` cleared it (the footprint of one path).
     pub(crate) path_tiles: std::collections::BTreeSet<(u32, u32)>,
     /// A new path's live preview: the path becomes an undo step only when it is applied
     pub(crate) path_draft: Option<crate::path_draft::PathDraft>,
     /// Point changes of the path being edited: (earlier states for undo, undone states for redo)
-    pub(crate) path_steps: (VecDeque<crate::path_tool::PathState>, VecDeque<crate::path_tool::PathState>),
+    pub(crate) path_steps: (VecDeque<crate::path_tool::PathHistoryStep>, VecDeque<crate::path_tool::PathHistoryStep>),
     pub path: Option<String>,
     /// False in the empty state (the app at start, or after File > Close): the document is a
     /// tiny placeholder that panels do not show. Project-independent commands remain available
@@ -769,6 +771,7 @@ impl Session {
             painting_paths: false,
             path_hidden_materials: BTreeSet::new(),
             path_cache: None,
+            path_clipboard: None,
             path_tiles: Default::default(),
             path_draft: None,
             path_steps: Default::default(),
@@ -1227,10 +1230,10 @@ impl Session {
             if old.layout().2 != new.layout().2 {
                 let remap = |uv| new.atlas_uv(old.view_uv(uv, uv));
                 if self.tool.path.uv {
-                    for point in &mut self.tool.path.points {
-                        let [x, y] = remap([point.x, point.y]);
-                        point.x = x;
-                        point.y = y;
+                    let path = &mut self.tool.path;
+                    for (index, point) in path.points.iter_mut().enumerate() {
+                        let style = path.point_styles.get_mut(index);
+                        *point = texturecraft_geom::glam::Vec3::from_array(crate::path_tool::remap_uv_path_control(old, new, point.to_array(), style));
                     }
                 }
 
@@ -2188,6 +2191,8 @@ mod uv_layout_tests {
         let path_point = Vec3::new(0.75, 0.5, 0.0);
         let clone_source = CloneSource { uv: [0.75, 0.5], offset: Some([0.5, 0.25]) };
         session.tool.path.push(path_point, true);
+        let handles = texturecraft_core::PathTangents { outgoing: [-0.375, 0.125, 0.0], incoming: Some([0.125, 0.25, 0.0]), aligned: false };
+        session.tool.path.point_styles.push(texturecraft_core::PathPointStyle { tangents: Some(handles), ..Default::default() });
         session.tool.clone_source = Some(clone_source);
         let resize = json!({"tile": 1002, "resolution": 128});
 
@@ -2201,11 +2206,15 @@ mod uv_layout_tests {
             (path_point, Some(clone_source)),
             "the failed resize must preserve both tool coordinates and the clone offset"
         );
+        assert_eq!(session.tool.path.point_styles[0].tangents, Some(handles));
         assert!(!session.can_undo(), "the failed resize did not add an undo step");
 
         crate::execute(&mut session, "textureSet.tile.resolution", &resize).unwrap();
 
         assert_eq!(session.tool.path.points[0], Vec3::new(0.625, 0.25, 0.0));
+        let remapped = session.tool.path.point_styles[0].tangents.unwrap();
+        assert_eq!(remapped.outgoing, [-0.1875, 0.0625, 0.0]);
+        assert_eq!(remapped.incoming, Some([0.0625, 0.125, 0.0]));
         assert_eq!(session.tool.clone_source, Some(CloneSource { uv: [0.625, 0.25], offset: Some([0.375, 0.0]) }));
     }
 

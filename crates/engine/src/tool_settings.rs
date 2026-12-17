@@ -3,10 +3,11 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::path_tool::PathPresetFavorites;
 use crate::session::{CloneFrom, StencilLook, ToolState};
 use texturecraft_paint::BrushSettings;
 
-/// Brush, symmetry, stencil placement, smudge strength, clone mode and alignment and path switches. Left out
+/// Brush, symmetry, stencil placement, smudge strength, clone mode and alignment, and Path preferences. Left out
 /// because they belong to one project: the clone source point, the stencil image, the points of
 /// the path being drawn and the brush's image alpha (an image resource of that project).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -20,6 +21,8 @@ pub struct ToolSettings {
     pub clone_aligned: bool,
     pub path_closed: bool,
     pub path_fill: bool,
+    #[serde(default, skip_serializing_if = "PathPresetFavorites::is_empty")]
+    pub path_favorites: PathPresetFavorites,
 }
 
 fn aligned_by_default() -> bool {
@@ -45,6 +48,7 @@ impl ToolSettings {
             clone_aligned: tool.clone_aligned,
             path_closed: tool.path.closed,
             path_fill: tool.path.fill,
+            path_favorites: tool.path.display.preset_favorites,
         }
     }
 
@@ -61,5 +65,6 @@ impl ToolSettings {
         tool.clone_aligned = self.clone_aligned;
         tool.path.closed = self.path_closed;
         tool.path.fill = self.path_fill;
+        tool.path.display.preset_favorites = self.path_favorites;
     }
 }

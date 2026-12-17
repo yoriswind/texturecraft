@@ -58,6 +58,222 @@ fn drag(h: &mut AppHarness<'_>, from: Pos2, to: Pos2) {
     h.run_steps(2);
 }
 
+#[test]
+fn an_automatic_tangent_click_is_neutral_and_a_drag_is_one_undo() {
+    let mut h = harness();
+    for point in [A, B, C, B] {
+        click(&mut h, point);
+    }
+    let original = h.state().session.tool.path.points.clone();
+    let outgoing = B + (C - A) / 6.0;
+
+    click(&mut h, outgoing);
+    assert_eq!(h.state().session.tool.path.points, original);
+    assert!(h.state().session.tool.path.point_style(1).tangents.is_none());
+
+    drag(&mut h, outgoing, outgoing + egui::vec2(14.0, -30.0));
+    let path = &h.state().session.tool.path;
+    assert_eq!(path.points, original);
+    let tangents = path.point_style(1).tangents.unwrap();
+    assert!(tangents.outgoing[1].abs() > 0.001);
+    assert_eq!(tangents.incoming(), tangents.outgoing.map(|axis| -axis));
+
+    h.state_mut().session.undo().unwrap();
+    assert!(h.state().session.tool.path.point_style(1).tangents.is_none());
+    h.state_mut().session.redo().unwrap();
+    assert_eq!(h.state().session.tool.path.point_style(1).tangents, Some(tangents));
+}
+
+#[test]
+fn a_tangent_drag_releases_ownership_when_an_independent_edit_changes_the_style() {
+    let mut h = harness();
+    for point in [A, B, C, B] {
+        click(&mut h, point);
+    }
+    let outgoing = B + (C - A) / 6.0;
+    pointer(&mut h, outgoing, Some(true));
+    pointer(&mut h, outgoing + egui::vec2(14.0, -20.0), None);
+    let session = &mut h.state_mut().session;
+    assert!(session.tool.path.point_style(1).tangents.is_some());
+    execute(session, "path.pointStyle", &json!({"index": 1, "opacityScale": 0.5})).unwrap();
+    let edited = session.tool.path.point_style(1);
+
+    pointer(&mut h, outgoing + egui::vec2(22.0, -35.0), None);
+    pointer(&mut h, outgoing, Some(false));
+    assert_eq!(h.state().session.tool.path.point_style(1), edited);
+}
+
+#[test]
+fn the_mesh_snap_choice_drives_path_placement_in_the_3d_view() {
+    use texturecraft_engine::geom::glam::Vec2;
+    use texturecraft_engine::paint::path::MeshSnap;
+    use texturecraft_engine::path_tool::PathSnapCache;
+
+    let (mut h, center, _) = split_harness();
+    h.get_all_by_label("Mesh snap off").next().unwrap().click();
+    h.run_steps(2);
+    h.get_by_label("Snap to vertices").click();
+    h.run_steps(2);
+    let pointer = center + egui::vec2(21.0, 13.0);
+    let view = h.state().viewport_rect;
+    let session = &h.state().session;
+    let local = Vec2::new(pointer.x - view.left(), pointer.y - view.top());
+    let expected = PathSnapCache::default().pick(session, local, session.viewport, MeshSnap::Vertex).unwrap();
+    assert_ne!(expected, session.pick(local, session.viewport).unwrap().pos);
+
+    click(&mut h, pointer);
+    assert_eq!(h.state().session.tool.path.points, vec![expected]);
+}
+
+#[test]
+fn the_3d_point_gizmo_moves_a_group_in_one_undo_step() {
+    let (mut h, center, _) = split_harness();
+    click(&mut h, center);
+    click(&mut h, center + egui::vec2(44.0, 0.0));
+    assert!(h.state_mut().session.select_path_points([0, 1]));
+    h.get_all_by_label("Show point transform gizmo").next().unwrap().click();
+    h.run_steps(2);
+
+    let app = h.state();
+    let rect = app.viewport_rect;
+    let pivot = app.session.path_selection_pivot().unwrap();
+    let ndc = app.session.camera.project(pivot, rect.width() / rect.height()).unwrap();
+    let handle = rect.center() + egui::vec2(ndc.x * rect.width() * 0.5, -ndc.y * rect.height() * 0.5);
+    let original = app.session.tool.path.points.clone();
+    click(&mut h, handle);
+    assert_eq!(h.state().session.tool.path.points, original, "clicking the gizmo does not insert a point");
+    drag(&mut h, handle, handle + egui::vec2(26.0, 18.0));
+    let moved = &h.state().session.tool.path.points;
+    assert_eq!(moved.len(), 2);
+    assert_ne!(*moved, original);
+    assert!((moved[0] - original[0]).abs_diff_eq(moved[1] - original[1], 1e-4));
+    h.state_mut().session.undo().unwrap();
+    assert_eq!(h.state().session.tool.path.points, original);
+    assert!(h.state().session.tool.path.display.gizmo.visible, "the drag created one step after the visibility change");
+
+    h.get_all_by_label("Select path points in a rectangle").next().unwrap().click();
+    h.run_steps(2);
+    drag(&mut h, handle, handle + egui::vec2(1.0, -30.0));
+    assert_eq!(h.state().session.tool.path.points, original, "the enabled marquee owns this drag even on the gizmo");
+    assert_eq!(h.state().session.tool.path.selected_point_indices().count(), 0);
+}
+
+#[test]
+fn the_remapped_angle_hold_creates_a_straight_segment_until_release() {
+    let mut h = harness();
+    h.state_mut().ui.keymap.insert("ui.hold.pathAngle".into(), "K".into());
+    h.run_steps(2);
+    click(&mut h, A);
+    let held = |pressed| Event::Key { key: Key::K, physical_key: Some(Key::K), pressed, repeat: false, modifiers: Modifiers::NONE };
+    h.input_mut().events.push(held(true));
+    h.step();
+    click(&mut h, A + egui::vec2(110.0, 10.0));
+
+    let path = &h.state().session.tool.path;
+    assert_eq!(path.points.len(), 2);
+    assert!((path.points[1].y - path.points[0].y).abs() < 1e-5);
+    assert!(path.point_style(1).straight_in);
+
+    h.input_mut().events.push(held(false));
+    h.step();
+    click(&mut h, C + egui::vec2(0.0, 35.0));
+    let path = &h.state().session.tool.path;
+    assert_eq!(path.points.len(), 3);
+    assert!(!path.point_style(2).straight_in);
+}
+
+#[test]
+fn the_selected_3d_path_point_has_independent_size_and_opacity_edits() {
+    let mut h = harness();
+    h.state_mut().ui.layout = ViewLayout::Only3D;
+    let point = h.state_mut().session.append_path_point(texturecraft_engine::geom::glam::Vec3::ZERO, false).unwrap();
+    h.run_steps(4);
+    let original = h.state().session.tool.path.point_style(point);
+
+    let size = h.get_by_role_and_label(egui::Role::Slider, "Point size (%)").rect();
+    drag(&mut h, size.center(), pos2(size.right() - size.width() * 0.2, size.center().y));
+    let raised = h.state().session.tool.path.point_style(point);
+    assert!(raised.size_scale > original.size_scale);
+    assert_eq!(raised.opacity_scale, original.opacity_scale);
+
+    let opacity = h.get_by_role_and_label(egui::Role::Slider, "Point opacity (%)").rect();
+    click(&mut h, opacity.center());
+    let edited = h.state().session.tool.path.point_style(point);
+    assert!(edited.opacity_scale < original.opacity_scale);
+    assert_eq!(edited.size_scale, raised.size_scale);
+
+    h.state_mut().session.undo().unwrap();
+    assert_eq!(h.state().session.tool.path.point_style(point), raised);
+    h.state_mut().session.undo().unwrap();
+    assert_eq!(h.state().session.tool.path.point_style(point), original);
+}
+
+#[test]
+fn select_all_and_marquee_change_the_selection_without_moving_the_path() {
+    let mut h = harness();
+    for point in [A, B, C] {
+        click(&mut h, point);
+    }
+    let positions = h.state().session.tool.path.points.clone();
+    let selection = |h: &AppHarness<'_>| h.state().session.tool.path.selected_point_indices().collect::<Vec<_>>();
+    assert_eq!(selection(&h), [2]);
+
+    h.event(Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND });
+    h.run_steps(2);
+    assert_eq!(selection(&h), [0, 1, 2]);
+
+    h.get_all_by_label("Select path points in a rectangle").next().unwrap().click();
+    h.run_steps(2);
+    drag(&mut h, A - egui::vec2(20.0, 20.0), B + egui::vec2(20.0, 20.0));
+    assert_eq!(selection(&h), [0, 1]);
+    assert_eq!(h.state().session.tool.path.points, positions);
+
+    h.state_mut().session.undo().unwrap();
+    assert_eq!(selection(&h), [0, 1, 2]);
+}
+
+#[test]
+fn the_rotated_uv_marquee_selects_points_inside_the_screen_rectangle() {
+    let mut h = harness();
+    h.state_mut().ui.uv_rotation = std::f32::consts::FRAC_PI_4;
+    h.run_steps(2);
+    let inside = B + egui::vec2(10.0, -10.0);
+    let outside = B + egui::vec2(44.0, -5.0);
+    click(&mut h, inside);
+    click(&mut h, outside);
+    let original = h.state().session.tool.path.points.clone();
+    assert_eq!(original.len(), 2);
+
+    h.get_all_by_label("Select path points in a rectangle").next().unwrap().click();
+    h.run_steps(2);
+    drag(&mut h, B - egui::vec2(20.0, 20.0), B + egui::vec2(20.0, 20.0));
+    let path = &h.state().session.tool.path;
+    assert_eq!(path.selected_point_indices().collect::<Vec<_>>(), [0]);
+    assert_eq!(path.points, original);
+}
+
+#[test]
+fn the_remove_button_names_the_selection_it_will_delete() {
+    let mut h = harness();
+    for point in [A, B, C] {
+        click(&mut h, point);
+    }
+    let original = h.state().session.tool.path.points.clone();
+    assert!(!h.get_all_by_label("Remove point").next().unwrap().accesskit_node().is_disabled());
+
+    assert!(h.state_mut().session.select_path_points([0, 1]));
+    h.run_steps(2);
+    let label = "Remove selected points";
+    h.get_all_by_label(label).next().unwrap().scroll_to_me();
+    h.run_steps(30);
+    h.get_all_by_label(label).next().unwrap().click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.tool.path.points, [original[2]]);
+
+    h.state_mut().session.undo().unwrap();
+    assert_eq!(h.state().session.tool.path.points, original);
+}
+
 /// Dispatch an unmodified tool key and settle the resulting UI state
 fn key(h: &mut AppHarness<'_>, key: Key) {
     h.input_mut().events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
@@ -69,6 +285,62 @@ fn path_sublayers(h: &AppHarness<'_>) -> Vec<(LayerId, usize)> {
     let s = &h.state().session;
     let layer = s.doc.project.layer(s.selected_layer().unwrap()).unwrap();
     layer.content_effects.iter().filter_map(|e| s.paths(e.id).map(|p| (e.id, p.len()))).collect()
+}
+
+#[test]
+fn the_viewport_places_a_favorite_preset_and_escape_preserves_the_draft() {
+    use texturecraft_engine::path_tool::PathPreset;
+
+    let (mut h, center, _) = split_harness();
+    click(&mut h, center + egui::vec2(-40.0, 28.0));
+    click(&mut h, center + egui::vec2(40.0, 28.0));
+    let original = h.state().session.tool.path.points.clone();
+    h.get_all_by_label("Path presets").next().unwrap().click();
+    h.run_steps(2);
+    h.get_by_label("Add Arch to Path favorites").click();
+    h.run_steps(2);
+    assert!(h.state().session.tool.path.display.preset_favorites.contains(PathPreset::Arch));
+    assert_eq!(h.state().session.tool.path.points, original);
+    assert!(h.get_by_label("Favorite Path presets").rect().is_positive());
+
+    h.get_by_label("Arch").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.tool.path.points, original, "choosing a preset waits for placement");
+    key(&mut h, Key::Escape);
+    assert_eq!(h.state().session.tool.path.points, original, "Escape disarms the picker without canceling the draft");
+
+    h.get_all_by_label("Path presets").next().unwrap().click();
+    h.run_steps(2);
+    h.get_by_label("Arch").click();
+    h.run_steps(2);
+    click(&mut h, center);
+    assert_eq!(h.state().session.tool.path.points.len(), 5);
+    assert_ne!(h.state().session.tool.path.points, original);
+    h.state_mut().session.undo().unwrap();
+    assert_eq!(h.state().session.tool.path.points, original, "one undo restores the prior 3D curve");
+    assert!(h.state().session.tool.path.display.preset_favorites.contains(PathPreset::Arch));
+}
+
+#[test]
+fn the_toolbar_path_list_hides_a_stored_path_and_undo_restores_it() {
+    let mut h = harness();
+    for at in [A, B, C] {
+        click(&mut h, at);
+    }
+    h.get_all_by_label("Apply").next().unwrap().click();
+    h.run_steps(2);
+    let [(effect, 1)] = path_sublayers(&h)[..] else { panic!("expected one applied path") };
+    let before = h.state().session.history_labels().len();
+
+    h.get_by_label("Paths").click();
+    h.run_steps(2);
+    h.get_by_label("Hide path").click();
+    h.run_steps(2);
+    assert!(h.state().session.paths(effect).unwrap()[0].hidden);
+    assert_eq!(h.state().session.history_labels().len(), before + 1);
+
+    h.state_mut().session.undo().unwrap();
+    assert!(!h.state().session.paths(effect).unwrap()[0].hidden);
 }
 
 /// Channel images painted in path sublayer `eid`

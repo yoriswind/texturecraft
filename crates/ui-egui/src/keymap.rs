@@ -476,8 +476,10 @@ impl Bindings {
 
     /// The ids of the commands this frame's key presses run, in press order. The presses are
     /// removed from the input.
-    pub(crate) fn dispatch(&mut self, input: &mut egui::InputState) -> Vec<String> {
-        let commands = self.dispatcher.dispatch_filtered(input, &self.map, &self.routing.commands, |_| true);
+    pub(crate) fn dispatch(&mut self, input: &mut egui::InputState, path_preview: bool) -> Vec<String> {
+        let commands = self
+            .dispatcher
+            .dispatch_filtered(input, &self.map, &self.routing.commands, |hit| path_preview || hit.command.id != crate::path_display::TOGGLE_PREVIEW);
         self.routing.commands.clear();
         commands
     }
@@ -1003,9 +1005,11 @@ fn gestures(keymap: &Keymap, platform: Platform) -> Vec<(String, String)> {
         (trf("{key} + {button}", &[("key", &clone), ("button", &left)]), tr("Clone: pick the point to copy from").into()),
         (held(Hold::IgnoreStencil).into_owned(), tr("Ignore stencil for the next brush stroke").into()),
         (held(Hold::Resume).into_owned(), tr("Continue from the previous stroke").into()),
+        (held(Hold::PathAngle).into_owned(), tr("Snap the next Path segment to an angle").into()),
         (tr("Click (Path tool)").into(), tr("Path: add a point; on the curve it inserts one").into()),
         (tr("LMB drag on a point (Path tool)").into(), tr("Path: move the point").into()),
         (tr("Click the first point (Path tool)").into(), tr("Path: close it (needs 3 points)").into()),
+        (tr(if mac { "Command + A (Path tool)" } else { "Ctrl + A (Path tool)" }).into(), tr("Path: select all points").into()),
         ("Enter".into(), tr("Path: apply it with the brush").into()),
         ("Backspace".into(), tr("Path: remove the selected or last point").into()),
         ("Esc".into(), tr("Cancel the stroke").into()),
@@ -1246,7 +1250,22 @@ mod tests {
         let mut input = egui::InputState::default();
         input.modifiers = modifiers;
         input.events = events;
-        bindings.dispatch(&mut input)
+        bindings.dispatch(&mut input, true)
+    }
+
+    #[test]
+    fn the_path_angle_hold_is_rebindable_and_shift_can_still_place_a_corner() {
+        let keys = bindings_for(&Keymap::from([("ui.hold.pathAngle".into(), "K".into())]));
+        let mut input = egui::InputState::default();
+        input.keys_down.insert(Key::J);
+        assert!(!keys.holding(Hold::PathAngle, &input));
+
+        input.keys_down.clear();
+        input.keys_down.insert(Key::K);
+        input.modifiers = Modifiers::SHIFT;
+        assert!(keys.holding(Hold::PathAngle, &input));
+        input.keys_down.clear();
+        assert!(!keys.holding(Hold::PathAngle, &input));
     }
 
     #[test]

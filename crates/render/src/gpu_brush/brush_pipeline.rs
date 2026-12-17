@@ -240,7 +240,7 @@ impl BrushPipeline {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        input: BrushInput,
+        (input, path_opacity): (BrushInput, bool),
         (surface, coverage): ((wgpu::TextureView, wgpu::Buffer), Option<wgpu::Buffer>),
         mut source_maps: Option<super::smudge::SourceMaps>,
         (pipeline, smudge_pipelines, library_tip): StrokePipelines,
@@ -269,13 +269,14 @@ impl BrushPipeline {
         } else {
             self.visibility(device, queue, &input)?
         };
+        let format = if path_opacity { wgpu::TextureFormat::Rg16Uint } else { wgpu::TextureFormat::R16Uint };
         let spare = self.spare_alpha.lock().ok().and_then(|mut spare| spare.take());
         let alpha = match spare {
-            Some((alpha, written)) if [alpha.width(), alpha.height()] == size => {
+            Some((alpha, written)) if [alpha.width(), alpha.height()] == size && alpha.format() == format => {
                 clear_tiles(queue, &alpha, &written);
                 alpha
             }
-            _ => texture(device, size, wgpu::TextureFormat::R16Uint),
+            _ => texture(device, size, format),
         };
         let view = alpha.create_view(&Default::default());
         let (lo, hi) = input.mesh.bounds();
@@ -332,6 +333,8 @@ impl BrushPipeline {
             stamp_blending: settings.stamp_blending as u32,
             clone_offset: input.clone.as_ref().map_or([0; 2], |clone| clone_offset(clone.offset, size)),
             clone_mode: input.clone.as_ref().map_or(0, |clone| if clone.coverage.is_some() { 2 } else { 1 }),
+            path_opacity: u32::from(path_opacity),
+            padding: [0; 3],
         };
         if let Some(depth) = &input.depth {
             params.camera = depth.view_proj.to_cols_array_2d();

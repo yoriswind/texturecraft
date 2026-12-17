@@ -157,6 +157,7 @@ impl RecordedPaint {
             alpha_image: None,
             stencil: None,
             limit: None,
+            path_opacity: false,
             clone: None,
             smudge: None,
         };

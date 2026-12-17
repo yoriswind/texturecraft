@@ -201,6 +201,10 @@ pub fn enabled(app: &TextureCraftApp, id: &str) -> bool {
         return panel.available_in(mode);
     }
 
+    if id == crate::path_display::TOGGLE_PREVIEW && (app.ui.mode != Mode::Painting || !app.session.tool_usable(Tool::Path)) {
+        return false;
+    }
+
     if app.ui.mode != Mode::Painting && (id.starts_with("tool.") || id.starts_with("viewport.quickMask")) {
         return false;
     }
@@ -595,7 +599,10 @@ pub fn shortcuts(app: &mut TextureCraftApp, ctx: &egui::Context) {
     let popup_open = egui::Popup::is_any_open(ctx) || app.ui.export.pending_drop.is_some();
     let point_pick_armed = crate::generator_point_pick::armed(ctx).is_some();
     let mut cancel_point_pick = false;
+    let preset_armed = crate::path_presets::pending(app, ctx).is_some();
+    let mut cancel_path_preset = false;
     let picker_open = crate::color_picker::open_window(ctx).is_some();
+    let path_preview = !popup_open && !picker_open && enabled(app, crate::path_display::TOGGLE_PREVIEW);
 
     let nothing_focused = !crate::framework::widget_has_keyboard(ctx);
 
@@ -643,7 +650,7 @@ pub fn shortcuts(app: &mut TextureCraftApp, ctx: &egui::Context) {
         }
 
         // Nothing behind a modal runs from a shortcut
-        let commands = if any_modal { Vec::new() } else { app.bindings.dispatch(input) };
+        let commands = if any_modal { Vec::new() } else { app.bindings.dispatch(input, path_preview) };
         for copy in copies {
             if !input.events.contains(&copy) {
                 input.events.push(copy);
@@ -697,8 +704,12 @@ pub fn shortcuts(app: &mut TextureCraftApp, ctx: &egui::Context) {
         } else if app.picking_symmetry_plane && input.consume_key(Modifiers::NONE, Key::Escape) {
             app.picking_symmetry_plane = false;
         } else if app.ui.mode == Mode::Painting && input.consume_key(Modifiers::NONE, Key::Escape) {
-            app.session.cancel_stroke();
-            app.session.cancel_path();
+            if preset_armed {
+                cancel_path_preset = true;
+            } else {
+                app.session.cancel_stroke();
+                app.session.cancel_path();
+            }
         }
 
         commands
@@ -706,6 +717,9 @@ pub fn shortcuts(app: &mut TextureCraftApp, ctx: &egui::Context) {
 
     if cancel_point_pick {
         crate::generator_point_pick::set(ctx, None);
+    }
+    if cancel_path_preset {
+        crate::path_presets::cancel(ctx);
     }
     crate::texture_set_list::take_keys(ctx, set_list_keys.0, set_list_keys.1);
 

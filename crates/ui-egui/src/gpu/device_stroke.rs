@@ -21,12 +21,13 @@ impl DeviceStroke {
         release: Option<ReleaseInputs>,
     ) -> Result<Box<dyn brush_device::DeviceStroke>, GpuFailure> {
         let begin = |renderer: &mut Renderer, surface: brush_device::BrushSurface| {
-            let brush_device::BrushSurface { mesh, bvh, uv, material, depth, settings, alpha_image, stencil, limit, clone, smudge } = surface;
-            renderer.start_gpu_brush_for_view(
+            let brush_device::BrushSurface { mesh, bvh, uv, material, depth, settings, alpha_image, stencil, limit, path_opacity, clone, smudge } = surface;
+            renderer.start_gpu_brush_with_opacity(
                 device,
                 queue,
                 BrushInput { mesh, bvh, uv, material, depth, settings, alpha_image, stencil, limit, clone, smudge },
                 uv_only,
+                path_opacity,
             )
         };
 
@@ -73,6 +74,14 @@ impl brush_device::DeviceStroke for DeviceStroke {
 
     fn append_uv(&mut self, stamps: &[UvStamp]) -> Result<brush_device::BrushTiles, String> {
         std::sync::Arc::get_mut(&mut self.stroke).ok_or("The GPU brush is finishing its stroke.")?.append_uv(stamps)
+    }
+
+    fn append_world_with_opacity(&mut self, stamps: &[Stamp], use_view: bool, opacity: f32) -> Result<brush_device::BrushTiles, String> {
+        std::sync::Arc::get_mut(&mut self.stroke).ok_or("The GPU brush is finishing its stroke.")?.append_world_with_opacity(stamps, use_view, opacity)
+    }
+
+    fn append_uv_with_opacity(&mut self, stamps: &[UvStamp], opacity: f32) -> Result<brush_device::BrushTiles, String> {
+        std::sync::Arc::get_mut(&mut self.stroke).ok_or("The GPU brush is finishing its stroke.")?.append_uv_with_opacity(stamps, opacity)
     }
 
     fn read_alpha(&self, tiles: &brush_device::BrushTiles) -> Result<TileImage, String> {

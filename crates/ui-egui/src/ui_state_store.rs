@@ -743,6 +743,7 @@ pub(crate) mod tests {
         tool.smudge_strength = 0.8;
         tool.clone_from = texturecraft_engine::CloneFrom::Layer;
         tool.path.fill = true;
+        tool.path.display.preset_favorites.set(texturecraft_engine::path_tool::PathPreset::Arch, true);
         let ui = UiState { tool_settings: texturecraft_engine::ToolSettings::of(&tool), ..UiState::default() };
 
         let restarted = restart(&ui);
@@ -753,6 +754,7 @@ pub(crate) mod tests {
         assert_eq!((next.brush.size, next.brush.hardness, next.smudge_strength), (0.31, 0.9, 0.8));
         assert!(next.brush.symmetry.z && next.path.fill);
         assert_eq!(next.clone_from, texturecraft_engine::CloneFrom::Layer);
+        assert!(next.path.display.preset_favorites.contains(texturecraft_engine::path_tool::PathPreset::Arch));
     }
 
     #[test]

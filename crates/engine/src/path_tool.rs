@@ -13,10 +13,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use texturecraft_compose::cache_budget::LedgerShare;
 use texturecraft_compose::{ImageRes, PaintTarget, PixelStore};
-use texturecraft_core::{Channel, Effect, EffectKind, LayerId, LayerKind, Mask, MaskBackground, PathShape};
+use texturecraft_core::{Channel, Effect, EffectKind, LayerId, LayerKind, Mask, MaskBackground, PathId, PathPointStyle, PathShape};
 use texturecraft_geom::glam::{Mat3, Vec2, Vec3};
 use texturecraft_geom::{OrbitCamera, surface_at};
-use texturecraft_paint::{BrushSettings, Lasso, PickCtx, fill_coverage, fill_coverage_surfaces, pick_filtered, spline_segments_stream, spline_with_corners};
+use texturecraft_paint::path::{DabScales, UpAxis, spline_segments_with_handles};
+use texturecraft_paint::{BrushSettings, Lasso, PickCtx, fill_coverage, fill_coverage_surfaces, pick_filtered};
 use texturecraft_texel::TileImage;
 
 use crate::commands::{CommandSpec, always, bad, boolp, has_layer, u64p};
@@ -26,9 +27,21 @@ use crate::stroke_view::{StrokeView, visible_bvh};
 use crate::tool_cmds::{points_param, set_tool, viewport_of};
 use crate::{Document, EngineError, Result, Session, cmd};
 
+mod display;
+mod path_snap_cache;
+mod point_commands;
+mod point_handles;
+mod point_selection;
+mod presets;
+mod stored_commands;
 mod surface_path;
 mod surface_sample;
 
+pub use display::{PathDisplay, PathGizmoMode, PathGizmoSettings};
+pub use path_snap_cache::PathSnapCache;
+use point_handles::projected_handles;
+pub use presets::{PathPreset, PathPresetFavorites};
+pub(crate) use stored_commands::PathClipboard;
 use surface_path::SurfacePath;
 pub(crate) use surface_sample::SurfaceSample;
 /// The undo step that adds a new path
@@ -50,27 +63,45 @@ const RAY_HIT_RELATIVE_TOLERANCE: f32 = 0.001;
 /// The curve being edited with the Path tool
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PathState {
+    /// View settings stay in the editing session and never change the path's painted result.
+    #[serde(skip)]
+    pub display: PathDisplay,
     /// Control points: surface positions (3D view) or texture coordinates with z = 0 (2D view)
     pub points: Vec<Vec3>,
     /// Per control point: the curve turns sharply there (a corner). Empty or shorter than `points` means smooth;
     /// read it through [`PathState::is_corner`] and [`PathState::corner_flags`]
     #[serde(default)]
     pub corners: Vec<bool>,
+    /// Same-index point overrides, with neutral entries omitted at the end.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub point_styles: Vec<PathPointStyle>,
     /// The points are texture coordinates (placed in the 2D view)
     pub uv: bool,
     /// The curve loops back to its first point
     pub closed: bool,
     /// A closed path fills its interior instead of stroking the curve
     pub fill: bool,
+    /// The fixed brush up vector in 3D. Older paths use the view's up direction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_axis: Option<UpAxis>,
+    /// Visibility read from a stored path. Hidden entries keep their original index.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     /// The stored path being edited: (path sublayer, index). Changes repaint it live
     #[serde(default)]
     pub editing: Option<(LayerId, usize)>,
     /// This edit has already repainted: later changes join its undo step, not an earlier edit's
     #[serde(default)]
     pub edited: bool,
-    /// The selected control point (drawn in the accent color; Backspace or Remove point removes it)
+    /// The primary control point, also used by single-point actions and Properties.
     #[serde(default)]
     pub selected: Option<usize>,
+    /// Explicit group selection, including the primary point. Empty for an ordinary single-point click.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub group_selection: BTreeSet<usize>,
+    /// An empty draft after a group deletion can still be restored through point history.
+    #[serde(skip)]
+    pub group_deleted: bool,
 }
 
 impl PathState {
@@ -79,8 +110,11 @@ impl PathState {
         if uv != self.uv {
             self.points.clear();
             self.corners.clear();
+            self.point_styles.clear();
+            self.select_only(None);
             self.uv = uv;
         }
+        self.group_deleted = false;
         self.points.push(point);
         if !self.corners.is_empty() {
             self.corners.resize(self.points.len(), false);
@@ -105,7 +139,39 @@ impl PathState {
 
         self.corners.resize(self.points.len(), false);
         self.corners[i] = corner;
+        if corner && let Some(style) = self.point_styles.get_mut(i) {
+            style.tangents = None;
+            self.trim_point_styles();
+        }
         true
+    }
+
+    pub fn point_style(&self, index: usize) -> PathPointStyle {
+        let mut style = self.point_styles.get(index).copied().unwrap_or_default();
+        if self.is_corner(index) {
+            style.tangents = None;
+        }
+        style
+    }
+
+    fn clear_corner_tangents(&mut self) {
+        for (style, &corner) in self.point_styles.iter_mut().zip(&self.corners) {
+            if corner {
+                style.tangents = None;
+            }
+        }
+        self.trim_point_styles();
+    }
+
+    fn stored_point_styles(&self) -> &[PathPointStyle] {
+        let styles = &self.point_styles[..self.point_styles.len().min(self.points.len())];
+        let end = styles.iter().rposition(|style| *style != PathPointStyle::default()).map_or(0, |index| index + 1);
+        &styles[..end]
+    }
+
+    fn trim_point_styles(&mut self) {
+        let len = self.stored_point_styles().len();
+        self.point_styles.truncate(len);
     }
 
     /// Insert a control point before point `at` (on the segment ending there) and select it; None when it can't
@@ -114,44 +180,82 @@ impl PathState {
             return None;
         }
 
+        let next = if self.closed && at == self.points.len() { 0 } else { at };
+        let straight_in = self.point_style(next).straight_in;
+        self.group_deleted = false;
         self.points.insert(at, point);
         if !self.corners.is_empty() {
             self.corners.resize(self.points.len() - 1, false);
             self.corners.insert(at, false);
         }
-        self.selected = Some(at);
+        let style = PathPointStyle { straight_in, ..PathPointStyle::default() };
+        if at < self.point_styles.len() {
+            self.point_styles.insert(at, style);
+        } else if straight_in {
+            self.point_styles.resize(at + 1, PathPointStyle::default());
+            self.point_styles[at] = style;
+        }
+        self.select_inserted_point(at);
         self.selected
     }
 
-    /// The same curve (points, open or closed, filled, view) as `other`
-    fn same_curve(&self, other: &PathState) -> bool {
-        (&self.points, self.corner_flags(), self.closed, self.fill, self.uv) == (&other.points, other.corner_flags(), other.closed, other.fill, other.uv)
+    /// Compare sampled geometry independently of selection, brush and display preferences.
+    pub fn same_curve(&self, other: &PathState) -> bool {
+        (&self.points, self.closed, self.fill, self.uv) == (&other.points, other.closed, other.fill, other.uv)
+            && (0..self.points.len()).all(|index| self.is_corner(index) == other.is_corner(index))
+            && self.stored_point_styles() == other.stored_point_styles()
+    }
+
+    /// Point history includes deliberate group selection, while an ordinary click remains transient.
+    fn same_point_edit(&self, other: &Self) -> bool {
+        self.same_point_content(other) && self.display == other.display
+    }
+
+    fn same_point_content(&self, other: &Self) -> bool {
+        self.same_curve(other) && self.up_axis == other.up_axis && self.group_selection == other.group_selection && self.group_deleted == other.group_deleted
     }
 
     /// Empty the tool for the next path: no points, open, nothing selected or edited
     pub fn clear(&mut self) {
         self.points.clear();
         self.corners.clear();
+        self.point_styles.clear();
         self.closed = false;
-        self.selected = None;
+        self.select_only(None);
+        self.group_deleted = false;
         self.editing = None;
         self.edited = false;
     }
 
-    /// Remove the selected control point, or the last one when none is selected
+    /// Remove the selected points, or the last one when none is selected.
     pub fn remove_selected(&mut self) {
-        let at = self.selected.take().filter(|i| *i < self.points.len()).or(self.points.len().checked_sub(1));
-        if let Some(i) = at {
-            self.points.remove(i);
-            if !self.corners.is_empty() {
-                self.corners.resize(self.points.len() + 1, false);
-                self.corners.remove(i);
-            }
+        let count = self.points.len();
+        let mut removed: BTreeSet<_> = self.selected_point_indices().collect();
+        if removed.is_empty()
+            && let Some(last) = count.checked_sub(1)
+        {
+            removed.insert(last);
         }
+
+        self.group_deleted = !self.group_selection.is_empty() && count > 0 && removed.len() == count;
+        retain_unselected(&mut self.points, count, &removed);
+        retain_unselected(&mut self.corners, count, &removed);
+        retain_unselected(&mut self.point_styles, count, &removed);
+        self.trim_point_styles();
+        self.select_only(None);
         if self.closed && self.points.len() < 3 {
             self.closed = false;
         }
     }
+}
+
+fn retain_unselected<T>(values: &mut Vec<T>, count: usize, removed: &BTreeSet<usize>) {
+    let mut index = 0;
+    values.retain(|_| {
+        let keep = index < count && !removed.contains(&index);
+        index += 1;
+        keep
+    });
 }
 
 /// Mesh id, texture size, owner layer channels, texture set channels.
@@ -239,7 +343,20 @@ fn same_handle<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
 }
 
 fn same_path(a: &Painted, b: &Painted) -> bool {
-    a.0 == b.0 && same_handle(a.1.as_ref(), b.1.as_ref())
+    let (left, right) = (&a.0, &b.0);
+    if left.hidden || right.hidden {
+        return left.hidden == right.hidden;
+    }
+
+    left.points == right.points
+        && left.point_styles == right.point_styles
+        && left.corners == right.corners
+        && left.uv == right.uv
+        && left.closed == right.closed
+        && left.fill == right.fill
+        && left.viewport == right.viewport
+        && left.paint == right.paint
+        && same_handle(a.1.as_ref(), b.1.as_ref())
 }
 
 /// Whether `a` and `b` hold the same tiles at `tiles`, by shared handle (painting a tile always
@@ -277,6 +394,8 @@ impl PathCache {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct PathPaint {
     brush: BrushSettings,
+    #[serde(default, rename = "upAxis", skip_serializing_if = "Option::is_none")]
+    up_axis: Option<UpAxis>,
     values: BTreeMap<Channel, [f32; 3]>,
     enabled: BTreeSet<Channel>,
     mask_value: f32,
@@ -288,8 +407,21 @@ struct PathPaint {
     hidden_materials: BTreeSet<usize>,
 }
 
+#[derive(Clone)]
+struct PathReplayView {
+    camera: OrbitCamera,
+    viewport: Vec2,
+    hidden_materials: BTreeSet<usize>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PathHistoryStep {
+    path: PathState,
+    view: Option<PathReplayView>,
+}
+
 pub fn specs() -> Vec<CommandSpec> {
-    vec![
+    let mut specs = vec![
         cmd!(
             "tool.path",
             "Path",
@@ -309,11 +441,20 @@ pub fn specs() -> Vec<CommandSpec> {
             path_corner
         ),
         cmd!(
+            "path.pointStyle",
+            "Set path point style",
+            ["Tools"],
+            None,
+            "{index?: point (default: selected), sizeScale?: diameter multiplier, opacityScale?: 0..1, straightIn?: bool, tangents?: null or {outgoing: [x,y,z], incoming?: [x,y,z], aligned?: bool}} — changes the point in one undoable edit; null restores automatic tangents, absent incoming mirrors the handles",
+            always,
+            path_point_style
+        ),
+        cmd!(
             "path.edit",
             "Edit path",
             ["Tools"],
             None,
-            "{effect: path sublayer id, index: path index} — loads a stored path into the Path tool (with its brush and material); changes to it repaint the sublayer live until commit or clear",
+            "{effect: path sublayer id, id: row id | index: path index} — loads a stored path into the Path tool (with its brush and material); changes to it repaint the sublayer live until commit or clear",
             has_layer,
             edit_path
         ),
@@ -322,11 +463,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "Remove path",
             ["Tools"],
             None,
-            "{effect: path sublayer id, index: path index} — removes a stored path and repaints its sublayer",
+            "{effect: path sublayer id, id: row id | index: path index} — removes a stored path and repaints its sublayer",
             has_layer,
             remove_path
         ),
-    ]
+    ];
+    specs.extend(display::specs());
+    specs.extend(point_commands::specs());
+    specs.extend(presets::specs());
+    specs.extend(stored_commands::specs());
+    specs
 }
 
 /// Set the curve from command parameters, then preview or commit it in the supplied viewport
@@ -359,6 +505,12 @@ fn path(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => None,
     };
+    let closed = boolp(p, "closed");
+    let fill = boolp(p, "fill");
+    let commit = boolp(p, "commit") == Some(true);
+    if commit && point_count < 3 && closed.unwrap_or(!clear && s.tool.path.closed) && fill.unwrap_or(s.tool.path.fill) {
+        return Err(bad(CMD, "a filled path needs at least three points"));
+    }
 
     if s.tool.tool != Tool::Path {
         set_tool(s, Tool::Path)?;
@@ -366,30 +518,50 @@ fn path(s: &mut Session, p: &Value) -> Result<Value> {
     if clear {
         s.cancel_path();
     }
-    if let Some((points, uv)) = placed {
-        s.tool.path.points = points;
-        s.tool.path.corners.clear();
-        s.tool.path.uv = uv;
-    }
-    if let Some(flags) = corners {
-        s.tool.path.corners = flags;
-    }
-    if let Some(v) = boolp(p, "closed") {
-        s.tool.path.closed = v;
-    }
-    if let Some(v) = boolp(p, "fill") {
-        s.tool.path.fill = v;
-    }
-    s.revision = s.revision.wrapping_add(1);
+    let edits_corners = corners.is_some();
+    let change = |s: &mut Session| {
+        if corners
+            .as_ref()
+            .is_some_and(|flags| placed.is_some() || (0..point_count).any(|i| flags.get(i).copied().unwrap_or(false) != s.tool.path.is_corner(i)))
+        {
+            s.path_checkpoint();
+        }
+        let path = &mut s.tool.path;
+        if let Some((points, uv)) = placed {
+            path.points = points;
+            path.corners.clear();
+            path.point_styles.clear();
+            path.select_only(None);
+            path.group_deleted = false;
+            path.uv = uv;
+        }
+        if let Some(flags) = corners {
+            path.corners = flags;
+            path.clear_corner_tangents();
+        }
+        if let Some(closed) = closed {
+            path.closed = closed;
+        }
+        if let Some(fill) = fill {
+            path.fill = fill;
+        }
+    };
 
-    let committed = if boolp(p, "commit") == Some(true) {
+    if commit && !edits_corners {
+        change(s);
+        s.revision = s.revision.wrapping_add(1);
+    } else {
+        s.edit_live_path_points_in_view(viewport, |s| {
+            change(s);
+            Ok(true)
+        })?;
+    }
+
+    let committed = if commit {
         let report = s.commit_path(viewport)?;
         s.update();
         report
     } else {
-        if s.path_live_in_view(viewport)? {
-            s.update();
-        }
         Value::Null
     };
 
@@ -409,30 +581,90 @@ fn path_corner(s: &mut Session, p: &Value) -> Result<Value> {
     }
     .ok_or_else(|| bad(CMD, "no such point: pass `index` or select a point of the Path tool's curve"))?;
     let corner = boolp(p, "corner").unwrap_or(!path.is_corner(index));
-    s.set_path_point_corner(index, corner);
-    s.revision = s.revision.wrapping_add(1);
-    if s.path_live()? {
-        s.update();
-    }
+    s.edit_live_path_points(|s| Ok(s.set_path_point_corner(index, corner)))?;
     Ok(json!({ "index": index, "corner": s.tool.path.is_corner(index) }))
 }
 
-/// The `effect` and `index` params naming a stored path, with the path.
-fn path_ref(s: &Session, cmd: &str, p: &Value) -> Result<(LayerId, usize, PathShape)> {
+/// Apply one style edit through the same checkpoint and repaint used by the interactive editor.
+fn path_point_style(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "path.pointStyle";
+    let path = &s.tool.path;
+    if s.tool.tool != Tool::Path || s.quick_mask.editing {
+        return Err(bad(CMD, "use the Path tool outside the quick mask"));
+    }
+
+    let index = match p.get("index") {
+        Some(value) => value.as_u64().and_then(|index| usize::try_from(index).ok()),
+        None => path.selected,
+    }
+    .filter(|index| *index < path.points.len())
+    .ok_or_else(|| bad(CMD, "no such point: pass `index` or select a control point"))?;
+
+    let mut style = path.point_style(index);
+    if let Some(value) = p.get("sizeScale") {
+        style.size_scale = value.as_f64().ok_or_else(|| bad(CMD, "`sizeScale` must be a number"))? as f32;
+    }
+    if let Some(value) = p.get("opacityScale") {
+        style.opacity_scale = value.as_f64().ok_or_else(|| bad(CMD, "`opacityScale` must be a number"))? as f32;
+    }
+    if let Some(value) = p.get("straightIn") {
+        style.straight_in = value.as_bool().ok_or_else(|| bad(CMD, "`straightIn` must be true or false"))?;
+    }
+    if let Some(value) = p.get("tangents") {
+        style.tangents = serde_json::from_value(value.clone()).map_err(|_| bad(CMD, "supply finite incoming and outgoing offsets, or null"))?;
+        if let Some(handles) = &mut style.tangents
+            && handles.aligned
+            && handles.incoming.is_some()
+        {
+            handles.set_aligned();
+        }
+    }
+    if !style.is_valid() {
+        return Err(bad(CMD, format!("expected sizeScale in 0..={}, opacityScale in 0..=1 and finite offsets", PathPointStyle::MAX_SIZE_SCALE)));
+    }
+
+    if style.tangents.is_some() && path.is_corner(index) {
+        return Err(bad(CMD, "only smooth points have tangent handles"));
+    }
+
+    let changed = style != path.point_style(index) && s.edit_live_path_points(|s| Ok(s.set_path_point_style(index, style, true)))?;
+    Ok(json!({ "index": index, "sizeScale": style.size_scale, "opacityScale": style.opacity_scale, "tangents": style.tangents, "changed": changed }))
+}
+
+/// Resolve the stable row identity, or the existing ordinal-based Path command address.
+fn path_ref<'a>(s: &'a Session, cmd: &str, p: &Value) -> Result<(LayerId, usize, &'a PathShape)> {
     let eid = LayerId(u64p(p, "effect").ok_or_else(|| bad(cmd, "`effect` (a path sublayer id) is required"))?);
-    let index = u64p(p, "index").ok_or_else(|| bad(cmd, "`index` is required"))?;
     let shapes = s.paths(eid).ok_or_else(|| bad(cmd, format!("{} is not a path sublayer", eid.0)))?;
-    let i =
-        usize::try_from(index).ok().filter(|i| *i < shapes.len()).ok_or_else(|| bad(cmd, format!("no path {index} (the sublayer has {})", shapes.len())))?;
-    let shape = shapes.get(i).cloned().ok_or_else(|| bad(cmd, format!("no path {index}")))?;
-    Ok((eid, i, shape))
+    if let Some(raw) = p.get("id") {
+        if p.get("index").is_some() {
+            return Err(bad(cmd, "give either the row id or the index"));
+        }
+
+        let id: PathId = serde_json::from_value(raw.clone()).map_err(|_| bad(cmd, "invalid path row id"))?;
+        let mut matches = shapes.iter().enumerate().filter(|(i, shape)| shape.path_id(*i) == id);
+        let (index, shape) = matches.next().ok_or_else(|| bad(cmd, "that path no longer exists in the sublayer"))?;
+        if matches.next().is_some() {
+            return Err(bad(cmd, "ambiguous path row id"));
+        }
+
+        Ok((eid, index, shape))
+    } else {
+        let index = u64p(p, "index").and_then(|index| usize::try_from(index).ok()).ok_or_else(|| bad(cmd, "a path row id or index is required"))?;
+        let shape = shapes.get(index).ok_or_else(|| bad(cmd, format!("no path {index} (the sublayer has {})", shapes.len())))?;
+        Ok((eid, index, shape))
+    }
 }
 
 /// Finish any draft and load a stored path's geometry and paint settings for live editing
 fn edit_path(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.edit";
     let (eid, index, shape) = path_ref(s, CMD, p)?;
-    let paint = read_paint(&shape)?;
+    if shape.hidden {
+        return Err(bad(CMD, "show the path before editing its points"));
+    }
+    let paint = read_paint(shape)?;
+    let path = state_of(shape);
+    let id = shape.path_id(index);
 
     s.finish_path()?;
     set_tool(s, Tool::Path)?;
@@ -441,20 +673,22 @@ fn edit_path(s: &mut Session, p: &Value) -> Result<Value> {
     s.tool.enabled = paint.enabled;
     s.tool.mask_value = paint.mask_value;
     s.tool.mask_image = paint.mask_image;
-    s.tool.path = PathState { editing: Some((eid, index)), ..state_of(&shape) };
+    s.tool.path = PathState { editing: Some((eid, index)), up_axis: paint.up_axis, display: s.tool.path.display, ..path };
     s.path_steps = Default::default();
     s.target = StackTarget::Effect(eid);
-    Ok(json!({ "effect": eid.0, "index": index, "points": s.tool.path.points.len() }))
+    Ok(json!({ "effect": eid.0, "index": index, "id": id, "points": s.tool.path.points.len() }))
 }
 
 /// Remove one stored curve and repaint its sublayer as an atomic document edit
 fn remove_path(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.remove";
+    require_applied_path_draft(s, CMD)?;
     let (eid, index, _) = path_ref(s, CMD, p)?;
     s.edit("Remove path", |s| {
         if let Some(Effect { kind: EffectKind::Path(shapes), .. }) = s.doc.project.effect_mut(eid)
             && index < shapes.len()
         {
+            bind_legacy_path_ids(shapes);
             shapes.remove(index);
         }
         s.render_paths(eid)
@@ -466,11 +700,29 @@ fn remove_path(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "effect": eid.0, "paths": s.paths(eid).map_or(0, <[_]>::len) }))
 }
 
+/// A preview retains the document from before the draft. Stored-row edits must
+/// wait until applying or canceling that draft can no longer restore its snapshot.
+fn require_applied_path_draft(s: &Session, command: &str) -> Result<()> {
+    if s.path_draft.is_some() {
+        return Err(bad(command, "apply or cancel the current path before changing a stored path"));
+    }
+    Ok(())
+}
+
 /// A stored path's settings, with the brush clamped like the tool's own (they come from the file).
 fn read_paint(shape: &PathShape) -> Result<PathPaint> {
     let mut paint: PathPaint = serde_json::from_value(shape.paint.clone()).map_err(|e| EngineError::Other(format!("unreadable path settings: {e}")))?;
     paint.brush = paint.brush.sanitized();
     Ok(paint)
+}
+
+/// Store the original ordinals before changing them, so legacy rows do not change identity.
+fn bind_legacy_path_ids(paths: &mut [PathShape]) {
+    for (index, path) in paths.iter_mut().enumerate() {
+        if path.id.is_none() {
+            path.id = Some(path.path_id(index));
+        }
+    }
 }
 
 /// The image resources a path sublayer's paths paint their mask with (none for any other effect)
@@ -496,21 +748,20 @@ pub(crate) fn rename_path_images(kind: &mut EffectKind, from: &str, to: &str) {
 
 /// The Path tool state showing a stored path (finite points only)
 fn state_of(shape: &PathShape) -> PathState {
-    let points = shape.points.iter().filter(|p| p.iter().all(|v| v.is_finite())).map(|p| Vec3::from_array(*p)).collect();
+    let mut path = PathState { uv: shape.uv, closed: shape.closed, fill: shape.fill, hidden: shape.hidden, ..PathState::default() };
 
-    // Points dropped as unreadable shift the later flags with them
-    let corners = if shape.corners.is_empty() {
-        Vec::new()
-    } else {
-        shape
-            .points
-            .iter()
-            .zip(shape.corners.iter().copied().chain(std::iter::repeat(false)))
-            .filter(|(p, _)| p.iter().all(|v| v.is_finite()))
-            .map(|(_, c)| c)
-            .collect()
-    };
-    PathState { points, corners, uv: shape.uv, closed: shape.closed, fill: shape.fill, ..PathState::default() }
+    // Points dropped as unreadable shift both the corner and style entries with them
+    for (index, point) in shape.points.iter().copied().map(Vec3::from_array).enumerate().filter(|(_, point)| point.is_finite()) {
+        path.points.push(point);
+        if !shape.corners.is_empty() {
+            path.corners.push(shape.corners.get(index).copied().unwrap_or(false));
+        }
+        if index < shape.point_styles.len() {
+            path.point_styles.push(shape.point_styles[index]);
+        }
+    }
+    path.clear_corner_tangents();
+    path
 }
 
 /// Tiles (x, y) where sublayer `eid`'s pixels differ between `before` and `after` (copy-on-write: an unchanged tile is the same allocation)
@@ -545,22 +796,54 @@ fn to_pixels(ndc: Vec2, viewport: Vec2) -> Vec2 {
     Vec2::new((ndc.x * 0.5 + 0.5) * viewport.x, (0.5 - ndc.y * 0.5) * viewport.y)
 }
 
-fn path_surface_positions(context: PickCtx, points: &[Vec3], corners: &[bool], closed: bool, hidden_materials: &BTreeSet<usize>) -> Vec<Vec<Option<Vec3>>> {
-    let path = SurfacePath::new(context, points, corners, closed, hidden_materials);
+fn path_surface_positions(
+    context: PickCtx,
+    points: &[Vec3],
+    corners: &[bool],
+    styles: &[PathPointStyle],
+    closed: bool,
+    hidden_materials: &BTreeSet<usize>,
+) -> Vec<Vec<Option<Vec3>>> {
+    let path = SurfacePath::new(context, points, corners, styles, closed, hidden_materials);
     path.segments(SURFACE_STEP_PX)
         .enumerate()
-        .map(|(index, (world, samples))| std::iter::once(path.control_sample(index, world)).chain(samples).map(|sample| path.position(sample)).collect())
+        .map(|(index, (world, samples))| {
+            std::iter::once(path.control_sample(index, world)).chain(samples.map(|sample| sample.position)).map(|sample| path.position(sample)).collect()
+        })
         .collect()
+}
+
+/// UV tangent offsets use the control point's atlas block, even if a handle crosses a seam.
+pub(crate) fn remap_uv_path_control(
+    before: &texturecraft_core::BlockScales,
+    after: &texturecraft_core::BlockScales,
+    point: [f32; 3],
+    style: Option<&mut PathPointStyle>,
+) -> [f32; 3] {
+    let uv = [point[0], point[1]];
+    let view = before.view_uv(uv, uv);
+    let ([x, y], scale) = after.atlas_uv_with_scale(view);
+    if let Some(tangents) = style.and_then(|style| style.tangents.as_mut()) {
+        let ratio = scale / before.atlas_uv_with_scale(view).1;
+        let rescale = |offset: [f32; 3]| [offset[0] * ratio, offset[1] * ratio, offset[2]];
+        tangents.outgoing = rescale(tangents.outgoing);
+        tangents.incoming = tangents.incoming.map(rescale);
+    }
+
+    [x, y, point[2]]
+}
+
+fn path_dab_scales(styles: &[PathPointStyle], from: usize, to: usize, t: f32) -> DabScales {
+    let (size, opacity) = styles.get(from).copied().unwrap_or_default().stroke_scales(styles.get(to).copied().unwrap_or_default(), t);
+    DabScales { size, opacity }
 }
 
 fn lasso_surface_positions(context: PickCtx, path: &PathState, hidden_materials: &BTreeSet<usize>) -> Vec<Vec<Option<Vec3>>> {
     let viewport = context.viewport;
     let aspect = viewport.x.max(1.0) / viewport.y.max(1.0);
-    let Some(screen) =
-        path.points.iter().map(|point| context.camera.project(*point, aspect).map(|point| to_pixels(point.truncate(), viewport))).collect::<Option<Vec<_>>>()
-    else {
-        return Vec::new();
-    };
+    let project = |point| context.camera.project(point, aspect).map(|point| to_pixels(point.truncate(), viewport));
+    let Some(screen) = path.points.iter().copied().map(project).collect::<Option<Vec<_>>>() else { return Vec::new() };
+    let handles = projected_handles(&path.points, path.stored_point_styles(), project);
 
     let hit = |point| {
         pick_filtered(&context, point, &|triangle| {
@@ -568,9 +851,9 @@ fn lasso_surface_positions(context: PickCtx, path: &PathState, hidden_materials:
         })
         .map(|hit| hit.pos)
     };
-    spline_segments_stream(&screen, &path.corners, path.closed, SURFACE_STEP_PX)
+    spline_segments_with_handles(&screen, &path.corners, &handles, path.closed, SURFACE_STEP_PX)
         .zip(&screen)
-        .map(|(samples, &first)| std::iter::once(first).chain(samples).map(hit).collect())
+        .map(|(samples, &first)| std::iter::once(first).chain(samples.map(|sample| sample.position)).map(hit).collect())
         .collect()
 }
 
@@ -587,7 +870,7 @@ impl Session {
         path.points.iter().map(|p| self.camera.project(*p, aspect).map(|n| to_pixels(n.truncate(), viewport))).collect()
     }
 
-    /// The stored paths of path sublayer `eid` as Path tool states, for the views to draw
+    /// Stored path states in original index order. The view only draws visible entries.
     pub fn stored_path_states(&self, eid: LayerId) -> Vec<PathState> {
         self.paths(eid).unwrap_or_default().iter().map(state_of).collect()
     }
@@ -605,6 +888,7 @@ impl Session {
         let (t, path) = (&self.tool, &self.tool.path);
         let paint = PathPaint {
             brush: t.brush.clone(),
+            up_axis: path.up_axis,
             values: t.values.clone(),
             enabled: t.enabled.clone(),
             mask_value: t.mask_value,
@@ -613,8 +897,12 @@ impl Session {
             hidden_materials,
         };
         PathShape {
+            id: None,
+            label: None,
+            hidden: false,
             points: path.points.iter().map(|p| p.to_array()).collect(),
             corners: path.corner_flags(),
+            point_styles: path.stored_point_styles().to_vec(),
             uv: path.uv,
             closed: path.closed,
             fill: path.fill,
@@ -630,8 +918,9 @@ impl Session {
         }
 
         if let Some((effect, index)) = self.tool.path.editing
-            && self.paths(effect).and_then(|paths| paths.get(index)).is_some_and(|stored| self.same_as_stored(stored))
+            && let Some(stored) = self.paths(effect).and_then(|paths| paths.get(index)).filter(|stored| self.same_as_stored(stored))
         {
+            let id = stored.path_id(index);
             // Camera navigation alone must not replace the pixels the user just previewed
             let mut report = match self.path_draft.take() {
                 Some(draft) => {
@@ -642,6 +931,7 @@ impl Session {
             };
             report["effect"] = json!(effect.0);
             report["index"] = json!(index);
+            report["id"] = json!(id);
             self.target = StackTarget::Effect(effect);
             self.cancel_path();
             return Ok(report);
@@ -700,15 +990,20 @@ impl Session {
             let current = self.path_shape(paint.camera, Vec2::from_array(stored.viewport), paint.hidden_materials.clone());
 
             // Normalised like the current flags: a short, long or all-smooth stored list must not count as a change
-            let stored_corners = state_of(stored).corner_flags();
+            let stored_state = state_of(stored);
             (&current.points, &current.corners, current.uv, current.closed, current.fill)
-                == (&stored.points, &stored_corners, stored.uv, stored.closed, stored.fill)
+                == (&stored.points, &stored_state.corner_flags(), stored.uv, stored.closed, stored.fill)
+                && current.point_styles.as_slice() == stored_state.stored_point_styles()
                 && read_paint(&current).is_ok_and(|current_paint| current_paint == paint)
         })
     }
 
     /// Preview a command's points in its supplied viewport, or the UI's current viewport
     fn path_live_in_view(&mut self, viewport: Vec2) -> Result<bool> {
+        self.repaint_live_path(viewport, None)
+    }
+
+    fn repaint_live_path(&mut self, viewport: Vec2, replay_view: Option<PathReplayView>) -> Result<bool> {
         if self.quick_mask.editing {
             return Ok(false);
         }
@@ -731,13 +1026,22 @@ impl Session {
         if self.tool.path.points.is_empty() {
             if let Some((effect, index, _)) = stored {
                 if self.path_draft.is_some() {
-                    self.cancel_path();
+                    if self.tool.path.group_deleted {
+                        // Reuse preview cancellation while keeping the undo step that can restore the group.
+                        let steps = std::mem::take(&mut self.path_steps);
+                        self.cancel_path();
+                        self.path_steps = steps;
+                        self.tool.path.group_deleted = true;
+                    } else {
+                        self.cancel_path();
+                    }
                 } else {
                     self.edit_merging(
                         &crate::session::history_label(crate::session::EDIT_PATH_TEMPLATE, &(index + 1).to_string()),
-                        self.tool.path.edited,
+                        self.tool.path.edited && !self.tool.path.group_deleted,
                         |session| {
                             if let Some(Effect { kind: EffectKind::Path(paths), .. }) = session.doc.project.effect_mut(effect) {
+                                bind_legacy_path_ids(paths);
                                 paths.remove(index);
                             }
                             session.render_paths(effect)
@@ -756,13 +1060,14 @@ impl Session {
             return Ok(false);
         }
 
-        let Some((eid, index, stored)) = stored else { return self.start_path_draft(viewport) };
-
-        if self.same_as_stored(&stored) {
+        let stored_shape = stored.as_ref().map(|(_, _, shape)| shape);
+        if stored_shape.is_some_and(|shape| self.same_as_stored(shape)) {
             return Ok(false);
         }
 
-        let shape = self.path_shape(self.camera, viewport, self.path_visibility(Some(&stored)));
+        let view = replay_view.unwrap_or_else(|| PathReplayView { camera: self.camera, viewport, hidden_materials: self.path_visibility(stored_shape) });
+        let shape = self.path_shape(view.camera, view.viewport, view.hidden_materials);
+        let Some((eid, index, _)) = stored else { return self.start_path_draft(shape) };
         let (painted, before) = self.repaint_path(eid, index, shape)?;
         match &mut self.path_draft {
             Some(draft) => draft.painted = painted,
@@ -778,9 +1083,8 @@ impl Session {
     }
 
     /// Paint a new path's first preview where [`Session::commit_path`] would add it, keeping the document before it for apply and cancel
-    fn start_path_draft(&mut self, viewport: Vec2) -> Result<bool> {
+    fn start_path_draft(&mut self, shape: PathShape) -> Result<bool> {
         let base = self.doc.clone();
-        let shape = self.path_shape(self.camera, viewport, self.path_visibility(None));
         let placed = self.path_effect().and_then(|eid| {
             let index = self.paths(eid).map_or(0, <[_]>::len);
             self.put_path(eid, index, shape).map(|painted| ((eid, index), painted))
@@ -803,8 +1107,9 @@ impl Session {
 
     /// Remember the curve before a point change from a view, so undo steps back through those changes while the path is edited
     pub fn path_checkpoint(&mut self) {
-        if !self.path_steps.0.back().is_some_and(|s| s.same_curve(&self.tool.path)) {
-            self.path_steps.0.push_back(self.tool.path.clone());
+        if !self.path_steps.0.back().is_some_and(|s| s.path.same_point_edit(&self.tool.path)) {
+            let step = self.path_history_step();
+            self.path_steps.0.push_back(step);
 
             // Point history follows the undo history length like document history
             let excess = crate::history_limit::excess_steps(self.path_steps.0.len());
@@ -813,9 +1118,22 @@ impl Session {
         }
     }
 
-    /// Select a point without changing its geometry or clearing redo
+    fn path_history_step(&self) -> PathHistoryStep {
+        let view = self.tool.path.editing.and_then(|(effect, index)| {
+            let shape = self.paths(effect)?.get(index)?;
+            let paint = read_paint(shape).ok()?;
+            Some(PathReplayView { camera: paint.camera, viewport: Vec2::from_array(shape.viewport), hidden_materials: paint.hidden_materials })
+        });
+        PathHistoryStep { path: self.tool.path.clone(), view }
+    }
+
+    /// Select one point, with a history step when the click clears a deliberate group
     pub fn select_path_point(&mut self, index: usize) {
-        self.tool.path.selected = (index < self.tool.path.points.len()).then_some(index);
+        let selected = (index < self.tool.path.points.len()).then_some(index);
+        if !self.tool.path.group_selection.is_empty() {
+            self.path_checkpoint();
+        }
+        self.tool.path.select_only(selected);
     }
 
     /// Append and select a point, checkpointing the curve before it changes
@@ -831,8 +1149,9 @@ impl Session {
 
         self.path_checkpoint();
         self.tool.path.push(point, uv);
-        self.tool.path.selected = self.tool.path.points.len().checked_sub(1);
-        self.tool.path.selected
+        let index = self.tool.path.points.len().checked_sub(1)?;
+        self.tool.path.select_inserted_point(index);
+        Some(index)
     }
 
     /// Insert and select a point as one undoable point edit
@@ -860,7 +1179,26 @@ impl Session {
         true
     }
 
-    /// Remove the selected point, or the last one, as one undoable point edit
+    /// Change a point's brush scales and tangents, checkpointing the first actual change in a gesture.
+    pub fn set_path_point_style(&mut self, index: usize, style: PathPointStyle, begin_change: bool) -> bool {
+        let path = &self.tool.path;
+        if index >= path.points.len() || !style.is_valid() || (style.tangents.is_some() && path.is_corner(index)) || path.point_style(index) == style {
+            return false;
+        }
+
+        if begin_change {
+            self.path_checkpoint();
+        }
+        let path = &mut self.tool.path;
+        if index >= path.point_styles.len() {
+            path.point_styles.resize(index + 1, PathPointStyle::default());
+        }
+        path.point_styles[index] = style;
+        path.trim_point_styles();
+        true
+    }
+
+    /// Remove the selected points, or the last one, as one undoable point edit
     pub fn remove_selected_path_point(&mut self) {
         if self.tool.path.points.is_empty() {
             return;
@@ -868,6 +1206,35 @@ impl Session {
 
         self.path_checkpoint();
         self.tool.path.remove_selected();
+    }
+
+    /// Run a command's point edit and roll back its active state and point history if it cannot repaint.
+    fn edit_live_path_points(&mut self, edit: impl FnOnce(&mut Self) -> Result<bool>) -> Result<bool> {
+        self.edit_live_path_points_in_view(self.viewport, edit)
+    }
+
+    fn edit_live_path_points_in_view(&mut self, viewport: Vec2, edit: impl FnOnce(&mut Self) -> Result<bool>) -> Result<bool> {
+        let before = self.tool.path.clone();
+        let steps = self.path_steps.clone();
+        let result = edit(self).and_then(|changed| {
+            if changed && self.path_live_in_view(viewport)? {
+                self.update();
+            }
+            Ok(changed)
+        });
+        match result {
+            Ok(changed) => {
+                if changed {
+                    self.revision = self.revision.wrapping_add(1);
+                }
+                Ok(changed)
+            }
+            Err(error) => {
+                self.tool.path = before;
+                self.path_steps = steps;
+                Err(error)
+            }
+        }
     }
 
     /// Make a point a corner or smooth again, with point undo; false when nothing changed
@@ -887,11 +1254,21 @@ impl Session {
         self.set_path_point_corner(i, corner)
     }
 
-    /// Append a point that is a corner, selecting it; as [`Session::append_path_point`]
-    pub fn append_path_corner(&mut self, point: Vec3, uv: bool) -> Option<usize> {
+    /// Append one segment with independent corner and straight interpolation choices.
+    pub fn append_path_segment(&mut self, point: Vec3, uv: bool, corner: bool, straight: bool) -> Option<usize> {
         let at = self.append_path_point(point, uv)?;
-        self.tool.path.set_corner(at, true);
+        if corner {
+            self.tool.path.set_corner(at, true);
+        }
+        if straight && at > 0 {
+            self.set_path_point_style(at, PathPointStyle { straight_in: true, ..PathPointStyle::default() }, false);
+        }
         Some(at)
+    }
+
+    /// Append a corner point, selecting it.
+    pub fn append_path_corner(&mut self, point: Vec3, uv: bool) -> Option<usize> {
+        self.append_path_segment(point, uv, true, false)
     }
 
     /// Insert a point that is a corner, selecting it; as [`Session::insert_path_point`]
@@ -920,7 +1297,7 @@ impl Session {
     /// Whether [`Session::step_path`] would undo (`back`) or redo a point change
     pub(crate) fn path_step_pending(&self, back: bool) -> bool {
         let steps = if back { &self.path_steps.0 } else { &self.path_steps.1 };
-        self.tool.tool == Tool::Path && steps.iter().any(|s| !s.same_curve(&self.tool.path))
+        self.tool.tool == Tool::Path && steps.iter().any(|step| !step.path.same_point_edit(&self.tool.path))
     }
 
     /// Undo calls needed to move back through document history, including pending path operations.
@@ -930,8 +1307,8 @@ impl Session {
             return 0;
         }
 
-        let (point_steps, clears_path) = self.path_steps_before_document(true);
-        let cancel_draft = self.path_draft.is_some() && !clears_path;
+        let (point_steps, ends_empty) = self.path_steps_before_document(true, document_steps == 0);
+        let cancel_draft = (self.path_draft.is_some() || self.tool.path.group_deleted) && !ends_empty;
         document_steps.saturating_add(point_steps).saturating_add(usize::from(cancel_draft))
     }
 
@@ -942,11 +1319,11 @@ impl Session {
             return 0;
         }
 
-        document_steps.saturating_add(self.path_steps_before_document(false).0)
+        document_steps.saturating_add(self.path_steps_before_document(false, false).0)
     }
 
-    /// Count pending point steps and whether their last step clears the path
-    fn path_steps_before_document(&self, back: bool) -> (usize, bool) {
+    /// Count point steps and whether the path is empty when they finish
+    fn path_steps_before_document(&self, back: bool, stop_after_draft: bool) -> (usize, bool) {
         if self.tool.tool != Tool::Path {
             return (0, false);
         }
@@ -954,22 +1331,20 @@ impl Session {
         let states = if back { &self.path_steps.0 } else { &self.path_steps.1 };
         let mut steps = 0usize;
         let mut current = &self.tool.path;
-        for state in states.iter().rev() {
-            if state.same_curve(current) {
+        for state in states.iter().rev().map(|step| &step.path) {
+            if state.same_point_edit(current) {
                 continue;
             }
 
             steps = steps.saturating_add(1);
 
-            // Restoring an empty curve cancels the draft and clears point history in the same step
-            if state.points.is_empty() {
+            if stop_after_draft && state.points.is_empty() {
                 return (steps, true);
             }
-
             current = state;
         }
 
-        (steps, false)
+        (steps, current.points.is_empty())
     }
 
     /// Undo (`back`) or redo a point change and repaint before returning; failure preserves the curve and history
@@ -980,28 +1355,35 @@ impl Session {
 
         // Skip no-change checkpoints without consuming history until the repaint succeeds
         let from = if back { &self.path_steps.0 } else { &self.path_steps.1 };
-        let Some((index, state)) = from.iter().enumerate().rfind(|(_, state)| !state.same_curve(&self.tool.path)) else { return Ok(false) };
+        let Some(index) = from.iter().rposition(|step| !step.path.same_point_edit(&self.tool.path)) else { return Ok(false) };
 
         // Keep undo and redo within the active path history
         if self.quick_mask.editing {
             return Err(EngineError::Other("paths can't edit the quick mask: stop editing it first".into()));
         }
 
-        let path = &mut self.tool.path;
-        let previous = std::mem::replace(path, PathState { editing: path.editing, edited: path.edited, ..state.clone() });
-        if let Err(error) = self.path_live() {
-            self.tool.path = previous;
-            return Err(error);
-        }
-
-        if self.tool.path.points.is_empty() {
-            self.stop_path_edit();
+        let step = from[index].clone();
+        let previous = self.path_history_step();
+        if step.path.same_point_content(&previous.path) {
+            self.tool.path.display = step.path.display;
         } else {
-            let (from, to) = if back { (&mut self.path_steps.0, &mut self.path_steps.1) } else { (&mut self.path_steps.1, &mut self.path_steps.0) };
-            from.truncate(index);
-            to.push_back(previous);
+            let repaint_needed = !step.path.same_curve(&previous.path) || step.path.up_axis != previous.path.up_axis;
+            self.tool.path = PathState { editing: previous.path.editing, edited: previous.path.edited, ..step.path };
+            if repaint_needed {
+                // The preview can disappear here without discarding earlier Path undo or redo
+                let steps = std::mem::take(&mut self.path_steps);
+                let repaint = self.repaint_live_path(self.viewport, step.view);
+                self.path_steps = steps;
+                if let Err(error) = repaint {
+                    self.tool.path = previous.path;
+                    return Err(error);
+                }
+            }
         }
 
+        let (from, to) = if back { (&mut self.path_steps.0, &mut self.path_steps.1) } else { (&mut self.path_steps.1, &mut self.path_steps.0) };
+        from.truncate(index);
+        to.push_back(previous);
         Ok(true)
     }
 
@@ -1025,11 +1407,14 @@ impl Session {
     pub fn stop_path_edit(&mut self) {
         if let Some(draft) = self.path_draft.take() {
             let preview = std::mem::replace(&mut self.doc, draft.base);
+            // Its final snapshot shared tiles with the preview, which is no longer live
+            self.path_cache = None;
             self.changed_without_history(&preview);
         }
         if self.tool.path.editing.is_some() {
             self.tool.path.clear();
         }
+        self.tool.path.group_deleted = false;
         self.path_steps = Default::default();
     }
 
@@ -1098,24 +1483,54 @@ impl Session {
 
     /// Replace path `index` of sublayer `eid` (append when out of range) and repaint the
     /// sublayer. Returns what painting that path reported, with the sublayer and index.
-    fn put_path(&mut self, eid: LayerId, index: usize, shape: PathShape) -> Result<Value> {
-        let index = match self.doc.project.effect_mut(eid) {
-            Some(Effect { kind: EffectKind::Path(shapes), .. }) => match shapes.get_mut(index) {
-                Some(slot) => {
-                    *slot = shape;
-                    index
-                }
-                None => {
-                    shapes.push(shape);
-                    shapes.len() - 1
-                }
-            },
-            _ => return Err(EngineError::Other(format!("{} is not a path sublayer", eid.0))),
-        };
-        let mut out = self.render_paths(eid)?.get(index).cloned().unwrap_or_else(|| json!({}));
+    fn put_path(&mut self, eid: LayerId, index: usize, mut shape: PathShape) -> Result<Value> {
+        let paths = self.paths(eid).ok_or_else(|| EngineError::Other(format!("{} is not a path sublayer", eid.0)))?;
+        let index = index.min(paths.len());
+        if let Some(slot) = paths.get(index) {
+            shape.id = slot.id;
+            shape.label.clone_from(&slot.label);
+            shape.hidden = slot.hidden;
+        } else {
+            let last = paths
+                .iter()
+                .filter_map(|shape| match shape.id {
+                    Some(PathId::Stored(id)) => Some(id),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0);
+            let next = self.doc.project.next_id.max(last.saturating_add(1));
+            if next == u64::MAX {
+                return Err(EngineError::Other("no more path identities are available".into()));
+            }
+
+            self.doc.project.next_id = next;
+            shape.id = Some(PathId::Stored(self.doc.project.alloc_id().0));
+        }
+
+        let id = shape.path_id(index);
+        let paths = self.path_shapes_mut(eid)?;
+        if let Some(slot) = paths.get_mut(index) {
+            *slot = shape;
+        } else {
+            paths.push(shape);
+        }
+
+        let mut out = self.render_paths(eid)?.get(index).cloned().unwrap_or_default();
+        if !out.is_object() {
+            out = json!({});
+        }
         out["effect"] = json!(eid.0);
         out["index"] = json!(index);
+        out["id"] = json!(id);
         Ok(out)
+    }
+
+    fn path_shapes_mut(&mut self, eid: LayerId) -> Result<&mut Vec<PathShape>> {
+        match self.doc.project.effect_mut(eid) {
+            Some(Effect { kind: EffectKind::Path(paths), .. }) => Ok(paths),
+            _ => Err(EngineError::Other(format!("{} is not a path sublayer", eid.0))),
+        }
     }
 
     /// Repaint path sublayer `eid` from its stored paths, bottom to top. From [`PathCache`]: the
@@ -1166,6 +1581,14 @@ impl Session {
                     tiles.push(c.tiles[o].clone());
                     snaps.push(Some(state.clone()));
                     pacer.appended(&mut snaps, prefix, &state, c.tiles[o].len());
+                    out.push(Value::Null);
+                    continue;
+                }
+
+                if sh.hidden {
+                    tiles.push(BTreeSet::new());
+                    snaps.push(Some(state.clone()));
+                    pacer.appended(&mut snaps, prefix, &state, 0);
                     out.push(Value::Null);
                     continue;
                 }
@@ -1250,6 +1673,7 @@ impl Session {
         self.path_hidden_materials = paint.hidden_materials;
         self.camera = camera;
         self.tool.path = state_of(shape);
+        self.tool.path.up_axis = paint.up_axis;
         self.paint_path(viewport)
     }
 
@@ -1262,24 +1686,28 @@ impl Session {
     pub fn path_surface_with_corners(&self, points: &[Vec3], corners: &[bool], closed: bool, camera: OrbitCamera, viewport: Vec2) -> Vec<Vec<Option<Vec3>>> {
         let hidden_materials = StrokeView::hidden_materials(&self.doc.project.texture_sets);
         let context = PickCtx { mesh: &self.mesh, bvh: &self.bvh, camera: &camera, viewport };
-        path_surface_positions(context, points, corners, closed, &hidden_materials)
+        path_surface_positions(context, points, corners, &[], closed, &hidden_materials)
     }
 
     /// Draw the active 3D path using the same choice of stroke or lasso as painting.
     pub fn live_path_surface(&self, path: &PathState, camera: OrbitCamera, viewport: Vec2) -> Vec<Vec<Option<Vec3>>> {
-        if path.closed && path.fill {
-            let hidden_materials = StrokeView::hidden_materials(&self.doc.project.texture_sets);
-            let context = PickCtx { mesh: &self.mesh, bvh: &self.bvh, camera: &camera, viewport };
-            return lasso_surface_positions(context, path, &hidden_materials);
+        if path.hidden {
+            return Vec::new();
         }
 
-        self.path_surface_with_corners(&path.points, &path.corners, path.closed, camera, viewport)
+        let hidden_materials = StrokeView::hidden_materials(&self.doc.project.texture_sets);
+        let context = PickCtx { mesh: &self.mesh, bvh: &self.bvh, camera: &camera, viewport };
+        if path.closed && path.fill {
+            lasso_surface_positions(context, path, &hidden_materials)
+        } else {
+            path_surface_positions(context, &path.points, &path.corners, path.stored_point_styles(), path.closed, &hidden_materials)
+        }
     }
 
     /// [`Session::path_surface`] of a stored 3D path through the camera and viewport it paints with
     pub fn stored_path_surface(&self, eid: LayerId, index: usize) -> Option<Vec<Vec<Option<Vec3>>>> {
         let shape = self.paths(eid)?.get(index)?;
-        if shape.uv {
+        if shape.uv || shape.hidden {
             return None;
         }
 
@@ -1290,7 +1718,7 @@ impl Session {
         Some(if path.closed && path.fill {
             lasso_surface_positions(context, &path, &paint.hidden_materials)
         } else {
-            path_surface_positions(context, &path.points, &path.corners, path.closed, &paint.hidden_materials)
+            path_surface_positions(context, &path.points, &path.corners, path.stored_point_styles(), path.closed, &paint.hidden_materials)
         })
     }
 
@@ -1299,6 +1727,7 @@ impl Session {
     fn paint_path(&mut self, viewport: Vec2) -> Result<Value> {
         let (uv, closed) = (self.tool.path.uv, self.tool.path.closed);
         let fill = closed && self.tool.path.fill;
+        let path_opacity = self.tool.path.stored_point_styles().iter().any(|style| style.opacity_scale.is_finite() && style.opacity_scale < 1.0);
         if !uv && !fill {
             if self.tool.path.points.is_empty() {
                 return Err(EngineError::Other("the path has no points: click the surface to add some".into()));
@@ -1306,43 +1735,66 @@ impl Session {
 
             // Keep only control points while streaming samples into the active stroke
             let (points, corners) = (self.tool.path.points.clone(), self.tool.path.corner_flags());
+            let styles = self.tool.path.stored_point_styles().to_vec();
             let (mesh, bvh, camera) = (self.mesh.clone(), self.bvh.clone(), self.camera);
             let hidden_materials = self.path_hidden_materials.clone();
             let context = PickCtx { mesh: &mesh, bvh: &bvh, camera: &camera, viewport };
 
-            let path = SurfacePath::new(context, &points, &corners, closed, &hidden_materials);
-            let samples = path.first().into_iter().chain(path.segments(STEP_PX).flat_map(|(_, samples)| samples));
-            return Ok(json!({ "stamps": self.stroke_surface_points(samples, viewport)? }));
+            let path = SurfacePath::new(context, &points, &corners, &styles, closed, &hidden_materials);
+            let first = path.first().map(|sample| (sample, path_dab_scales(&styles, 0, 0, 0.0)));
+            let samples = path.segments(STEP_PX).enumerate().flat_map(|(index, (_, samples))| {
+                let next = (index + 1) % points.len();
+                let styles = &styles;
+                samples.map(move |sample| (sample.position, path_dab_scales(styles, index, next, sample.t)))
+            });
+            return Ok(json!({ "stamps": self.stroke_surface_points(first.into_iter().chain(samples), viewport, path_opacity)? }));
         }
 
-        let (points, corners): (Vec<Vec2>, Vec<bool>) =
-            self.path_view_points(viewport).into_iter().enumerate().filter_map(|(i, p)| Some((p?, self.tool.path.is_corner(i)))).unzip();
+        let path = &self.tool.path;
+        let aspect = viewport.x.max(1.0) / viewport.y.max(1.0);
+        let project = |point: Vec3| {
+            if uv { Some(point.truncate()) } else { self.camera.project(point, aspect).map(|ndc| to_pixels(ndc.truncate(), viewport)) }
+        };
+        let styles = path.stored_point_styles().to_vec();
+        let source_handles = projected_handles(&path.points, &styles, project);
+        let layout = self.doc.project.texture_sets.get(self.ts()).filter(|_| uv).map(|set| set.block_scales()).unwrap_or_default();
+        let (mut points, mut corners, mut handles) = (Vec::new(), Vec::new(), Vec::new());
+        for (index, point) in path.points.iter().copied().enumerate() {
+            if let Some(point) = project(point) {
+                let view = layout.view_uv(point.to_array(), point.to_array());
+                points.push(Vec2::from_array(view));
+                corners.push(path.is_corner(index));
+                if !source_handles.is_empty() {
+                    let mut handle = source_handles.get(index).copied().unwrap_or_default();
+                    let (_, scale) = layout.atlas_uv_with_scale(view);
+                    handle.incoming = handle.incoming.map(|offset| offset / scale);
+                    handle.outgoing = handle.outgoing.map(|offset| offset / scale);
+                    handles.push(handle);
+                }
+            }
+        }
 
-        if points.is_empty() {
+        let Some(&first) = points.first() else {
             return Err(EngineError::Other("the path has no points: click the surface to add some".into()));
-        }
-
+        };
         if fill && points.len() < 3 {
             return Err(EngineError::Other("a filled path needs at least three points".into()));
         }
 
-        // Fit the curve in display space so it follows handles across tile seams
-        let mut points = points;
-        let layout = self.doc.project.texture_sets.get(self.ts()).filter(|_| uv).map(|set| set.block_scales()).unwrap_or_default();
-        for p in &mut points {
-            *p = Vec2::from_array(layout.view_uv(p.to_array(), p.to_array()));
-        }
-
-        let mut curve = spline_with_corners(&points, &corners, closed, if uv { STEP_UV } else { STEP_PX });
+        let segments = spline_segments_with_handles(&points, &corners, &handles, closed, if uv { STEP_UV } else { STEP_PX });
         if fill {
-            return Ok(json!({ "filledTiles": self.lasso_fill(curve, uv, viewport)? }));
+            let curve = std::iter::once(first).chain(segments.flatten().map(|sample| sample.position)).collect();
+            Ok(json!({ "filledTiles": self.lasso_fill(curve, uv, viewport)? }))
+        } else {
+            let samples = segments.enumerate().flat_map(|(index, samples)| {
+                let next = (index + 1) % points.len();
+                let styles = &styles;
+                samples.map(move |sample| (sample.position, path_dab_scales(styles, index, next, sample.t)))
+            });
+            let first = std::iter::once((first, path_dab_scales(&styles, 0, 0, 0.0)));
+            let atlas_samples = first.chain(samples).map(|(point, style)| (Vec2::from_array(layout.atlas_uv(point.to_array())), style));
+            Ok(json!({ "tiles": self.stroke_uv_points_scaled(atlas_samples, path_opacity)? }))
         }
-
-        for p in &mut curve {
-            *p = Vec2::from_array(layout.atlas_uv(p.to_array()));
-        }
-
-        Ok(json!({ "tiles": self.stroke_uv_points(&curve)? }))
     }
 
     /// Fill the inside of `polygon` (viewport pixels over the visible surface, or texture coordinates); returns the touched tiles
@@ -1495,6 +1947,47 @@ mod tests {
         assert_eq!(edit_row(&mut s, eid, 1, 0.47), [false, true, false], "only the edited path repaints");
         assert_eq!(edit_row(&mut s, eid, 0, 0.22), [true, false, false], "paths above keep their tiles");
         assert_eq!(edit_row(&mut s, eid, 0, 0.79), [true, false, true], "a path over the change repaints");
+    }
+
+    #[test]
+    fn discarding_a_draft_on_an_existing_path_releases_its_tiles() {
+        let mesh = texturecraft_geom::primitives::builtin("udim_plane").unwrap();
+        let mut s = Session::new_project("t", mesh, "builtin:udim_plane", None, 256).unwrap();
+        execute(&mut s, "tool.brush", &json!({"size": 6})).unwrap();
+        let committed = execute(&mut s, "tool.path", &json!({"uvPoints": [[0.6, 0.12], [0.8, 0.12]], "commit": true})).unwrap();
+        let eid = LayerId(committed["committed"]["effect"].as_u64().unwrap());
+        for visible in [false, true] {
+            execute(&mut s, "path.visible", &json!({"effect": eid.0, "index": 0, "visible": visible})).unwrap();
+        }
+        let size = s.caches[0].size;
+        execute(&mut s, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
+        assert_eq!(s.caches[0].size, size);
+        let painted = s.take_snap(eid);
+        assert!(!painted.is_empty());
+        let history_steps = s.undo.len();
+
+        for undo in [false, true] {
+            // The draft lies below the first path in the same half-resolution UV tile
+            s.tool.path.uv = true;
+            s.tool.path.points = vec![Vec3::new(0.58, 0.375, 0.0), Vec3::new(0.68, 0.375, 0.0)];
+            assert!(s.path_live().unwrap());
+            let channel = Some(Channel::BaseColor);
+            let preview = s.take_snap(eid);
+            let tile = preview[&channel].tile_handle(4, 1).unwrap();
+            assert!(painted[&channel].tile_handle(4, 1).is_none());
+            let draft_tile = Arc::downgrade(tile);
+            drop(preview);
+
+            if undo {
+                assert_eq!(s.undo().unwrap(), NEW_PATH_LABEL);
+            } else {
+                s.cancel_path();
+            }
+
+            assert_eq!(s.take_snap(eid), painted, "the existing path keeps its pixels");
+            assert_eq!(s.undo.len(), history_steps, "discarding a draft adds no document step");
+            assert!(draft_tile.upgrade().is_none(), "the discarded draft's tile has no remaining owner");
+        }
     }
 
     #[test]
@@ -1821,6 +2314,82 @@ mod tests {
     }
 
     #[test]
+    fn sparse_styles_follow_points_through_insertion_deletion_and_clear() {
+        let style = PathPointStyle { opacity_scale: 0.25, ..PathPointStyle::default() };
+        let mut path = PathState { points: vec![Vec3::ZERO, Vec3::X, Vec3::Y], point_styles: vec![PathPointStyle::default(), style], ..Default::default() };
+
+        assert_eq!(path.insert(1, Vec3::Z), Some(1));
+        assert_eq!(path.point_style(1), PathPointStyle::default());
+        assert_eq!(path.point_style(2), style);
+
+        path.remove_selected();
+        assert_eq!(path.points[1], Vec3::X);
+        assert_eq!(path.point_style(1), style);
+        assert!(path.selected.is_none());
+
+        path.selected = Some(1);
+        path.remove_selected();
+        assert!(path.point_styles.is_empty(), "a neutral tail need not be stored");
+
+        path.point_styles.push(style);
+        path.push(Vec3::X, true);
+        assert_eq!(path.points, vec![Vec3::X]);
+        assert!(path.point_styles.is_empty(), "a new coordinate space starts a new path");
+
+        path.point_styles.push(style);
+        path.clear();
+        assert!(path.points.is_empty());
+        assert!(path.point_styles.is_empty());
+    }
+
+    #[test]
+    fn discarding_an_invalid_saved_point_keeps_later_styles_and_corners_aligned() {
+        let style = PathPointStyle { size_scale: 0.5, ..PathPointStyle::default() };
+        let shape = PathShape {
+            id: None,
+            label: None,
+            hidden: false,
+            points: vec![[0.0, 0.0, 0.0], [f32::NAN, 0.0, 0.0], [0.5, 0.0, 0.0]],
+            corners: vec![false, false, true],
+            point_styles: vec![PathPointStyle::default(), PathPointStyle::default(), style],
+            uv: false,
+            closed: false,
+            fill: false,
+            viewport: [400.0, 400.0],
+            paint: json!({}),
+        };
+
+        let path = state_of(&shape);
+        assert_eq!(path.points, vec![Vec3::ZERO, Vec3::new(0.5, 0.0, 0.0)]);
+        assert!(path.is_corner(1));
+        assert_eq!(path.point_style(1), style);
+    }
+
+    #[test]
+    fn an_insertion_remaps_the_group_and_deletion_keeps_surviving_styles_and_corners() {
+        let style = PathPointStyle { opacity_scale: 0.25, ..PathPointStyle::default() };
+        let mut path = PathState {
+            points: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z],
+            corners: vec![false, false, true],
+            point_styles: vec![PathPointStyle::default(), PathPointStyle::default(), style],
+            selected: Some(3),
+            group_selection: BTreeSet::from([1, 3]),
+            ..Default::default()
+        };
+
+        path.insert(1, Vec3::ONE);
+        assert_eq!(path.selected, Some(1));
+        assert_eq!(path.selected_point_indices().collect::<Vec<_>>(), vec![1, 2, 4]);
+        assert_eq!(path.point_style(3), style);
+
+        path.remove_selected();
+        assert_eq!(path.points, vec![Vec3::ZERO, Vec3::Y]);
+        assert_eq!(path.point_style(1), style);
+        assert!(path.is_corner(1));
+        assert_eq!(path.selected_point_indices().count(), 0);
+    }
+
+    #[test]
     fn point_insertion_and_removal_respect_boundaries() {
         let mut path = PathState { points: vec![Vec3::ZERO, Vec3::X], ..Default::default() };
 
@@ -1870,6 +2439,40 @@ mod tests {
     }
 
     #[test]
+    fn display_undo_keeps_project_and_painted_draft_intact() {
+        let mut session = Session::new_project("t", texturecraft_geom::primitives::plane(1.0, 1), "builtin:test", None, 128).unwrap();
+        execute(&mut session, "tool.path", &json!({})).unwrap();
+        execute(&mut session, "path.togglePreview", &json!({})).unwrap();
+        assert!(!session.tool.path.display.preview);
+        assert_eq!(session.undo().unwrap(), NEW_PATH_LABEL);
+        assert!(session.tool.path.display.preview);
+        assert_eq!(session.redo().unwrap(), NEW_PATH_LABEL);
+        assert!(!session.tool.path.display.preview);
+
+        execute(&mut session, "tool.path", &json!({"uvPoints": [[0.2, 0.5], [0.8, 0.5]]})).unwrap();
+        let painted = session.doc.clone();
+        let mut display = session.tool.path.display;
+        display.overlay = false;
+        display.line_width = 2.5;
+        assert!(session.set_path_display(display, true));
+        display.line_width = 4.5;
+        display.handle_color = Some([160, 0, 200]);
+        display.normals = true;
+        display.tangents = false;
+        display.direction = true;
+        assert!(session.set_path_display(display, false), "the remainder of a gesture joins its original checkpoint");
+        assert_eq!(session.undo().unwrap(), NEW_PATH_LABEL);
+        assert!(session.tool.path.display.overlay);
+        assert_eq!(session.tool.path.points.len(), 2);
+        assert_eq!(session.redo().unwrap(), NEW_PATH_LABEL);
+        assert_eq!(session.tool.path.display, display);
+        assert!(session.path_draft.is_some());
+        assert_eq!(serde_json::to_value(&session.doc.project).unwrap(), serde_json::to_value(&painted.project).unwrap());
+        assert_eq!(format!("{:?}", session.doc.pixels), format!("{:?}", painted.pixels));
+        assert!(!serde_json::to_value(&session.tool.path).unwrap().as_object().unwrap().contains_key("display"));
+    }
+
+    #[test]
     fn quick_mask_preserves_pending_path_undo_and_redo() {
         let mut session = Session::new_project("t", texturecraft_geom::primitives::plane(1.0, 1), "builtin:test", None, 128).unwrap();
         execute(&mut session, "tool.path", &json!({"uvPoints": [[0.2, 0.5], [0.8, 0.5]]})).unwrap();
@@ -1910,7 +2513,7 @@ mod tests {
         }
 
         assert_eq!(session.path_steps.0.len(), kept);
-        assert_eq!(session.path_steps.0.iter().map(|state| state.points.len()).sum::<usize>(), kept * POINTS);
+        assert_eq!(session.path_steps.0.iter().map(|step| step.path.points.len()).sum::<usize>(), kept * POINTS);
         session.path_checkpoint();
 
         assert!(session.step_path(true).unwrap(), "a no-change checkpoint does not consume an undo");

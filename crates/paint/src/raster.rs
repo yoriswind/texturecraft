@@ -35,6 +35,9 @@ pub struct StrokeCanvas {
     /// Clone and smudge: the channel values the stroke carries.
     pub pickup: Option<Pickup>,
     stamp_blending: StampBlending,
+    /// A styled path accumulates raw coverage separately from the visible alpha.
+    path_coverage: Option<TileImage>,
+    sample_opacity: f32,
     /// The stamp being added: `(x, y, alpha)` per texel (reused between stamps).
     texels: Vec<(u32, u32, f32)>,
 }
@@ -48,6 +51,8 @@ impl StrokeCanvas {
             limit: None,
             pickup: None,
             stamp_blending: StampBlending::Normal,
+            path_coverage: None,
+            sample_opacity: 1.0,
             texels: Vec::new(),
         }
     }
@@ -57,10 +62,22 @@ impl StrokeCanvas {
         self
     }
 
+    pub fn with_path_opacity(mut self, enabled: bool) -> Self {
+        self.path_coverage = enabled.then(|| TileImage::new(self.alpha.width(), self.alpha.height(), 1));
+        self
+    }
+
+    /// Every dab emitted by a single Path sample has this local opacity.
+    pub fn set_path_sample_opacity(&mut self, opacity: f32) {
+        self.sample_opacity = opacity;
+    }
+
     /// Start over when the canvas is not the size of `gbuf`.
     fn fit(&mut self, gbuf: &UvGBuffer) {
         if (self.alpha.width(), self.alpha.height()) != (gbuf.width, gbuf.height) {
-            *self = StrokeCanvas::new(gbuf.width, gbuf.height).with_stamp_blending(self.stamp_blending);
+            let opacity = self.sample_opacity;
+            *self = StrokeCanvas::new(gbuf.width, gbuf.height).with_stamp_blending(self.stamp_blending).with_path_opacity(self.path_coverage.is_some());
+            self.sample_opacity = opacity;
         }
     }
 
@@ -85,7 +102,29 @@ impl StrokeCanvas {
             None => {
                 for &(x, y, strength) in &texels {
                     let previous = from_u16(self.alpha.get(x, y)[0]);
-                    self.alpha.set(x, y, &[to_u16(self.stamp_blending.accumulate(previous, strength))]);
+                    let alpha = if let Some(raw) = &mut self.path_coverage {
+                        if strength <= 0.0 || self.sample_opacity <= 0.0 {
+                            continue;
+                        }
+                        let coverage = from_u16(raw.get(x, y)[0]);
+                        let (retained, incoming) = self.stamp_blending.weights(coverage, strength);
+                        let total = retained + incoming;
+                        let covered = total.min(1.0);
+                        let retained_alpha = if coverage > 0.0 { previous * (retained / coverage) } else { 0.0 };
+                        raw.set(x, y, &[to_u16(covered)]);
+                        let blended = (retained_alpha + incoming * self.sample_opacity) / total.max(1.0);
+
+                        match self.stamp_blending {
+                            _ if previous == coverage && self.sample_opacity == 1.0 => covered,
+                            StampBlending::Normal => blended,
+                            StampBlending::Lighten => previous.max(strength * self.sample_opacity),
+                            // Once coverage saturates, a fainter Add dab still cannot erase paint
+                            StampBlending::Add => blended.max(previous),
+                        }
+                    } else {
+                        self.stamp_blending.accumulate(previous, strength)
+                    };
+                    self.alpha.set(x, y, &[to_u16(alpha)]);
                 }
                 true
             }
@@ -93,8 +132,9 @@ impl StrokeCanvas {
 
         if painted {
             deposited(&self.alpha, self.pickup.as_ref().map_or(texels.as_slice(), Pickup::deposits));
+            let consumes_coverage = self.path_coverage.is_none() || self.sample_opacity > 0.0;
             for &(x, y, strength) in &texels {
-                if strength > 0.0 {
+                if consumes_coverage && strength > 0.0 {
                     self.touch(x, y);
                 }
             }
@@ -680,6 +720,46 @@ pub fn non_owner_covers(mesh: &Mesh, material: usize, gbuf: &UvGBuffer, max_entr
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn path_opacity_stays_bounded_without_changing_neutral_or_erasing_add_coverage() {
+        use super::{StampBlending, StrokeCanvas, to_u16};
+
+        let draw = |canvas: &mut StrokeCanvas, opacity, flow| {
+            canvas.set_path_sample_opacity(opacity);
+            canvas.texels.push((1, 1, flow));
+            canvas.add_stamp([1.0; 2], None);
+            canvas.alpha.get(1, 1)[0]
+        };
+        for mode in [StampBlending::Normal, StampBlending::Lighten, StampBlending::Add] {
+            let mut ordinary = StrokeCanvas::new(64, 64).with_stamp_blending(mode);
+            let mut path = StrokeCanvas::new(64, 64).with_stamp_blending(mode).with_path_opacity(true);
+            for flow in [0.35, 0.4, 0.55, 1.0] {
+                assert_eq!(draw(&mut path, 1.0, flow), draw(&mut ordinary, 1.0, flow));
+            }
+        }
+
+        let mut add = StrokeCanvas::new(64, 64).with_stamp_blending(StampBlending::Add).with_path_opacity(true);
+        for _ in 0..4 {
+            assert!(draw(&mut add, 0.25, 0.5) <= to_u16(0.25));
+        }
+        assert!(add.alpha.get(1, 1)[0].abs_diff(to_u16(0.25)) <= 1);
+        let prior = draw(&mut add, 0.95, 0.8);
+        assert!(prior > to_u16(0.25) && prior <= to_u16(0.95));
+        assert_eq!(draw(&mut add, 0.1, 0.7), prior, "overlapping weak Add dabs cannot erase stronger paint");
+        let raw = add.path_coverage.as_ref().unwrap().get(1, 1)[0];
+        assert_eq!(draw(&mut add, 0.0, 1.0), prior);
+        assert_eq!(draw(&mut add, 0.8, 0.0), prior);
+        assert_eq!(add.path_coverage.as_ref().unwrap().get(1, 1)[0], raw);
+
+        for opacities in [[0.25, 0.9], [0.9, 0.25]] {
+            let mut lighten = StrokeCanvas::new(64, 64).with_stamp_blending(StampBlending::Lighten).with_path_opacity(true);
+            for opacity in opacities {
+                draw(&mut lighten, opacity, 0.5);
+            }
+            assert_eq!(lighten.alpha.get(1, 1)[0], to_u16(0.45));
+        }
+    }
+
     /// A stamp centered on a texel corner ties four texels: the first row-major one is the
     /// center, from whichever triangle it comes; a nearer texel beyond the allowance wins alone
     #[test]

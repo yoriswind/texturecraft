@@ -1950,6 +1950,21 @@ impl Renderer {
         input: crate::gpu_brush::BrushInput,
         uv_only: bool,
     ) -> Result<crate::gpu_brush::GpuBrushStroke, String> {
+        self.start_gpu_brush_with_opacity(device, queue, input, uv_only, false)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn start_gpu_brush_with_opacity(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        input: crate::gpu_brush::BrushInput,
+        uv_only: bool,
+        path_opacity: bool,
+    ) -> Result<crate::gpu_brush::GpuBrushStroke, String> {
+        if path_opacity && (input.clone.is_some() || input.smudge.is_some() || input.stencil.is_some()) {
+            return Err("Path point opacity uses an ordinary paint or mask stroke.".into());
+        }
         if !Self::supports_gpu_brush(device) {
             return Err("adapter limits do not support the GPU brush".into());
         }
@@ -1981,7 +1996,7 @@ impl Renderer {
                 (compositor.uv_surface(device, queue, &input.mesh, &input.uv)?, None)
             };
             let source_maps = crate::gpu_brush::composite_pickup_source(&mut compositor, (device, queue), &input)?;
-            brush.begin(device, queue, input, (surface, coverage), source_maps, pipelines)
+            brush.begin(device, queue, (input, path_opacity), (surface, coverage), source_maps, pipelines)
         });
 
         // Tests: the simulated failure drops the stroke that did start

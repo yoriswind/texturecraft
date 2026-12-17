@@ -14,6 +14,8 @@ use crate::theme::{GUTTER, Tokens, card};
 use crate::widgets::{bar_slider, drawn_icon_button, icon_button, icon_button_without_tooltip, icon_dropdown_button, icon_dropdown_button_width};
 
 mod cache_status;
+mod path_list;
+pub(crate) use path_list::stored_path_rows;
 
 const BAR_SPACING: f32 = 10.0;
 const COMPACT_BAR_SPACING: f32 = 4.0;
@@ -359,6 +361,9 @@ fn tool_controls(app: &mut TextureCraftApp, ui: &mut egui::Ui, tokens: &Tokens) 
             if tool == Tool::Path {
                 ui.separator();
                 path_controls(app, ui);
+                ui.menu_button(tr("Paths"), |ui| {
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| stored_path_rows(app, ui, None));
+                });
             }
         }
         Tool::PolygonFill => {
@@ -417,6 +422,26 @@ pub fn path_controls(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
     let selected = path.selected.is_some_and(|i| i < path.points.len());
     let has_points = !path.points.is_empty();
     let corner = path.selected.is_some_and(|i| path.is_corner(i));
+    let remove_label = if path.selected_point_indices().nth(1).is_some() { tr("Remove selected points") } else { tr("Remove point") };
+    let mut display = path.display;
+    let eye = if display.overlay { ic::EYE } else { ic::EYE_SLASH };
+    let label = if display.overlay { tr("Hide path overlay") } else { tr("Show path overlay") };
+    if icon_button(ui, eye, label, display.overlay, button_size).clicked() {
+        display.overlay = !display.overlay;
+        app.session.set_path_display(display, true);
+    }
+    let gizmo_label = if display.gizmo.visible { tr("Hide point transform gizmo") } else { tr("Show point transform gizmo") };
+    if icon_button(ui, ic::ARROWS_OUT_CARDINAL, gizmo_label, display.gizmo.visible, button_size).clicked() {
+        display.gizmo.visible = !display.gizmo.visible;
+        app.session.set_path_display(display, true);
+    }
+
+    let marquee = crate::viewport::path_marquee_enabled(ui);
+    if icon_button(ui, ic::SELECTION, tr("Select path points in a rectangle"), marquee, button_size).clicked() {
+        ui.data_mut(|data| data.insert_temp(crate::viewport::path_marquee_id(), !marquee));
+    }
+    crate::path_handles::snap_control(app, ui);
+    crate::path_presets::picker(app, ui);
     if icon_button(ui, ic::POLYGON, tr("Closed path"), closed, button_size).clicked() {
         app.session.set_path_closed(!closed);
     }
@@ -431,8 +456,8 @@ pub fn path_controls(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
         app.run("path.corner", json!({}));
     }
 
-    if ui.add_enabled_ui(selected, |ui| icon_button(ui, ic::BACKSPACE, tr("Remove point"), false, button_size)).inner.clicked() {
-        app.session.remove_selected_path_point();
+    if ui.add_enabled_ui(selected, |ui| icon_button(ui, ic::BACKSPACE, remove_label, false, button_size)).inner.clicked() {
+        app.run("path.removeSelectedPoints", json!({}));
     }
 
     if ui.add_enabled_ui(has_points, |ui| icon_button(ui, ic::CHECK, tr("Apply"), false, button_size)).inner.clicked() {

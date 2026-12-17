@@ -98,11 +98,16 @@ fn covered_tiles(lo: Vec2, hi: Vec2, size: Vec2) -> impl Iterator<Item = (u32, u
 
 /// Zero `tiles` of a reused alpha map, so a new stroke starts with no coverage.
 fn clear_tiles(queue: &wgpu::Queue, alpha: &wgpu::Texture, tiles: &Tiles) {
-    let zeros = vec![0_u8; (TILE * TILE) as usize * size_of::<u16>()];
-    let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(TILE * size_of::<u16>() as u32), rows_per_image: None };
+    let row_bytes = TILE * alpha_texel_bytes(alpha) as u32;
+    let zeros = vec![0_u8; (row_bytes * TILE) as usize];
+    let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row_bytes), rows_per_image: None };
     for &(x, y) in tiles {
         queue.write_texture(tile_copy(alpha, x * TILE, y * TILE), &zeros, layout, extent(TILE, TILE));
     }
+}
+
+fn alpha_texel_bytes(alpha: &wgpu::Texture) -> usize {
+    if alpha.format() == wgpu::TextureFormat::Rg16Uint { size_of::<[u16; 2]>() } else { size_of::<u16>() }
 }
 
 fn extent(width: u32, height: u32) -> wgpu::Extent3d {
@@ -356,6 +361,111 @@ mod tests {
 
             assert_coverage_matches(&cpu.alpha, &actual, "UV coverage with holes");
         }
+    }
+
+    #[test]
+    fn point_opacity_matches_cpu_for_uv_and_world_dabs_and_keeps_the_neutral_brush() {
+        let Some(mut gpu) = Headless::for_required_tests() else { return };
+        let mesh = Arc::new(primitives::plane(1.0, 1));
+        let uv = Arc::new(UvGBuffer::new(&mesh, 0, TILE, TILE));
+        let bvh = Arc::new(Bvh::new(&mesh));
+        let settings = BrushSettings { stamp_blending: StampBlending::Add, ..BrushSettings::default() };
+        let shape = Shape::new(settings.alpha, None, None, settings.alpha_params);
+        let raster = RasterCtx {
+            mesh: &mesh,
+            bvh: &bvh,
+            gbuf: &uv,
+            material: 0,
+            depth: None,
+            eye: Vec3::Y,
+            backface_culling: false,
+            angle_fade: settings.angle_fade,
+            shape,
+        };
+        let make_input = || BrushInput {
+            mesh: mesh.clone(),
+            bvh: bvh.clone(),
+            uv: uv.clone(),
+            material: 0,
+            depth: None,
+            settings: settings.clone(),
+            alpha_image: None,
+            stencil: None,
+            limit: None,
+            clone: None,
+            smudge: None,
+        };
+        let clip = [0, 0, TILE / 2 + 1, TILE];
+        let uv_dab = UvStamp { clip: Some(clip), center: Vec2::splat(0.5), radius: 0.2, angle: 0.0, flow: 0.5, hardness: 1.0, seed: 0, source: None };
+        let world_dab = Stamp {
+            center: Vec3::ZERO,
+            normal: Vec3::Y,
+            tangent: Vec3::X,
+            bitangent: Vec3::Z,
+            radius: 0.2,
+            flow: 0.5,
+            hardness: 1.0,
+            depth: 1.0,
+            seed: 0,
+            source: None,
+        };
+
+        for uv_only in [true, false] {
+            for path_opacity in [false, true, true, false] {
+                let mut cpu = StrokeCanvas::new(TILE, TILE).with_stamp_blending(StampBlending::Add).with_path_opacity(path_opacity);
+                let mut stroke = gpu.renderer.start_gpu_brush_with_opacity(&gpu.device, &gpu.queue, make_input(), uv_only, path_opacity).unwrap();
+                let format = if path_opacity { wgpu::TextureFormat::Rg16Uint } else { wgpu::TextureFormat::R16Uint };
+                assert_eq!(stroke.alpha.format(), format);
+                let tiles = Tiles::from([(0, 0)]);
+                let style = if path_opacity { [0.25, 0.25, 0.25, 0.25, 0.95, 0.1, 0.0] } else { [1.0; 7] };
+                let mut prior = 0;
+                for (index, opacity) in style.into_iter().enumerate() {
+                    cpu.set_path_sample_opacity(opacity);
+                    if uv_only {
+                        rasterize_uv(&mut cpu, &uv, shape, &[uv_dab]);
+                        stroke.append_uv_with_opacity(&[uv_dab], opacity).unwrap();
+                    } else {
+                        rasterize(&mut cpu, &raster, &[world_dab]);
+                        stroke.append_world_with_opacity(&[world_dab], false, opacity).unwrap();
+                    }
+                    let actual = stroke.read_alpha(&tiles).unwrap();
+                    assert_coverage_matches(&cpu.alpha, &actual, "point opacity coverage");
+                    if uv_only {
+                        assert_eq!(actual.get(clip[2], TILE / 2)[0], 0, "the first texel outside the UV clip stays clear");
+                    }
+                    let center = actual.get(TILE / 2, TILE / 2)[0];
+                    assert!(center > 0 && center >= prior);
+                    if index == 3 {
+                        let expected = texturecraft_texel::to_u16(if path_opacity { 0.25 } else { 1.0 });
+                        assert!(center.abs_diff(expected) <= 1);
+                    }
+                    if path_opacity && index >= 5 {
+                        assert_eq!(center, prior);
+                    }
+                    prior = center;
+                }
+            }
+        }
+
+        // Mixed point values also travel with their own dabs in a single dispatch
+        let opacities = [0.25, 0.95, 0.1];
+        let mut cpu = StrokeCanvas::new(TILE, TILE).with_stamp_blending(StampBlending::Add).with_path_opacity(true);
+        for opacity in opacities {
+            cpu.set_path_sample_opacity(opacity);
+            rasterize_uv(&mut cpu, &uv, shape, &[uv_dab]);
+        }
+        let mut stroke = gpu.renderer.start_gpu_brush_with_opacity(&gpu.device, &gpu.queue, make_input(), true, true).unwrap();
+        let dabs = opacities.map(|point_opacity| Dab {
+            center: [TILE as f32 * 0.5, TILE as f32 * 0.5, 0.0, TILE as f32 * uv_dab.radius],
+            normal: clip.map(|edge| edge as f32),
+            tangent: [1.0, 0.0, 0.0, uv_dab.flow],
+            bitangent: [0.0, 0.0, 0.0, uv_dab.hardness],
+            point_opacity,
+            ..Dab::zeroed()
+        });
+        stroke.dispatch(&TileDabs::from([((0, 0), vec![0, 1, 2])]), &dabs, true).unwrap();
+        let coverage = stroke.read_alpha(&Tiles::from([(0, 0)])).unwrap();
+        assert_coverage_matches(&cpu.alpha, &coverage, "different point opacity values in one dispatch");
     }
 
     #[test]

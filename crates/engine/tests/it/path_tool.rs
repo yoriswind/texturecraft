@@ -1,8 +1,8 @@
 //! The Path tool (stroked and filled paths, 3D and 2D) and brush symmetry, driven through commands.
 
 use serde_json::{Value, json};
-use texturecraft_engine::core::Channel;
-use texturecraft_engine::geom::glam::{Vec2, Vec3, Vec4};
+use texturecraft_engine::core::{Channel, EffectKind, LayerId, PathPointStyle};
+use texturecraft_engine::geom::glam::{Affine3A, Vec2, Vec3, Vec4};
 use texturecraft_engine::geom::{Mesh, primitives};
 use texturecraft_engine::{Session, execute};
 
@@ -253,6 +253,703 @@ fn path_pixels(s: &Session) -> Vec<String> {
     let mut v: Vec<String> = s.doc.pixels.layers.iter().filter(|((id, _), _)| ids.contains(&id.0)).map(|(k, img)| format!("{k:?}{img:?}")).collect();
     v.sort();
     v
+}
+
+#[test]
+fn a_3d_path_preset_repaints_the_draft_and_undo_restores_its_curve_and_pixels() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    execute(&mut s, "tool.path", &json!({"points": [[160, 225], [200, 220], [240, 225]]})).unwrap();
+    let original = s.tool.path.clone();
+    let original_pixels = path_pixels(&s);
+    let original_brush = s.tool.brush.clone();
+
+    let first = json!({"preset": "arch", "at": [200, 190]});
+    assert!(execute(&mut s, "path.applyPreset", &first).is_err(), "replacement must be explicit");
+    assert_eq!(s.tool.path, original);
+    assert!(execute(&mut s, "path.applyPreset", &json!({"preset": "arch", "at": [0, 0], "replace": true})).is_err());
+    assert_eq!(s.tool.path, original, "a missed control point leaves the old draft alone");
+    assert_eq!(path_pixels(&s), original_pixels);
+
+    let result = execute(&mut s, "path.applyPreset", &json!({"preset": "arch", "at": [200, 190], "replace": true})).unwrap();
+    assert_eq!(result["points"], 5);
+    assert_eq!(s.tool.path.editing, original.editing, "replace repaints the same draft");
+    assert_eq!(s.tool.brush, original_brush);
+    let preset_points = s.tool.path.points.clone();
+    let preset_pixels = path_pixels(&s);
+    assert_ne!(preset_pixels, original_pixels);
+    assert!(red_at(&s, 200.0, 170.0), "the projected top of the arch is painted");
+
+    assert_eq!(s.undo().unwrap(), "Path");
+    assert_eq!(s.tool.path, original);
+    assert_eq!(path_pixels(&s), original_pixels);
+    assert_eq!(s.redo().unwrap(), "Path");
+    assert_eq!(s.tool.path.points, preset_points);
+    assert_eq!(path_pixels(&s), preset_pixels);
+
+    s.cancel_path();
+    execute(&mut s, "path.applyPreset", &json!({"preset": "diamond", "at": [200, 190]})).unwrap();
+    assert!(s.tool.path.closed && s.tool.path.corner_flags().iter().all(|corner| *corner));
+    assert_eq!(s.undo().unwrap(), "Path");
+    assert!(s.tool.path.points.is_empty() && s.tool.path.editing.is_none());
+    assert!(path_pixels(&s).is_empty(), "undo discards the new preset's preview pixels");
+}
+
+#[test]
+fn path_preset_favorites_are_idempotent_undoable_tool_preferences() {
+    use texturecraft_engine::ToolSettings;
+    use texturecraft_engine::path_tool::PathPreset;
+
+    let mut s = session(primitives::sphere(1.0, 24, 12));
+    execute(&mut s, "tool.path", &json!({})).unwrap();
+    let had_undo = s.can_undo();
+    let star = json!({"preset": "loop", "favorite": true});
+    assert_eq!(execute(&mut s, "path.favoritePreset", &star).unwrap()["changed"], true);
+    assert_eq!(execute(&mut s, "path.favoritePreset", &star).unwrap()["changed"], false);
+    assert!(s.tool.path.display.preset_favorites.contains(PathPreset::Loop));
+    assert!(path_pixels(&s).is_empty());
+
+    assert_eq!(s.undo().unwrap(), "Path");
+    assert!(s.tool.path.display.preset_favorites.is_empty());
+    assert_eq!(s.can_undo(), had_undo, "the repeated preference command adds no history");
+    assert_eq!(s.redo().unwrap(), "Path");
+    let saved = serde_json::to_value(ToolSettings::of(&s.tool)).unwrap();
+    let mut next = texturecraft_engine::ToolState::default();
+    serde_json::from_value::<ToolSettings>(saved.clone()).unwrap().apply(&mut next);
+    assert!(next.path.display.preset_favorites.contains(PathPreset::Loop));
+    let mut legacy = saved;
+    legacy.as_object_mut().unwrap().remove("path_favorites");
+    serde_json::from_value::<ToolSettings>(legacy).unwrap().apply(&mut next);
+    assert!(next.path.display.preset_favorites.is_empty());
+}
+
+#[test]
+fn preset_placement_history_retains_the_favorite_and_the_painted_view() {
+    use texturecraft_engine::path_tool::PathPreset;
+
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    execute(&mut s, "tool.path", &Value::Null).unwrap();
+    let history = s.history_labels();
+    execute(&mut s, "path.favoritePreset", &json!({"preset": "diamond", "favorite": true})).unwrap();
+    execute(&mut s, "path.applyPreset", &json!({"preset": "diamond", "at": [200, 300], "viewport": [400, 600]})).unwrap();
+    let (effect, index) = s.tool.path.editing.unwrap();
+    let shape = s.paths(effect).unwrap()[index].clone();
+    let pixels = s.doc.pixels.layers.clone();
+    assert!(!pixels.is_empty());
+
+    s.undo().unwrap();
+    assert!(s.tool.path.points.is_empty());
+    assert!(s.tool.path.display.preset_favorites.contains(PathPreset::Diamond));
+    s.undo().unwrap();
+    assert!(!s.tool.path.display.preset_favorites.contains(PathPreset::Diamond));
+    assert_eq!(s.history_labels(), history);
+
+    s.redo().unwrap();
+    assert!(s.tool.path.display.preset_favorites.contains(PathPreset::Diamond));
+    assert!(s.tool.path.points.is_empty());
+    s.camera.yaw += 0.3;
+    s.redo().unwrap();
+    assert_eq!(s.paths(effect).unwrap()[index], shape);
+    assert_eq!(s.doc.pixels.layers, pixels);
+    assert_eq!(s.history_labels(), history);
+}
+
+#[test]
+fn styled_uv_path_repaints_and_undoes_one_gesture_then_reopens_with_its_styles() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.45], [0.8, 0.45]]})).unwrap();
+    assert!(red_uv(&s, 0.5, 0.45));
+    let original = path_pixels(&s);
+    let style = PathPointStyle { size_scale: 0.5, opacity_scale: 0.0, ..PathPointStyle::default() };
+
+    assert!(s.set_path_point_style(0, style, true));
+    assert!(s.set_path_point_style(1, style, false));
+    assert!(s.path_live().unwrap());
+    s.update();
+    assert!(!red_uv(&s, 0.5, 0.45), "zero opacity leaves the surface clear");
+    assert_ne!(path_pixels(&s), original);
+
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    s.update();
+    assert_eq!(s.tool.path.point_style(0), PathPointStyle::default());
+    assert_eq!(s.tool.path.point_style(1), PathPointStyle::default());
+    assert_eq!(path_pixels(&s), original);
+
+    execute(&mut s, "edit.redo", &Value::Null).unwrap();
+    let committed = execute(&mut s, "tool.path", &json!({"commit": true})).unwrap();
+    let effect = committed["committed"]["effect"].as_u64().unwrap();
+    assert!(s.tool.path.point_styles.is_empty());
+    let project = serde_json::to_string(&s.doc.project).unwrap();
+    s.doc.project = serde_json::from_str(&project).unwrap();
+    execute(&mut s, "path.edit", &json!({"effect": effect, "index": 0})).unwrap();
+
+    assert_eq!(s.tool.path.point_styles, vec![style, style]);
+    assert!(!s.path_live().unwrap(), "loading a styled path alone does not change its pixels");
+    assert!(!red_uv(&s, 0.5, 0.45));
+}
+
+#[test]
+fn a_custom_tangent_changes_the_3d_preview_and_paint() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    execute(&mut s, "tool.path", &json!({"points": [[140, 210], [260, 210]]})).unwrap();
+    let original = path_pixels(&s);
+    let original_surface = s.live_path_surface(&s.tool.path, s.camera, s.viewport);
+
+    let result = execute(&mut s, "path.pointStyle", &json!({"index": 0, "tangents": {"outgoing": [0.0, 0.6, 0.0]}})).unwrap();
+    assert_eq!(result["changed"], true);
+    assert_ne!(s.live_path_surface(&s.tool.path, s.camera, s.viewport), original_surface);
+    assert_ne!(path_pixels(&s), original, "the styled curve paints where its overlay is drawn");
+
+    let styled = path_pixels(&s);
+    assert!(execute(&mut s, "path.pointStyle", &json!({"index": 0, "opacityScale": 2.0})).is_err());
+    assert_eq!(path_pixels(&s), styled, "an invalid edit leaves the preview intact");
+
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    s.update();
+    assert_eq!(s.live_path_surface(&s.tool.path, s.camera, s.viewport), original_surface);
+    assert_eq!(path_pixels(&s), original);
+}
+
+#[test]
+fn a_failed_corner_repaint_keeps_custom_handles_and_history() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    execute(&mut s, "tool.path", &json!({"points": [[140, 210], [200, 180], [260, 210]]})).unwrap();
+    execute(&mut s, "path.pointStyle", &json!({"index": 1, "tangents": {"outgoing": [0.3, 0.2, 0.0]}})).unwrap();
+    let applied = execute(&mut s, "tool.path", &json!({"commit": true})).unwrap();
+    let effect = applied["committed"]["effect"].as_u64().unwrap();
+    execute(&mut s, "path.edit", &json!({"effect": effect, "index": 0})).unwrap();
+    for channel in s.tool.enabled.clone() {
+        execute(&mut s, "tool.material", &json!({"channel": channel.id(), "enabled": false})).unwrap();
+    }
+    let before = s.doc.clone();
+    let path = s.tool.path.clone();
+    let history = s.history_labels();
+
+    for (command, args) in [("path.corner", json!({"index": 1, "corner": true})), ("tool.path", json!({"corners": [false, true]}))] {
+        let error = execute(&mut s, command, &args).unwrap_err();
+        assert!(error.to_string().contains("no channel enabled"), "{error}");
+        assert_eq!(s.tool.path, path);
+        assert_eq!(s.doc.project, before.project);
+        assert_eq!(s.doc.pixels.layers, before.pixels.layers);
+        assert_eq!(s.history_labels(), history);
+    }
+
+    execute(&mut s, "tool.material", &json!({"channel": "baseColor", "enabled": true})).unwrap();
+    execute(&mut s, "tool.path", &json!({"corners": [false, true]})).unwrap();
+    assert!(s.tool.path.is_corner(1));
+    s.undo().unwrap();
+    assert_eq!(s.tool.path.point_style(1), path.point_style(1));
+}
+
+#[test]
+fn uv_stroke_and_uv_path_report_start_failure_without_touching_the_document() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    for channel in s.tool.enabled.clone() {
+        execute(&mut s, "tool.material", &json!({"channel": channel.id(), "enabled": false})).unwrap();
+    }
+    let before = s.doc.clone();
+    let history = s.history_labels();
+    let points = json!([[0.2, 0.5], [0.8, 0.5]]);
+
+    for (command, args) in [("tool.strokeUv", json!({"points": points})), ("tool.path", json!({"uvPoints": points, "commit": true}))] {
+        let error = execute(&mut s, command, &args).unwrap_err();
+        assert!(error.to_string().contains("no channel enabled"), "{error}");
+        assert_eq!(s.doc.project, before.project);
+        assert_eq!(s.doc.pixels.layers, before.pixels.layers);
+        assert_eq!(s.history_labels(), history);
+        assert!(!s.stroke_active());
+    }
+}
+
+#[test]
+fn styling_a_short_filled_path_does_not_make_it_paintable() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    execute(&mut s, "tool.path", &json!({"uvPoints": [[0.25, 0.4], [0.75, 0.4]], "closed": true, "fill": true})).unwrap();
+    execute(&mut s, "path.pointStyle", &json!({"index": 1, "sizeScale": 0.5})).unwrap();
+
+    assert!(s.tool.path.closed && s.tool.path.fill);
+    assert!(path_sublayers(&s).is_empty());
+    assert!(execute(&mut s, "tool.path", &json!({"commit": true})).is_err());
+    assert!(path_sublayers(&s).is_empty());
+
+    assert_eq!(s.append_path_point(Vec3::new(0.5, 0.65, 0.0), true), Some(2));
+    let applied = execute(&mut s, "tool.path", &json!({"commit": true})).unwrap();
+    assert!(applied["committed"]["filledTiles"].as_u64().is_some_and(|count| count > 0));
+    assert!(s.tool.path.point_styles.is_empty());
+}
+
+#[test]
+fn marquee_and_select_all_use_only_real_points_and_undo_without_repainting() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    execute(&mut s, "tool.path", &json!({"points": [[140, 210], [200, 180], [260, 210]]})).unwrap();
+    let pixels = path_pixels(&s);
+    let result = execute(&mut s, "path.selectMarquee", &json!({"from": [220, 220], "to": [130, 165]})).unwrap();
+    assert_eq!(result["indices"], json!([0, 1]));
+    assert_eq!(result["primary"], 0);
+
+    assert!(execute(&mut s, "path.selectPoints", &json!({"indices": [0, 9]})).is_err());
+    assert_eq!(s.tool.path.selected_point_indices().collect::<Vec<_>>(), vec![0, 1]);
+    let all = execute(&mut s, "path.selectAll", &Value::Null).unwrap();
+    assert_eq!(all["indices"], json!([0, 1, 2]));
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(s.tool.path.selected_point_indices().collect::<Vec<_>>(), vec![0, 1]);
+    execute(&mut s, "edit.redo", &Value::Null).unwrap();
+    assert_eq!(s.tool.path.selected_point_indices().collect::<Vec<_>>(), vec![0, 1, 2]);
+
+    let history = s.history_labels();
+    s.select_path_point(1);
+    assert_eq!(s.tool.path.selected_point_indices().collect::<Vec<_>>(), vec![1]);
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(s.tool.path.selected_point_indices().collect::<Vec<_>>(), vec![0, 1, 2]);
+    assert_eq!(s.history_labels(), history);
+    assert_eq!(path_pixels(&s), pixels);
+}
+
+#[test]
+fn transform_moves_and_rotates_only_the_selected_points_and_their_smooth_handles() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    let uvs = json!([[0.2, 0.2], [0.5, 0.25], [0.7, 0.5]]);
+    execute(&mut s, "tool.path", &json!({"uvPoints": uvs, "corners": [false, false, true]})).unwrap();
+    assert!(s.tool.path.point_tangent_handles(0).is_some());
+    assert!(s.tool.path.point_style(0).tangents.is_none(), "an automatic handle is only a suggestion");
+    assert!(s.tool.path.point_tangent_handles(2).is_none());
+    let tan = json!({"outgoing": [0.12, 0.0, 0.0]});
+    execute(&mut s, "path.pointStyle", &json!({"index": 0, "sizeScale": 0.5, "tangents": tan})).unwrap();
+    assert!(execute(&mut s, "path.pointStyle", &json!({"index": 2, "tangents": tan})).is_err());
+    execute(&mut s, "path.selectPoints", &json!({"indices": [2, 0, 2]})).unwrap();
+    let original = s.tool.path.points.clone();
+    let transform = json!({"translate": [0.05, 0.05, 0], "rotateDegrees": [0, 0, 90], "scale": [0.5, 0.5, 1], "pivot": [0.5, 0.5, 0]});
+
+    execute(&mut s, "path.transform", &transform).unwrap();
+    let moved = s.tool.path.points.clone();
+    let moved_style = s.tool.path.point_style(0);
+    assert!(moved[0].abs_diff_eq(Vec3::new(0.70, 0.40, 0.0), 1e-5));
+    assert_eq!(moved[1], original[1]);
+    assert!(moved[2].abs_diff_eq(Vec3::new(0.55, 0.65, 0.0), 1e-5));
+    assert_eq!(moved_style.size_scale, 0.5);
+    assert!(Vec3::from_array(moved_style.tangents.unwrap().outgoing).abs_diff_eq(Vec3::Y * 0.06, 1e-5));
+    assert!(s.tool.path.is_corner(2));
+
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(s.tool.path.points, original);
+    assert_eq!(s.tool.path.selected_point_indices().collect::<Vec<_>>(), vec![0, 2]);
+    execute(&mut s, "edit.redo", &Value::Null).unwrap();
+    assert_eq!(s.tool.path.points, moved);
+
+    assert!(!s.transform_path_selection(Affine3A::IDENTITY, true).unwrap());
+    assert!(s.transform_path_selection(Affine3A::from_translation(Vec3::X * 0.02), true).unwrap());
+    assert!(s.transform_path_selection(Affine3A::from_translation(Vec3::Y * 0.03), false).unwrap());
+    s.path_live().unwrap();
+    let dragged = s.tool.path.points.clone();
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(s.tool.path.points, moved, "one undo restores the whole drag");
+    execute(&mut s, "edit.redo", &Value::Null).unwrap();
+    assert_eq!(s.tool.path.points, dragged);
+
+    execute(&mut s, "path.corner", &json!({"index": 0, "corner": true})).unwrap();
+    assert!(s.tool.path.point_tangent_handles(0).is_none());
+    assert!(s.tool.path.point_style(0).tangents.is_none());
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(s.tool.path.points, dragged);
+    assert_eq!(s.tool.path.point_style(0), moved_style);
+}
+
+#[test]
+fn deleting_the_selected_draft_restores_and_removes_it_in_one_step_each_way() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.45], [0.8, 0.45]], "corners": [true]})).unwrap();
+    execute(&mut s, "path.pointStyle", &json!({"index": 1, "sizeScale": 0.5})).unwrap();
+    execute(&mut s, "path.selectAll", &Value::Null).unwrap();
+
+    execute(&mut s, "path.removeSelectedPoints", &Value::Null).unwrap();
+    assert!(path_sublayers(&s).is_empty());
+    assert!(s.tool.path.points.is_empty());
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(s.tool.path.selected_point_indices().collect::<Vec<_>>(), vec![0, 1]);
+    assert!(s.tool.path.is_corner(0));
+    assert_eq!(s.tool.path.point_style(1).size_scale, 0.5);
+    assert_eq!(path_sublayers(&s).len(), 1);
+    execute(&mut s, "edit.redo", &Value::Null).unwrap();
+    assert!(path_sublayers(&s).is_empty());
+    assert!(s.tool.path.points.is_empty());
+}
+
+#[test]
+fn deleting_a_3d_draft_then_undoing_replays_its_original_painted_view() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    execute(&mut s, "tool.path", &json!({"points": [[140, 210], [200, 180], [260, 210]]})).unwrap();
+    let (effect, index) = s.tool.path.editing.unwrap();
+    let shape = s.paths(effect).unwrap()[index].clone();
+    let pixels = s.doc.pixels.layers.clone();
+    let history = s.history_labels();
+
+    s.viewport = Vec2::new(600.0, 360.0);
+    s.camera.yaw += 0.2;
+    assert!(!s.path_live().unwrap(), "the viewport change keeps the painted draft");
+    execute(&mut s, "path.selectAll", &Value::Null).unwrap();
+    execute(&mut s, "path.removeSelectedPoints", &Value::Null).unwrap();
+    assert!(s.paths(effect).is_none());
+
+    s.undo().unwrap();
+    assert_eq!(s.paths(effect).unwrap()[index], shape);
+    assert_eq!(s.doc.pixels.layers, pixels);
+    assert_eq!(s.viewport, Vec2::new(600.0, 360.0));
+    assert!((s.camera.yaw - 0.2).abs() < 1e-6);
+    assert_eq!(s.history_labels(), history);
+
+    s.redo().unwrap();
+    assert!(s.paths(effect).is_none());
+    assert_eq!(s.history_labels(), history);
+}
+
+#[test]
+fn a_picked_source_quad_snaps_to_its_real_features() {
+    let mut mesh = Mesh::from_parts(
+        vec![Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(-1.0, 1.0, 0.0)],
+        Some(vec![Vec3::Z; 4]),
+        vec![Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y],
+        vec![0, 1, 2, 0, 2, 3],
+        "Quad",
+    )
+    .unwrap();
+    mesh.diagonals = vec![0b100, 0b001];
+    let mut s = session(mesh);
+    let project = |point| {
+        let ndc = s.camera.project(point, 1.0).unwrap();
+        [(ndc.x * 0.5 + 0.5) * s.viewport.x, (0.5 - ndc.y * 0.5) * s.viewport.y]
+    };
+    let start = Vec3::new(0.2, 0.15, 0.0);
+    let at = project(start);
+    execute(&mut s, "tool.path", &json!({"points": [at]})).unwrap();
+
+    let targets = [("edge", Vec3::new(1.0, 0.15, 0.0)), ("edgeCenter", Vec3::X), ("vertex", Vec3::new(1.0, 1.0, 0.0))];
+    for (mode, expected) in targets {
+        execute(&mut s, "path.snapPoint", &json!({"index": 0, "at": at, "mode": mode})).unwrap();
+        assert!(s.tool.path.points[0].abs_diff_eq(expected, 1e-4), "{mode}");
+    }
+
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    assert!(s.tool.path.points[0].abs_diff_eq(Vec3::X, 1e-4));
+}
+
+#[test]
+fn legacy_list_ids_survive_renaming_removing_an_earlier_row_and_reopening() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    let first = execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.26], [0.8, 0.26]], "commit": true})).unwrap();
+    let eid = LayerId(first["committed"]["effect"].as_u64().unwrap());
+    execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.74], [0.8, 0.74]], "commit": true})).unwrap();
+    if let EffectKind::Path(paths) = &mut s.doc.project.effect_mut(eid).unwrap().kind {
+        for path in paths {
+            path.id = None;
+        }
+    }
+
+    let list = execute(&mut s, "path.list", &Value::Null).unwrap();
+    let first = &list["paths"][0]["id"];
+    let second = &list["paths"][1]["id"];
+    assert_ne!(first, second);
+    assert_eq!(list["paths"][1]["visible"], true);
+    let pixels = path_pixels(&s);
+    let history = s.history_labels().len();
+
+    execute(&mut s, "path.rename", &json!({"effect": eid.0, "id": second, "label": "Upper stitch"})).unwrap();
+    assert_eq!(path_pixels(&s), pixels, "rename does not repaint the stored curves");
+    assert_eq!(s.history_labels().len(), history + 1);
+    execute(&mut s, "path.remove", &json!({"effect": eid.0, "id": first})).unwrap();
+
+    let saved = serde_json::to_string(&s.doc.project).unwrap();
+    s.doc.project = serde_json::from_str(&saved).unwrap();
+    let rows = execute(&mut s, "path.list", &json!({"effect": eid.0})).unwrap();
+    assert_eq!(&rows["paths"][0]["id"], second);
+    assert_eq!(rows["paths"][0]["index"], 0);
+    assert_eq!(rows["paths"][0]["label"], "Upper stitch");
+    assert!(execute(&mut s, "path.rename", &json!({"effect": eid.0, "id": first, "label": "Stale row"})).is_err());
+}
+
+#[test]
+fn hiding_one_stored_path_hides_its_paint_without_replacing_a_neighbor() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    let first = execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.22], [0.8, 0.22]], "commit": true})).unwrap();
+    let eid = LayerId(first["committed"]["effect"].as_u64().unwrap());
+    let id = &first["committed"]["id"];
+    execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.78], [0.8, 0.78]], "commit": true})).unwrap();
+    assert!(red_uv(&s, 0.5, 0.22) && red_uv(&s, 0.5, 0.78));
+
+    execute(&mut s, "path.visible", &json!({"effect": eid.0, "id": id, "visible": false})).unwrap();
+    assert!(!red_uv(&s, 0.5, 0.22) && red_uv(&s, 0.5, 0.78));
+    assert!(s.stored_path_states(eid)[0].hidden);
+    assert!(!s.stored_path_states(eid)[1].hidden);
+    assert!(execute(&mut s, "path.edit", &json!({"effect": eid.0, "id": id})).is_err());
+
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    s.update();
+    assert!(red_uv(&s, 0.5, 0.22));
+    execute(&mut s, "edit.redo", &Value::Null).unwrap();
+    s.update();
+    assert!(!red_uv(&s, 0.5, 0.22));
+    execute(&mut s, "path.visible", &json!({"effect": eid.0, "id": id, "visible": true})).unwrap();
+    assert!(red_uv(&s, 0.5, 0.22) && red_uv(&s, 0.5, 0.78));
+}
+
+#[test]
+fn a_fixed_brush_up_axis_is_undoable_and_reopens_with_its_path() {
+    use texturecraft_engine::paint::path::UpAxis;
+
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    let viewport = json!([400, 400]);
+    execute(&mut s, "tool.path", &json!({"points": [[180, 200], [220, 200]], "viewport": viewport})).unwrap();
+    execute(&mut s, "path.upAxis", &json!({"axis": "negativeX"})).unwrap();
+    assert_eq!(s.tool.path.up_axis, Some(UpAxis::NegativeX));
+    s.undo().unwrap();
+    assert_eq!(s.tool.path.up_axis, None);
+    s.redo().unwrap();
+    assert_eq!(s.tool.path.up_axis, Some(UpAxis::NegativeX));
+    let committed = execute(&mut s, "tool.path", &json!({"commit": true, "viewport": viewport})).unwrap();
+    let effect = LayerId(committed["committed"]["effect"].as_u64().unwrap());
+    let id = &committed["committed"]["id"];
+    let saved = serde_json::to_string(&s.doc.project).unwrap();
+    s.doc.project = serde_json::from_str(&saved).unwrap();
+    assert_eq!(s.paths(effect).unwrap()[0].paint["upAxis"], "negativeX");
+    execute(&mut s, "path.edit", &json!({"effect": effect.0, "id": id})).unwrap();
+    assert_eq!(s.tool.path.up_axis, Some(UpAxis::NegativeX));
+}
+
+#[test]
+fn stored_path_mutation_waits_until_a_preview_is_applied_or_canceled() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    let first = execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.26], [0.8, 0.26]], "commit": true})).unwrap();
+    let target = json!({"effect": first["committed"]["effect"], "id": first["committed"]["id"]});
+    let history = s.history_labels().len();
+    execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.74], [0.8, 0.74]]})).unwrap();
+    let draft = execute(&mut s, "path.list", &Value::Null).unwrap();
+    assert_eq!(draft["hasDraft"], true);
+    assert_eq!(draft["paths"].as_array().unwrap().len(), 1);
+    assert!(execute(&mut s, "path.remove", &target).is_err());
+    assert!(execute(&mut s, "path.duplicate", &target).is_err());
+    assert_eq!(s.history_labels().len(), history);
+
+    execute(&mut s, "tool.path", &json!({"clear": true})).unwrap();
+    let list = execute(&mut s, "path.list", &Value::Null).unwrap();
+    assert_eq!(list["hasDraft"], false);
+    assert_eq!(list["paths"][0]["id"], target["id"]);
+    execute(&mut s, "path.remove", &target).unwrap();
+    assert_eq!(s.history_labels().len(), history + 1);
+}
+
+#[test]
+fn removing_the_loaded_path_or_an_earlier_row_clears_the_edit_without_retargeting() {
+    for removed in [0, 1] {
+        let mut s = session(primitives::sphere(1.0, 48, 24));
+        let reports = [0.2, 0.5, 0.8].map(|y| execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, y], [0.8, y]], "commit": true})).unwrap());
+        let effect = LayerId(reports[0]["committed"]["effect"].as_u64().unwrap());
+        let original = s.doc.clone();
+        let rows = s.paths(effect).unwrap().to_vec();
+        let history = s.history_labels().len();
+
+        execute(&mut s, "path.edit", &json!({"effect": effect.0, "id": reports[1]["committed"]["id"]})).unwrap();
+        assert_eq!(s.tool.path.editing, Some((effect, 1)));
+        assert_eq!(execute(&mut s, "path.list", &json!({"effect": effect.0})).unwrap()["hasDraft"], false);
+        assert_eq!(s.history_labels().len(), history);
+
+        execute(&mut s, "path.remove", &json!({"effect": effect.0, "id": reports[removed]["committed"]["id"]})).unwrap();
+        assert!(s.tool.path.editing.is_none() && s.tool.path.points.is_empty());
+        assert_eq!(s.paths(effect).unwrap(), &[rows[1 - removed].clone(), rows[2].clone()]);
+        assert_eq!(s.history_labels().len(), history + 1);
+        let after = s.doc.clone();
+
+        assert!(execute(&mut s, "tool.path", &json!({"commit": true})).is_err(), "the old active curve cannot replace a surviving row");
+        assert_eq!(s.doc.project, after.project);
+        assert_eq!(s.doc.pixels.layers, after.pixels.layers);
+        assert_eq!(s.history_labels().len(), history + 1);
+
+        assert_eq!(s.undo().unwrap(), "Remove path");
+        assert_eq!(s.doc.project, original.project);
+        assert_eq!(s.doc.pixels.layers, original.pixels.layers);
+        assert!(s.tool.path.editing.is_none());
+        assert_eq!(s.redo().unwrap(), "Remove path");
+        assert_eq!(s.doc.project, after.project);
+        assert_eq!(s.doc.pixels.layers, after.pixels.layers);
+        assert!(s.tool.path.editing.is_none());
+    }
+}
+
+#[test]
+fn the_path_clipboard_keeps_selective_pastes_separate_and_allocates_fresh_rows() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.32], [0.5, 0.25], [0.8, 0.32]]})).unwrap();
+    execute(&mut s, "path.pointStyle", &json!({"index": 1, "sizeScale": 0.5, "opacityScale": 0.4})).unwrap();
+    let first = execute(&mut s, "tool.path", &json!({"commit": true})).unwrap();
+    let eid = LayerId(first["committed"]["effect"].as_u64().unwrap());
+    let first_id = &first["committed"]["id"];
+    execute(&mut s, "path.rename", &json!({"effect": eid.0, "id": first_id, "label": "Stitch"})).unwrap();
+    execute(&mut s, "path.copy", &json!({"effect": eid.0, "id": first_id})).unwrap();
+
+    execute(&mut s, "tool.brush", &json!({"size": 2})).unwrap();
+    execute(&mut s, "tool.material", &json!({"channel": "baseColor", "color": [0.0, 1.0, 0.0]})).unwrap();
+    let second = execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.72], [0.8, 0.72]], "commit": true})).unwrap();
+    let second_id = &second["committed"]["id"];
+    let source = s.paths(eid).unwrap()[0].clone();
+    let target = s.paths(eid).unwrap()[1].clone();
+    assert_ne!(source.paint["brush"], target.paint["brush"]);
+    assert_ne!(source.paint["values"], target.paint["values"]);
+
+    let history = s.history_labels().len();
+    execute(&mut s, "path.pasteBrush", &json!({"effect": eid.0, "id": second_id})).unwrap();
+    let result = &s.paths(eid).unwrap()[1];
+    assert_eq!(result.paint["brush"], source.paint["brush"]);
+    assert_eq!(result.paint["values"], target.paint["values"]);
+    assert_eq!(result.points, target.points);
+    assert_eq!(result.id, target.id);
+    assert_eq!(s.history_labels().len(), history + 1);
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+
+    execute(&mut s, "path.pastePoints", &json!({"effect": eid.0, "id": second_id})).unwrap();
+    let result = &s.paths(eid).unwrap()[1];
+    assert_eq!(result.points, source.points);
+    assert_eq!(result.corners, source.corners);
+    assert_eq!(result.point_styles, source.point_styles);
+    assert_eq!(result.paint, target.paint);
+    assert_eq!(result.id, target.id);
+    assert_eq!(s.history_labels().len(), history + 1);
+
+    let duplicate = execute(&mut s, "path.duplicate", &json!({"effect": eid.0, "id": first_id})).unwrap();
+    let pasted = execute(&mut s, "path.paste", &json!({"effect": eid.0})).unwrap();
+    assert_ne!(&duplicate["id"], first_id);
+    assert_ne!(&pasted["id"], &duplicate["id"]);
+    let paths = s.paths(eid).unwrap();
+    assert_eq!(paths[2].label.as_deref(), Some("Stitch copy"));
+    assert_eq!(paths[3].label.as_deref(), Some("Stitch copy 2"));
+    assert_eq!(paths[3].point_styles, source.point_styles);
+    assert_eq!(paths[3].paint, source.paint);
+}
+
+#[test]
+fn the_path_clipboard_keeps_uv_points_and_handles_in_view_when_tiles_change() {
+    let mut s = session(primitives::builtin("udim_plane").unwrap());
+    let uv = json!([[0.65, 0.25], [0.80, 0.25], [0.85, 0.5]]);
+    execute(&mut s, "tool.path", &json!({"uvPoints": uv})).unwrap();
+    execute(&mut s, "path.pointStyle", &json!({"index": 1, "tangents": {"incoming": [-0.06, 0.01, 0.0], "outgoing": [0.03, 0.05, 0.0]}})).unwrap();
+    let source = execute(&mut s, "tool.path", &json!({"commit": true})).unwrap();
+    let effect = LayerId(source["committed"]["effect"].as_u64().unwrap());
+    let effect_arg = json!({"effect": effect.0});
+    let source_row = json!({"effect": effect.0, "index": 0});
+    let target_row = json!({"effect": effect.0, "index": 1});
+    let original = s.paths(effect).unwrap()[0].clone();
+    execute(&mut s, "path.copy", &source_row).unwrap();
+
+    execute(&mut s, "tool.brush", &json!({"size": 12})).unwrap();
+    execute(&mut s, "tool.path", &json!({"uvPoints": [[0.15, 0.6], [0.3, 0.6]], "commit": true})).unwrap();
+    execute(&mut s, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
+    let resized = s.paths(effect).unwrap()[0].clone();
+    let target = s.paths(effect).unwrap()[1].clone();
+    assert_ne!(original.points, resized.points);
+    assert_ne!(original.point_styles, resized.point_styles);
+    execute(&mut s, "path.visible", &json!({"effect": effect.0, "index": 0, "visible": false})).unwrap();
+
+    let painted = |s: &Session| {
+        let [u, v, _] = resized.points[1];
+        let image = s.doc.pixels.layer(effect, Channel::BaseColor).unwrap();
+        image.get((u * image.width() as f32) as u32, (v * image.height() as f32) as u32)[3] > 0
+    };
+    assert!(!painted(&s));
+    execute(&mut s, "path.pasteBrush", &target_row).unwrap();
+    let brush_only = &s.paths(effect).unwrap()[1];
+    assert_eq!(brush_only.paint["brush"], original.paint["brush"]);
+    assert_eq!(brush_only.points, target.points);
+    assert_eq!(brush_only.point_styles, target.point_styles);
+    s.undo().unwrap();
+
+    execute(&mut s, "path.paste", &effect_arg).unwrap();
+    let pasted = &s.paths(effect).unwrap()[2];
+    assert_eq!(pasted.points, resized.points);
+    assert_eq!(pasted.point_styles, resized.point_styles);
+    assert!(painted(&s));
+    s.undo().unwrap();
+    assert!(!painted(&s));
+
+    execute(&mut s, "path.pastePoints", &target_row).unwrap();
+    let pasted = &s.paths(effect).unwrap()[1];
+    assert_eq!(pasted.points, resized.points);
+    assert_eq!(pasted.point_styles, resized.point_styles);
+    assert_eq!(pasted.paint, target.paint);
+    assert!(painted(&s));
+    s.undo().unwrap();
+    assert_eq!(s.paths(effect).unwrap()[1], target);
+    assert!(!painted(&s));
+
+    // A classic set has one full tile. The copied curve keeps its relative location in the view.
+    execute(&mut s, "path.copy", &source_row).unwrap();
+    execute(&mut s, "textureSet.uvTiles", &json!({"enabled": false})).unwrap();
+    execute(&mut s, "path.pastePoints", &target_row).unwrap();
+    let pasted = &s.paths(effect).unwrap()[1];
+    for (point, expected) in pasted.points.iter().zip(&original.points) {
+        assert!(Vec3::from_array(*point).abs_diff_eq(Vec3::from_array(*expected), 1e-6));
+    }
+    let handles = pasted.point_styles[1].tangents.unwrap();
+    let expected = original.point_styles[1].tangents.unwrap();
+    assert!(Vec3::from_array(handles.outgoing).abs_diff_eq(Vec3::from_array(expected.outgoing), 1e-6));
+    assert!(Vec3::from_array(handles.incoming.unwrap()).abs_diff_eq(Vec3::from_array(expected.incoming.unwrap()), 1e-6));
+}
+
+#[test]
+fn the_path_clipboard_follows_the_original_image_through_rename_and_rejects_a_replacement() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    let png = |value| texturecraft_engine::formats::gray16_png(2, 2, [value; 4].into_iter()).unwrap();
+    let original = s.import_resource_bytes("tip.png", png(1.0)).unwrap();
+    execute(&mut s, "tool.brush", &json!({"alpha": {"image": original}})).unwrap();
+    let source = execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.32], [0.8, 0.32]], "commit": true})).unwrap();
+    let effect = LayerId(source["committed"]["effect"].as_u64().unwrap());
+    execute(&mut s, "path.copy", &json!({"effect": effect.0, "index": 0})).unwrap();
+
+    execute(&mut s, "tool.brush", &json!({"alpha": "round"})).unwrap();
+    execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.72], [0.8, 0.72]], "commit": true})).unwrap();
+    let renamed = execute(&mut s, "resource.rename", &json!({"name": original, "to": "renamed.png"})).unwrap();
+    assert_eq!(s.import_resource_bytes("tip.png", png(0.0)).unwrap(), original);
+    let target = json!({"effect": effect.0, "index": 1});
+    execute(&mut s, "path.pasteBrush", &target).unwrap();
+    assert_eq!(s.paths(effect).unwrap()[1].paint["brush"]["alpha_image"], renamed["name"]);
+    s.undo().unwrap();
+    execute(&mut s, "path.paste", &json!({"effect": effect.0})).unwrap();
+    assert_eq!(s.paths(effect).unwrap()[2].paint["brush"]["alpha_image"], renamed["name"]);
+
+    execute(&mut s, "resource.remove", &renamed).unwrap();
+    let before = s.doc.clone();
+    let history = s.history_labels();
+    for (command, args) in [("path.paste", json!({"effect": effect.0})), ("path.pasteBrush", target.clone())] {
+        let error = execute(&mut s, command, &args).unwrap_err();
+        assert!(error.to_string().contains("copied path image"), "{error}");
+        assert_eq!(s.doc.project, before.project);
+        assert_eq!(s.doc.pixels.layers, before.pixels.layers);
+        assert_eq!(s.history_labels(), history);
+    }
+    execute(&mut s, "path.pastePoints", &target).unwrap();
+    assert_eq!(s.paths(effect).unwrap()[1].points, s.paths(effect).unwrap()[0].points);
+}
+
+#[test]
+fn clipboard_rejects_incompatible_points_and_oversized_copies_without_an_edit() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    let source = execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.32], [0.8, 0.32]], "commit": true})).unwrap();
+    let eid = LayerId(source["committed"]["effect"].as_u64().unwrap());
+    execute(&mut s, "path.copy", &json!({"effect": eid.0, "index": 0})).unwrap();
+    execute(&mut s, "tool.path", &json!({"points": [[140, 210], [260, 210]], "commit": true})).unwrap();
+
+    let before = s.paths(eid).unwrap()[1].clone();
+    let history = s.history_labels().len();
+    assert!(execute(&mut s, "path.pastePoints", &json!({"effect": eid.0, "index": 1})).is_err());
+    assert_eq!(&s.paths(eid).unwrap()[1], &before);
+    assert_eq!(s.history_labels().len(), history);
+
+    if let EffectKind::Path(paths) = &mut s.doc.project.effect_mut(eid).unwrap().kind {
+        paths[1].points.resize(4097, [0.0; 3]);
+    }
+    assert!(execute(&mut s, "path.copy", &json!({"effect": eid.0, "index": 1})).is_err());
+    if let EffectKind::Path(paths) = &mut s.doc.project.effect_mut(eid).unwrap().kind {
+        paths[1] = before;
+    }
+    let pasted = execute(&mut s, "path.paste", &json!({"effect": eid.0})).unwrap();
+    let index = pasted["index"].as_u64().unwrap() as usize;
+    let paths = s.paths(eid).unwrap();
+    assert_eq!(paths[index].points, paths[0].points, "a failed copy retains the previous clipboard");
 }
 
 #[test]

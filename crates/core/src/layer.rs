@@ -2253,8 +2253,18 @@ pub enum EffectKind {
 /// One path of a path sublayer: its control points and how it was painted.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PathShape {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<crate::PathId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// A hidden path keeps its settings and geometry but contributes no paint.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
     /// Surface positions (3D view) or texture coordinates with z = 0 (2D view).
     pub points: Vec<[f32; 3]>,
+    /// Per-point overrides. Missing entries keep the original brush and automatic tangents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub point_styles: Vec<crate::PathPointStyle>,
     /// Per point: the curve turns sharply there instead of passing smoothly through. Empty (and absent from old
     /// projects) when every point is smooth; a missing entry is smooth too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2267,6 +2277,13 @@ pub struct PathShape {
     pub viewport: [f32; 2],
     /// Brush, material and camera the engine paints the path with (owned by the engine).
     pub paint: serde_json::Value,
+}
+
+impl PathShape {
+    /// Stable identity, including for old paths before their legacy row has been persisted.
+    pub fn path_id(&self, index: usize) -> crate::PathId {
+        self.id.unwrap_or(crate::PathId::Legacy(index as u64))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,7 +1,7 @@
 //! The 3D viewport and the 2D UV view: navigation, painting input, brush cursor and the GPU
 //! callbacks that render them.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use egui::emath::GuiRounding as _;
 use egui::{Color32, PointerButton, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -1235,9 +1235,15 @@ fn view_3d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     let path_tool = app.session.tool.tool == Tool::Path;
     let viewport = app.session.viewport;
     let show = |app: &TextureCraftApp, point: Vec3| project(app, rect, point);
+    let path_ctx = ui.ctx().clone();
+    let path_pick = |app: &TextureCraftApp, pointer| crate::path_handles::mesh_pick(app, &path_ctx, local(pointer), viewport);
+    if !painting || !path_tool {
+        crate::path_gizmo::clear(ui, &response);
+        crate::path_handles::clear_drag(app, ui, &response);
+    }
     let mut fill_box = None;
     if painting && path_tool {
-        path_input(app, ui, &response, (rect, false), |app, pointer| app.session.pick(local(pointer), viewport).map(|hit| hit.pos), show);
+        path_input(app, ui, &response, (rect, false), path_pick, show);
     } else if painting && app.session.tool.tool == Tool::PolygonFill {
         fill_box = polygon_fill_input(
             app,
@@ -1359,7 +1365,7 @@ fn view_3d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     }
 
     if tool_acts(app) && path_tool {
-        path_overlay(app, ui, rect, &response, false, show);
+        path_overlay(app, ui, &response, (rect, false), path_pick, show);
     }
     crate::symmetry::overlay(app, ui, rect, symmetry_cursor);
     stencil_overlay(app, ui, rect);
@@ -1446,7 +1452,7 @@ pub(crate) fn focus_lost(ctx: &egui::Context) -> bool {
 }
 
 /// Control point and curve grab radius (points)
-const HANDLE_GRAB: f32 = 8.0;
+pub(crate) const HANDLE_GRAB: f32 = 8.0;
 /// Opacity of the selected layer's other stored paths
 const PATH_STORED_OPACITY: f32 = 0.55;
 /// Opacity of a curve where the mesh hides it
@@ -1455,9 +1461,6 @@ const PATH_HIDDEN_OPACITY: f32 = 0.5;
 const PATH_HIDDEN_DEPTH: f32 = 0.01;
 /// The Path tool's pointer glyph size (points)
 const PATH_CURSOR_SIZE: f32 = 18.0;
-/// A path's line and the dark outline under it (points)
-const PATH_LINE_WIDTH: f32 = 1.4;
-const PATH_OUTLINE_WIDTH: f32 = 3.0;
 /// Where the view hint sits from the view's bottom left corner, and its text size (points)
 const PATH_HINT_OFFSET: egui::Vec2 = vec2(56.0, -12.0);
 const PATH_HINT_FONT_SIZE: f32 = 12.0;
@@ -1472,12 +1475,10 @@ const PATH_HINT_MIN_WIDTH: f32 = 80.0;
 /// How much a control point marker grows under the pointer, and when selected (points)
 const PATH_POINT_HOVER_GROWTH: f32 = 1.5;
 const PATH_POINT_SELECTED_GROWTH: f32 = 0.5;
-/// Control point marker radius (points)
-const PATH_POINT_RADIUS: f32 = 3.0;
 /// Curve sampling step on screen (points)
 const PATH_SCREEN_STEP: f32 = 3.0;
 
-/// Path tool keys: Enter applies the path, Backspace removes the selected (or last) point; Esc is a global shortcut
+/// Path tool keys run only when a widget is not typing or handling keyboard input.
 fn path_keys(app: &mut TextureCraftApp, ui: &Ui) {
     if app.ui.windows.editing_shortcuts() || crate::docking::input_blocked(app, ui.ctx()) {
         return;
@@ -1487,35 +1488,48 @@ fn path_keys(app: &mut TextureCraftApp, ui: &Ui) {
         return;
     }
 
-    let (enter, backspace) =
-        ui.input_mut(|input| (input.consume_key(egui::Modifiers::NONE, egui::Key::Enter), input.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)));
+    let overlay = app.session.tool.path.display.overlay;
+    let (select_all, enter, backspace) = ui.input_mut(|input| {
+        (
+            overlay && input.consume_key(egui::Modifiers::COMMAND, egui::Key::A),
+            input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            overlay && input.consume_key(egui::Modifiers::NONE, egui::Key::Backspace),
+        )
+    });
+    if select_all {
+        app.run("path.selectAll", json!({}));
+    }
     if enter {
         app.run("tool.path", json!({"commit": true}));
     }
     if backspace {
-        app.session.remove_selected_path_point();
+        app.run("path.removeSelectedPoints", json!({}));
     }
 }
 
-/// The selected layer's stored paths except the edited one: (path sublayer, index, path)
+pub(crate) fn path_marquee_id() -> egui::Id {
+    egui::Id::unique("path_marquee_mode")
+}
+
+pub(crate) fn path_marquee_enabled(ui: &Ui) -> bool {
+    ui.data(|data| data.get_temp::<bool>(path_marquee_id())).unwrap_or(false)
+}
+
+/// The selected layer's visible stored paths except the edited one: (path sublayer, index, path)
 fn other_paths(app: &TextureCraftApp) -> Vec<(texturecraft_engine::core::LayerId, usize, texturecraft_engine::PathState)> {
     let s = &app.session;
     let Some(layer) = s.selected_layer().and_then(|id| s.doc.project.layer(id).ok()) else { return Vec::new() };
-    let effects = layer.content_effects.iter().chain(layer.mask.iter().flat_map(|m| m.effects.iter()));
+    let content = s.doc.project.content_layer(layer.id).unwrap_or(layer);
+    let mask = s.doc.project.layer(s.doc.project.mask_owner(layer.id)).ok().and_then(|owner| owner.mask.as_ref());
+    let effects = content.content_effects.iter().chain(mask.into_iter().flat_map(|m| m.effects.iter()));
     effects
         .flat_map(|e| s.stored_path_states(e.id).into_iter().enumerate().map(move |(i, path)| (e.id, i, path)))
-        .filter(|(e, i, _)| s.tool.path.editing != Some((*e, *i)))
+        .filter(|(e, i, path)| !path.hidden && s.tool.path.editing != Some((*e, *i)))
         .collect()
 }
 
-/// The screen curve through `points` per segment, each starting on its first point
-fn screen_segments(points: &[Pos2], corners: &[bool], closed: bool) -> Vec<Vec<Pos2>> {
-    let pts: Vec<Vec2> = points.iter().map(|p| Vec2::new(p.x, p.y)).collect();
-    texturecraft_engine::paint::spline_segments_with_corners(&pts, corners, closed, PATH_SCREEN_STEP)
-        .into_iter()
-        .zip(points)
-        .map(|(samples, first)| std::iter::once(*first).chain(samples.into_iter().map(|v| pos2(v.x, v.y))).collect())
-        .collect()
+pub(crate) fn path_point_grab(path: &texturecraft_engine::PathState) -> f32 {
+    path.display.handle_radius + 5.0
 }
 
 /// A path's curve in a view per segment: screen position and whether the mesh leaves it visible (None off the mesh or screen)
@@ -1544,18 +1558,18 @@ fn curve_on_screen(
     show: &impl Fn(&TextureCraftApp, Vec3) -> Option<Pos2>,
 ) -> ScreenCurve {
     if uv {
-        let Some(points) = path.points.iter().map(|point| show(app, *point)).collect::<Option<Vec<_>>>() else { return Vec::new() };
-
-        return screen_segments(&points, &path.corners, path.closed)
+        return crate::path_handles::projected_segments(app, path, PATH_SCREEN_STEP, None, show)
             .into_iter()
             .map(|segment| segment.into_iter().map(|at| Some((at, true))).collect())
             .collect();
     }
 
-    let session = &app.session;
-    let surface = stored
-        .and_then(|(effect, index)| stored_surface(app, ui, effect, index))
-        .unwrap_or_else(|| Arc::new(session.live_path_surface(path, session.camera, session.viewport)));
+    let surface = if let Some((effect, index)) = stored {
+        let Some(surface) = stored_surface(app, ui, effect, index) else { return Vec::new() };
+        surface
+    } else {
+        active_surface(app, ui)
+    };
 
     surface
         .iter()
@@ -1566,6 +1580,10 @@ fn curve_on_screen(
                 .collect()
         })
         .collect()
+}
+
+pub(crate) fn active_surface(app: &TextureCraftApp, ui: &Ui) -> SurfaceCurve {
+    ui.memory_mut(|memory| memory.caches.cache::<PathSurfaceCache>().active(&app.session))
 }
 
 /// Sample the stored curve once while visible, invalidating it when the path or mesh changes
@@ -1583,24 +1601,56 @@ fn closest_on_line(a: Pos2, b: Pos2, p: Pos2) -> Pos2 {
 /// What `at` is over in a view (`uv`: the 2D view); `show` maps a path point to the screen
 fn path_hit(app: &TextureCraftApp, ui: &Ui, (rect, uv): (Rect, bool), at: Pos2, show: &impl Fn(&TextureCraftApp, Vec3) -> Option<Pos2>) -> PathHit {
     let path = &app.session.tool.path;
+    if !path.display.overlay {
+        return PathHit::Miss;
+    }
+    let grab = path_point_grab(path);
     if path.uv == uv {
-        if let Some(i) = path.points.iter().position(|p| show(app, *p).is_some_and(|s| s.distance(at) < HANDLE_GRAB)) {
+        if let Some(i) = path.points.iter().position(|p| show(app, *p).is_some_and(|s| s.distance(at) < grab)) {
             return PathHit::Point(i);
         }
 
-        if let Some((i, on)) = segment_near(&curve_on_screen(app, ui, (rect, uv, false), path, path.editing, show), at) {
+        if let Some((i, on)) = segment_near(&curve_on_screen(app, ui, (rect, uv, false), path, None, show), at) {
             return PathHit::Curve(i, on);
         }
     }
     for (eid, i, other) in other_paths(app) {
         if other.uv == uv
-            && (other.points.iter().any(|p| show(app, *p).is_some_and(|s| s.distance(at) < HANDLE_GRAB))
+            && (other.points.iter().any(|p| show(app, *p).is_some_and(|s| s.distance(at) < grab))
                 || segment_near(&curve_on_screen(app, ui, (rect, uv, false), &other, Some((eid, i)), show), at).is_some())
         {
             return PathHit::Stored(eid, i);
         }
     }
     PathHit::Miss
+}
+
+#[derive(Clone, Copy)]
+struct PathAngleSnap {
+    start: Pos2,
+    ray: Pos2,
+}
+
+impl PathAngleSnap {
+    fn new(start: Pos2, pointer: Pos2, step: f32) -> Self {
+        Self { start, ray: crate::line_snap::snap_line_end(start, pointer, step) }
+    }
+}
+
+fn path_angle_snap(app: &TextureCraftApp, ui: &Ui, uv: bool, pointer: Pos2, show: &impl Fn(&TextureCraftApp, Vec3) -> Option<Pos2>) -> Option<PathAngleSnap> {
+    let path = &app.session.tool.path;
+    if path.uv != uv || path.closed || !ui.input(|input| app.bindings.holding(Hold::PathAngle, input)) {
+        return None;
+    }
+
+    let start = show(app, *path.points.last()?)?;
+    Some(PathAngleSnap::new(start, pointer, path.display.angle_step))
+}
+
+/// Resolve the snapped ray through the regular placement picker. A configured mesh feature
+/// takes precedence over the angle when it falls off that ray.
+fn resolve_path_placement(at: Pos2, angle: Option<PathAngleSnap>, place: impl FnOnce(Pos2) -> Option<Vec3>) -> Option<Vec3> {
+    place(angle.map_or(at, |snap| snap.ray))
 }
 
 /// Path tool presses in a view: select and drag a point, insert on the curve, open another path, close on the first point, or add a point
@@ -1612,6 +1662,58 @@ fn path_input(
     place: impl Fn(&TextureCraftApp, Pos2) -> Option<Vec3>,
     show: impl Fn(&TextureCraftApp, Vec3) -> Option<Pos2>,
 ) {
+    if !app.session.tool.path.display.overlay {
+        crate::path_gizmo::clear(ui, resp);
+        crate::path_handles::clear_drag(app, ui, resp);
+        ui.data_mut(|data| {
+            data.remove::<Pos2>(resp.id.with("path_marquee_origin"));
+            data.remove::<(usize, bool)>(resp.id.with("path_drag"));
+        });
+        return;
+    }
+
+    if crate::path_presets::input(app, ui, resp, (rect, uv), &place) {
+        crate::path_gizmo::clear(ui, resp);
+        crate::path_handles::clear_drag(app, ui, resp);
+        return;
+    }
+
+    if path_marquee_enabled(ui) {
+        crate::path_gizmo::clear(ui, resp);
+        crate::path_handles::clear_drag(app, ui, resp);
+        let drag_id = resp.id.with("path_marquee_origin");
+        if resp.drag_started_by(PointerButton::Primary)
+            && let Some(origin) = ui.input(|input| input.pointer.press_origin())
+        {
+            ui.data_mut(|data| data.insert_temp(drag_id, origin));
+        }
+
+        let path = &app.session.tool.path;
+        if path.uv == uv
+            && !path.points.is_empty()
+            && resp.drag_stopped_by(PointerButton::Primary)
+            && let Some(from) = ui.data_mut(|data| data.remove_temp::<Pos2>(drag_id))
+            && let Some(to) = resp.interact_pointer_pos()
+        {
+            let area = Rect::from_two_pos(from, to);
+            let indices: Vec<_> =
+                path.points.iter().enumerate().filter_map(|(index, &point)| show(app, point).filter(|&at| area.contains(at)).map(|_| index)).collect();
+            app.run("path.selectPoints", json!({"indices": indices}));
+        }
+        if !resp.is_pointer_button_down_on() {
+            ui.data_mut(|data| data.remove::<Pos2>(drag_id));
+        }
+        return;
+    }
+
+    if crate::path_gizmo::input(app, ui, resp, (rect, uv), &place, &show) {
+        return;
+    }
+
+    if crate::path_handles::input(app, ui, resp, (rect, uv), &place, &show) {
+        return;
+    }
+
     let drag_id = resp.id.with("path_drag");
     let clicked = resp.clicked_by(PointerButton::Primary);
     if (clicked || resp.drag_started_by(PointerButton::Primary))
@@ -1646,19 +1748,24 @@ fn path_input(
                 app.run("path.edit", json!({"effect": eid.0, "index": index}));
                 None
             }
-            hit => match place(app, if let PathHit::Curve(_, on) = hit { on } else { at }) {
-                Some(p) => match hit {
-                    // Shift+click places a corner point
-                    PathHit::Curve(i, _) if corner => app.session.insert_path_corner(i + 1, p),
-                    PathHit::Curve(i, _) => app.session.insert_path_point(i + 1, p),
-                    _ if corner => app.session.append_path_corner(p, uv),
-                    _ => app.session.append_path_point(p, uv),
-                },
-                None => {
-                    app.toast(tr("Place path points on the mesh"), false);
-                    None
+            hit => {
+                let (at, angle) = match hit {
+                    PathHit::Curve(_, on) => (on, None),
+                    _ => (at, path_angle_snap(app, ui, uv, at, &show)),
+                };
+                match resolve_path_placement(at, angle, |at| place(app, at)) {
+                    Some(p) => match hit {
+                        // Shift+click places a corner point independently of angle snapping.
+                        PathHit::Curve(i, _) if corner => app.session.insert_path_corner(i + 1, p),
+                        PathHit::Curve(i, _) => app.session.insert_path_point(i + 1, p),
+                        _ => app.session.append_path_segment(p, uv, corner, angle.is_some()),
+                    },
+                    None => {
+                        app.toast(tr("Place path points on the mesh"), false);
+                        None
+                    }
                 }
-            },
+            }
         };
         if let Some(i) = grab {
             ui.data_mut(|d| d.insert_temp(drag_id, (i, true)));
@@ -1686,17 +1793,14 @@ fn path_point_visible(app: &TextureCraftApp, rect: Rect, p: Vec3, at: Pos2) -> b
 }
 
 /// Draw `curve` in `color` over a dark outline, as a faint line where the mesh hides it
-fn draw_path_curve(painter: &egui::Painter, curve: &ScreenCurve, color: Color32) {
+fn draw_path_curve(painter: &egui::Painter, curve: &ScreenCurve, color: Color32, width: f32, direction: bool) {
     let draw = |run: &mut Vec<Pos2>, shown: bool| {
         if run.len() > 1 {
             // Hidden parts are a ghost line: no outline, half strength
             if shown {
-                painter.add(egui::Shape::line(run.clone(), Stroke::new(PATH_OUTLINE_WIDTH, Color32::from_black_alpha(140))));
+                painter.add(egui::Shape::line(run.clone(), Stroke::new(width + 1.6, Color32::from_black_alpha(140))));
             }
-            painter.add(egui::Shape::line(
-                std::mem::take(run),
-                Stroke::new(PATH_LINE_WIDTH, if shown { color } else { color.gamma_multiply(PATH_HIDDEN_OPACITY) }),
-            ));
+            painter.add(egui::Shape::line(std::mem::take(run), Stroke::new(width, if shown { color } else { color.gamma_multiply(PATH_HIDDEN_OPACITY) })));
         }
         run.clear();
     };
@@ -1717,45 +1821,91 @@ fn draw_path_curve(painter: &egui::Painter, curve: &ScreenCurve, color: Color32)
             }
         }
         draw(&mut run, shown);
+        if direction {
+            let middle = segment.len() / 2;
+            let arrow = segment
+                .windows(2)
+                .enumerate()
+                .filter_map(|(index, pair)| {
+                    let [(a, true), (b, true)] = [pair[0]?, pair[1]?] else { return None };
+                    let delta = b - a;
+                    (delta.length_sq() > 0.25).then_some((index, a + delta * 0.5, delta.normalized()))
+                })
+                .min_by_key(|(index, _, _)| index.abs_diff(middle));
+            if let Some((_, center, tangent)) = arrow {
+                painter.arrow(center - tangent * 5.0, tangent * 10.0, Stroke::new(width, color));
+            }
+        }
     }
 }
 
 /// The layer's other paths (lit under the pointer), then the edited path with its points, the next segment's preview and the pen cursor
-fn path_overlay(app: &TextureCraftApp, ui: &Ui, rect: Rect, resp: &egui::Response, uv: bool, show: impl Fn(&TextureCraftApp, Vec3) -> Option<Pos2>) {
+fn path_overlay(
+    app: &TextureCraftApp,
+    ui: &Ui,
+    resp: &egui::Response,
+    (rect, uv): (Rect, bool),
+    place: impl Fn(&TextureCraftApp, Pos2) -> Option<Vec3>,
+    show: impl Fn(&TextureCraftApp, Vec3) -> Option<Pos2>,
+) {
+    let path = &app.session.tool.path;
+    let display = path.display;
+    if !display.overlay {
+        return;
+    }
+
     let tk = Tokens::get(ui.ctx());
     let painter = ui.painter_at(rect);
-    let hint = tr("Path: click adds a point, click the curve inserts one, drag moves it, Enter applies, Esc cancels");
+    let marquee = path_marquee_enabled(ui);
+    let active_color = crate::path_display::color(display.curve_color, tk.viewport_accent);
+    let stored_color = crate::path_display::color(display.curve_color, Color32::WHITE);
+    let selected_color = crate::path_display::color(display.handle_color, tk.viewport_accent);
+    let grab = path_point_grab(path);
+    let placement = crate::path_presets::pending(app, ui.ctx());
+    let hint = if let Some(placement) = placement {
+        placement.instruction()
+    } else if marquee {
+        tr("Drag a rectangle to select path points").into()
+    } else {
+        tr("Path: click adds a point, click the curve inserts one, drag moves it, Enter applies, Esc cancels").into()
+    };
 
     // Wrapped to the view: the hint is longer than a narrow split view
     let at = rect.left_bottom() + PATH_HINT_OFFSET;
     let wrap = (rect.right() - at.x - PATH_HINT_MARGIN).max(PATH_HINT_MIN_WIDTH);
-    let hint = painter.layout(hint.to_string(), egui::FontId::proportional(PATH_HINT_FONT_SIZE), tk.viewport_text, wrap);
+    let hint = painter.layout(hint, egui::FontId::proportional(PATH_HINT_FONT_SIZE), tk.viewport_text, wrap);
     painter.galley(at - vec2(0.0, hint.size().y), hint, tk.viewport_text);
 
     let hover = resp.hover_pos();
-    let hit = hover.map(|at| (at, path_hit(app, ui, (rect, uv), at, &show)));
+    let gizmo = (placement.is_none() && !marquee).then(|| crate::path_gizmo::Overlay::of(app, ui, resp, (rect, uv), &show)).flatten();
+    let gizmo_owns_pointer = gizmo.as_ref().is_some_and(|gizmo| gizmo.owns_pointer());
+    let free = placement.is_none() && !marquee && !gizmo_owns_pointer;
+    let hover_tangent = free && hover.is_some_and(|at| crate::path_handles::hovered(app, uv, at, &show));
+    let hit = hover.filter(|_| free && !hover_tangent).map(|at| (at, path_hit(app, ui, (rect, uv), at, &show)));
     for (eid, i, other) in other_paths(app).iter().filter(|(_, _, other)| other.uv == uv) {
         let curve = curve_on_screen(app, ui, (rect, uv, true), other, Some((*eid, *i)), &show);
 
         // The path a click opens lights up
         let opened = matches!(hit, Some((_, PathHit::Stored(e, n))) if (e, n) == (*eid, *i));
-        draw_path_curve(&painter, &curve, if opened { Color32::WHITE } else { Color32::WHITE.gamma_multiply(PATH_STORED_OPACITY) });
+        let color = if opened { stored_color } else { stored_color.gamma_multiply(PATH_STORED_OPACITY) };
+        draw_path_curve(&painter, &curve, color, display.line_width, display.direction);
     }
 
-    let path = &app.session.tool.path;
     if path.uv == uv {
-        draw_path_curve(&painter, &curve_on_screen(app, ui, (rect, uv, true), path, path.editing, &show), tk.viewport_accent);
-        let handles: Vec<Pos2> = path.points.iter().filter_map(|q| show(app, *q)).collect();
-        if !path.closed
-            && !handles.is_empty()
+        let curve = curve_on_screen(app, ui, (rect, uv, true), path, None, &show);
+        draw_path_curve(&painter, &curve, active_color, display.line_width, display.direction);
+        if display.preview
+            && !path.closed
+            && !path.points.is_empty()
             && let Some((to, PathHit::Miss)) = hit
         {
-            // The preview segment starts on the last placed point, which may be a corner
-            let mut next = handles.clone();
-            next.push(to);
-            let flags: Vec<bool> = path.points.iter().enumerate().filter(|(_, q)| show(app, **q).is_some()).map(|(i, _)| path.is_corner(i)).collect();
-            if let Some(segment) = screen_segments(&next, &flags, false).last() {
-                rubber_band(ui, rect, segment);
+            let angle = path_angle_snap(app, ui, uv, to, &show);
+            if let Some(end) = resolve_path_placement(to, angle, |at| place(app, at)).and_then(|point| show(app, point)) {
+                if let Some(angle) = angle {
+                    rubber_band(ui, rect, &[angle.start, end]);
+                } else if let Some(segment) = crate::path_handles::projected_segments(app, path, PATH_SCREEN_STEP, Some(end), &show).last() {
+                    rubber_band(ui, rect, segment);
+                }
             }
         }
 
@@ -1763,8 +1913,11 @@ fn path_overlay(app: &TextureCraftApp, ui: &Ui, rect: Rect, resp: &egui::Respons
             let Some(handle) = show(app, *point) else { continue };
 
             // Keep the point's original index when earlier points project behind the camera
-            let hovered = hover.is_some_and(|m| m.distance(handle) < HANDLE_GRAB);
-            let radius = if hovered { PATH_POINT_RADIUS + PATH_POINT_HOVER_GROWTH } else { PATH_POINT_RADIUS };
+            let hovered = hover.is_some_and(|m| m.distance(handle) < grab);
+            let radius = if hovered { display.handle_radius + PATH_POINT_HOVER_GROWTH } else { display.handle_radius };
+            if display.normals && !uv {
+                draw_path_normal(app, &painter, rect, *point, handle, selected_color, &show);
+            }
 
             // A corner point is drawn as a square, a smooth one as a circle
             let marker = |radius: f32, fill: Color32, stroke: Stroke| {
@@ -1774,12 +1927,31 @@ fn path_overlay(app: &TextureCraftApp, ui: &Ui, rect: Rect, resp: &egui::Respons
                     painter.circle(handle, radius, fill, stroke);
                 }
             };
-            if path.selected == Some(index) {
-                marker(radius + PATH_POINT_SELECTED_GROWTH, tk.viewport_accent, Stroke::new(1.0, Color32::from_black_alpha(160)));
+            if path.is_point_selected(index) {
+                marker(radius + PATH_POINT_SELECTED_GROWTH, selected_color, Stroke::new(1.0, Color32::from_black_alpha(160)));
             } else {
-                marker(radius, Color32::from_black_alpha(110), Stroke::new(1.0, Color32::from_white_alpha(if hovered { 230 } else { 150 })));
+                let color = crate::path_display::color(display.handle_color, Color32::WHITE);
+                marker(radius, Color32::from_black_alpha(110), Stroke::new(1.0, color.gamma_multiply(if hovered { 0.9 } else { 0.59 })));
             }
         }
+        if !marquee {
+            crate::path_handles::paint(app, &painter, uv, selected_color, hover, &show);
+        }
+        if marquee
+            && !gizmo_owns_pointer
+            && resp.dragged_by(PointerButton::Primary)
+            && let Some(from) = ui.data(|data| data.get_temp::<Pos2>(resp.id.with("path_marquee_origin")))
+            && let Some(to) = resp.interact_pointer_pos()
+        {
+            let area = Rect::from_two_pos(from, to);
+            painter.rect(area, 0.0, tk.viewport_accent.gamma_multiply(FILL_BOX_TINT), Stroke::new(1.0, tk.viewport_accent), egui::StrokeKind::Inside);
+        }
+    }
+
+    if (placement.is_some() || marquee) && hover.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    } else if hover_tangent {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
 
     if let Some((at, hit)) = hit
@@ -1787,9 +1959,36 @@ fn path_overlay(app: &TextureCraftApp, ui: &Ui, rect: Rect, resp: &egui::Respons
     {
         if let PathHit::Curve(_, on) = hit {
             // Where the click inserts its point
-            painter.circle(on, PATH_POINT_RADIUS, Color32::from_black_alpha(60), Stroke::new(1.0, Color32::from_white_alpha(110)));
+            painter.circle(on, display.handle_radius, Color32::from_black_alpha(60), Stroke::new(1.0, Color32::from_white_alpha(110)));
         }
         path_cursor(ui, &painter, at, matches!(hit, PathHit::Curve(..)));
+    }
+    if let Some(gizmo) = gizmo {
+        gizmo.paint(ui, rect);
+    }
+}
+
+/// A normal belongs to the picked control point's surface, not to anything nearer along the ray.
+fn draw_path_normal(
+    app: &TextureCraftApp,
+    painter: &egui::Painter,
+    rect: Rect,
+    point: Vec3,
+    at: Pos2,
+    color: Color32,
+    show: &impl Fn(&TextureCraftApp, Vec3) -> Option<Pos2>,
+) {
+    let session = &app.session;
+    let local = Vec2::new(at.x - rect.left(), at.y - rect.top());
+    let Some(hit) = session.pick(local, session.viewport) else { return };
+    let scale = session.camera.distance.max(point.abs().max_element());
+    if hit.pos.distance(point) > scale * 0.001 {
+        return;
+    }
+    let Some(tip) = show(app, point + hit.nrm * session.camera.distance * 0.04) else { return };
+    let projected = tip - at;
+    if projected.length_sq() > 0.25 {
+        painter.arrow(at, projected.normalized() * 14.0, Stroke::new(1.0, color));
     }
 }
 
@@ -2575,9 +2774,14 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
         && !app.picking_symmetry_plane
         && app.picking_color.is_none()
         && !DecalDrop::blocks_input(ui.ctx());
+    let path_pick = |_: &TextureCraftApp, pointer| Some(to_uv(pointer).extend(0.0));
+    if !painting || !path_tool {
+        crate::path_gizmo::clear(ui, &response);
+        crate::path_handles::clear_drag(app, ui, &response);
+    }
     let mut fill_box = None;
     if painting && path_tool {
-        path_input(app, ui, &response, (rect, true), |_, pointer| Some(to_uv(pointer).extend(0.0)), show);
+        path_input(app, ui, &response, (rect, true), path_pick, show);
     } else if painting && app.session.tool.tool == Tool::PolygonFill {
         fill_box = polygon_fill_input(
             app,
@@ -2645,7 +2849,7 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
         }
     }
     if tool_acts(app) && path_tool {
-        path_overlay(app, ui, rect, &response, true, show);
+        path_overlay(app, ui, &response, (rect, true), path_pick, show);
     }
 
     // Clone source: where the tool reads, as in the 3D view
@@ -2918,6 +3122,8 @@ fn turn_environment(session: &mut Session, degrees: f32) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     #[test]
@@ -3255,6 +3461,88 @@ mod tests {
         harness.run_steps(1);
         harness.event(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
         harness.run_steps(2);
+    }
+
+    #[test]
+    fn mesh_feature_snap_resolves_the_angle_ray_for_both_preview_and_placement() {
+        use texturecraft_engine::geom::primitives;
+        use texturecraft_engine::paint::path::MeshSnap;
+        use texturecraft_engine::path_tool::PathSnapCache;
+
+        let mut session = Session::new_project("Snapped path", primitives::sphere(1.0, 24, 12), "builtin:sphere", None, 128).unwrap();
+        let viewport = Vec2::splat(400.0);
+        session.viewport = viewport;
+        session.camera.yaw = 0.0;
+        session.camera.pitch = 0.0;
+        let screen = |point: Vec3| {
+            let ndc = session.camera.project(point, 1.0).unwrap();
+            pos2((ndc.x + 1.0) * 200.0, (1.0 - ndc.y) * 200.0)
+        };
+        let start = pos2(155.0, 205.0);
+        let pointer = pos2(247.0, 189.0);
+        let ray = PathAngleSnap::new(start, pointer, 45.0);
+        assert_eq!(ray.ray.y, start.y);
+        let as_viewport = |at: Pos2| Vec2::new(at.x, at.y);
+        let ordinary = resolve_path_placement(pointer, Some(ray), |at| session.pick(as_viewport(at), viewport).map(|hit| hit.pos)).unwrap();
+        assert!(screen(ordinary).distance(ray.ray) < 0.01);
+
+        let mut cache = PathSnapCache::default();
+        let expected = cache.pick(&session, as_viewport(ray.ray), viewport, MeshSnap::Vertex).unwrap();
+        let mut picker = |at| cache.pick(&session, as_viewport(at), viewport, MeshSnap::Vertex);
+        let preview_end = screen(resolve_path_placement(pointer, Some(ray), &mut picker).unwrap());
+        let placement = resolve_path_placement(pointer, Some(ray), &mut picker).unwrap();
+        assert_ne!(screen(expected), ray.ray, "the mesh vertex is offset from the angle ray");
+        assert_eq!(placement, expected, "the mesh vertex wins over the unsnapped surface hit");
+        assert_eq!(preview_end, screen(placement), "the preview ends at the exact point the click will add");
+
+        let first = session.pick(as_viewport(start), viewport).unwrap().pos;
+        session.tool.tool = Tool::Path;
+        session.append_path_point(first, false).unwrap();
+        session.append_path_segment(placement, false, true, true).unwrap();
+        assert_eq!(session.tool.path.points, [first, expected]);
+        assert!(session.tool.path.is_corner(1));
+        assert!(session.tool.path.point_style(1).straight_in);
+        session.undo().unwrap();
+        assert_eq!(session.tool.path.points, [first]);
+        session.redo().unwrap();
+        assert_eq!(session.tool.path.points, [first, expected]);
+        assert!(session.tool.path.point_style(1).straight_in);
+    }
+
+    #[test]
+    fn active_path_length_uses_surface_samples_and_hidden_overlay_cannot_hit() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        use texturecraft_engine::{execute, geom::primitives, paint::path::surface_length};
+
+        let mut session = Session::new_project("Path length", primitives::sphere(1.0, 48, 24), "builtin:sphere", None, 128).unwrap();
+        session.viewport = Vec2::splat(400.0);
+        session.camera.yaw = 0.0;
+        session.camera.pitch = 0.0;
+        execute(&mut session, "tool.path", &json!({"points": [[140, 200], [260, 200]]})).unwrap();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .build_eframe(|context| TextureCraftApp::new(context, session));
+        let view = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0));
+        let show = |app: &TextureCraftApp, point: Vec3| app.session.camera.project(point, 1.0).map(|ndc| view.center() + vec2(ndc.x * 200.0, -ndc.y * 200.0));
+
+        let context = egui::Context::default();
+        let output = context.run_ui(Default::default(), |ui| {
+            let app = harness.state_mut();
+            let samples = active_surface(app, ui);
+            let path = &app.session.tool.path;
+            let chord = path.points[0].distance(path.points[1]);
+            assert!(surface_length(&samples) > chord, "the path follows the sphere rather than the straight chord");
+            assert!(Arc::ptr_eq(&samples, &active_surface(app, ui)), "the length and overlay reuse the same samples");
+            let handle = show(app, path.points[0]).unwrap();
+            assert_eq!(path_hit(app, ui, (view, false), handle, &show), PathHit::Point(0));
+
+            let mut display = path.display;
+            display.overlay = false;
+            assert!(app.session.set_path_display(display, true));
+            assert_eq!(path_hit(app, ui, (view, false), handle, &show), PathHit::Miss);
+            assert!(Arc::ptr_eq(&samples, &active_surface(app, ui)), "hiding the overlay does not change the measured curve");
+        });
+        output.drop_without_applying_deltas();
     }
 
     #[test]

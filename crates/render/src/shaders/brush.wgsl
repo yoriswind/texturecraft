@@ -16,6 +16,7 @@ struct Params {
     clone_x: i32,
     clone_y: i32,
     clone_mode: u32,
+    path_opacity: u32,
 }
 struct Vertex {
     position: vec4<f32>,
@@ -27,6 +28,7 @@ struct Dab {
     tangent: vec4<f32>,
     bitangent: vec4<f32>,
     seed: u32,
+    point_opacity: f32,
     // A symmetry copy's way back to its source stamp (StampSource): origin, w 1 on a copy
     source: vec4<f32>,
     // The columns of StampSource::to_source
@@ -456,8 +458,28 @@ fn owner_surface(pixel: vec2<u32>, hit: vec2<u32>) -> TexelSurface {
     return texel_surface(hit.x, weights);
 }
 
-fn stroke_alpha(pixel: vec2<u32>, first: u32, count: u32, mask: u32, source: u32) -> u32 {
-    var coverage = textureLoad(alpha_in, vec2<i32>(pixel), 0).x;
+fn path_coverage(previous: vec2<u32>, strength: f32, point_opacity: f32) -> vec2<u32> {
+    if point_opacity <= 0.0 { return previous; }
+    let effective = f32(previous.x) / 65535.0;
+    let raw = f32(previous.y) / 65535.0;
+    if params.stamp_blending == BLEND_LIGHTEN {
+        let lightened = vec2(max(effective, strength * point_opacity), max(raw, strength));
+        return vec2<u32>(lightened * 65535.0 + 0.5);
+    }
+    let retained = select(raw * (1.0 - strength), raw, params.stamp_blending == BLEND_ADD);
+    let total = retained + strength;
+    if effective == raw && point_opacity == 1.0 {
+        return vec2<u32>(u32(min(total, 1.0) * 65535.0 + 0.5));
+    }
+    let retained_alpha = select(0.0, effective * (retained / max(raw, 1e-20)), raw > 0.0);
+    var alpha = (retained_alpha + strength * point_opacity) / max(total, 1.0);
+    // A faint overlapping Add dab cannot erase coverage that was already painted.
+    if params.stamp_blending == BLEND_ADD { alpha = max(effective, alpha); }
+    return vec2<u32>(clamp(vec2(alpha, total), vec2(0.0), vec2(1.0)) * 65535.0 + 0.5);
+}
+
+fn stroke_alpha(pixel: vec2<u32>, first: u32, count: u32, mask: u32, source: u32) -> vec2<u32> {
+    var coverage = textureLoad(alpha_in, vec2<i32>(pixel), 0).xy;
     let limit = quick_limit(pixel, mask) * clone_factor(pixel, source);
     if limit == 0.0 { return coverage; }
     let hit = brush_surface_hit(pixel);
@@ -486,14 +508,18 @@ fn stroke_alpha(pixel: vec2<u32>, first: u32, count: u32, mask: u32, source: u32
             }
         }
         if opacity <= 0.0 { continue; }
-        let old = f32(coverage) / 65535.0;
+        if params.path_opacity != 0u {
+            coverage = path_coverage(coverage, opacity, dab.point_opacity);
+            continue;
+        }
+        let old = f32(coverage.x) / 65535.0;
         var blended = opacity + old * (1.0 - opacity);
         switch params.stamp_blending {
             case BLEND_LIGHTEN: { blended = max(old, opacity); }
             case BLEND_ADD: { blended = old + opacity; }
             default: {}
         }
-        coverage = u32(clamp(blended, 0.0, 1.0) * 65535.0 + 0.5);
+        coverage.x = u32(clamp(blended, 0.0, 1.0) * 65535.0 + 0.5);
     }
     return coverage;
 }
@@ -508,5 +534,11 @@ fn brush(@builtin(global_invocation_id) id: vec3<u32>) {
     let source = tiles[header + 5u];
     let a = stroke_alpha(origin, first, count, mask, source);
     let b = stroke_alpha(origin + vec2(1u, 0u), first, count, mask, source);
-    alpha_out[id.z * 4096u + id.y * 64u + id.x] = a | (b << 16u);
+    let row = id.z * 4096u + id.y * 64u;
+    if params.path_opacity != 0u {
+        alpha_out[row + id.x * 2u] = a.x | (a.y << 16u);
+        alpha_out[row + id.x * 2u + 1u] = b.x | (b.y << 16u);
+    } else {
+        alpha_out[row + id.x] = a.x | (b.x << 16u);
+    }
 }

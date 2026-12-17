@@ -2066,6 +2066,66 @@ fn path_section(app: &mut TextureCraftApp, ui: &mut Ui) {
         &[("n", &n)],
     );
     ui.label(RichText::new(hint).size(10.5).color(tk.text_dim));
+    crate::path_display::properties(app, ui);
+    path_brush_up_axis(app, ui);
+    path_point_brush_controls(app, ui);
+}
+
+fn path_brush_up_axis(app: &mut TextureCraftApp, ui: &mut Ui) {
+    use texturecraft_engine::paint::path::UpAxis;
+
+    let path = &app.session.tool.path;
+    let current = path.up_axis;
+    let can_set = !path.uv && !path.points.is_empty() && !app.session.tool.brush.follow_path;
+    let choices = [
+        (None, tr("View up")),
+        (Some(UpAxis::X), "+X"),
+        (Some(UpAxis::Y), "+Y"),
+        (Some(UpAxis::Z), "+Z"),
+        (Some(UpAxis::NegativeX), "-X"),
+        (Some(UpAxis::NegativeY), "-Y"),
+        (Some(UpAxis::NegativeZ), "-Z"),
+    ];
+    let label = choices.iter().find_map(|&(axis, label)| (axis == current).then_some(label)).unwrap_or_else(|| tr("View up"));
+    ui.add_enabled_ui(can_set, |ui| {
+        egui::ComboBox::from_label(tr("Brush up axis"))
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                for (axis, label) in choices {
+                    if ui.selectable_label(current == axis, label).clicked() {
+                        app.run("path.upAxis", json!({"axis": axis}));
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_disabled_hover_text(tr("Add a 3D path and turn off Follow Path to choose an up axis."));
+    });
+}
+
+fn path_point_brush_controls(app: &mut TextureCraftApp, ui: &mut Ui) {
+    let path = &app.session.tool.path;
+    let Some(index) = path.selected.filter(|&index| index < path.points.len()) else { return };
+    let style = path.point_style(index);
+    let has_incoming = index > 0 || path.closed;
+    let mut straight = style.straight_in;
+    if has_incoming && ui.checkbox(&mut straight, tr("Straight incoming segment")).changed() {
+        app.run("path.pointStyle", json!({"index": index, "straightIn": straight}));
+    }
+    let mut size = style.size_scale * 100.0;
+    let mut opacity = style.opacity_scale * 100.0;
+    let max_size = texturecraft_engine::core::PathPointStyle::MAX_SIZE_SCALE * 100.0;
+    let size_edit = slider(ui, tr("Point size (%)"), &mut size, 0.0..=max_size, 0);
+    let opacity_edit = slider(ui, tr("Point opacity (%)"), &mut opacity, 0.0..=100.0, 0);
+
+    // Each slider drag takes one curve checkpoint. Keyboard and direct value edits apply immediately
+    let committed = |response: &egui::Response| response.drag_stopped() || (response.changed() && !response.dragged());
+    let size = if committed(&size_edit) { size / 100.0 } else { style.size_scale };
+    let opacity = if committed(&opacity_edit) { opacity / 100.0 } else { style.opacity_scale };
+    if size != style.size_scale || opacity != style.opacity_scale {
+        app.run("path.pointStyle", json!({"index": index, "sizeScale": size, "opacityScale": opacity}));
+    }
+    crate::path_handles::mode_control(app, ui, index);
 }
 
 /// Width of the label column in polygon fill's properties
@@ -2697,28 +2757,13 @@ fn effect_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, effe
                 tool_properties(app, ui);
             }
         }
-        EffectKind::Path(paths) => {
+        EffectKind::Path(_) => {
             legacy_body(ui, |ui| {
                 ui.label(
                 RichText::new(tr("Paths stay editable: pick one to move its points or change its brush and material, and the sublayer repaints at once. Add paths with the Path tool."))
                     .color(tokens.text_dim),
             );
-                let editing = app.session.tool.path.editing;
-                for index in 0..paths.len() {
-                    ui.horizontal(|ui| {
-                        let selected = editing == Some((effect_id, index));
-                        if ui.selectable_label(selected, format!("{} {}", tr("Path"), index + 1)).on_hover_text(tr("Edit")).clicked() {
-                            if selected {
-                                app.run("tool.path", json!({"clear": true}));
-                            } else {
-                                app.run("path.edit", json!({"effect": id, "index": index}));
-                            }
-                        }
-                        if icon_button(ui, ic::TRASH, tr("Remove"), false, ICON_BUTTON_SIZE).clicked() {
-                            app.run("path.remove", json!({"effect": id, "index": index}));
-                        }
-                    });
-                }
+                crate::toolbar::stored_path_rows(app, ui, Some(effect_id));
             });
             if app.session.tool_usable(app.session.tool.tool) {
                 tool_properties(app, ui);

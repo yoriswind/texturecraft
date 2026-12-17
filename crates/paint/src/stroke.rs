@@ -7,6 +7,7 @@ use texturecraft_geom::{Bvh, Mesh, OrbitCamera, surface_at};
 use texturecraft_texel::noise::pcg3d;
 
 use crate::brush::{Alignment, BrushSettings};
+use crate::path::{DabScales, UpAxis};
 use crate::stamp_source::StampSource;
 
 /// Scene access for picking.
@@ -121,6 +122,7 @@ pub struct Stroke {
     lazy: Option<Vec2>,
     count: u32,
     last_direction: Option<Vec3>,
+    path_up_axis: Option<UpAxis>,
     /// Every stamp emitted so far (for replay, inspect and tests).
     pub stamps: Vec<Stamp>,
 }
@@ -150,12 +152,27 @@ impl Stroke {
             lazy: None,
             count: 0,
             last_direction: None,
+            path_up_axis: None,
             stamps: Vec::new(),
         }
     }
 
+    /// Override the camera up direction for a 3D path using a fixed brush orientation.
+    pub fn set_path_up_axis(&mut self, axis: Option<UpAxis>) {
+        self.path_up_axis = axis;
+    }
+
     /// Feed a pointer position (pixels) with pen pressure (1 for a mouse). Returns new stamps.
     pub fn add(&mut self, ctx: &PickCtx, screen: Vec2, pressure: f32) -> Vec<Stamp> {
+        self.add_scaled(ctx, screen, pressure, DabScales::NEUTRAL)
+    }
+
+    /// Feed a visible sample from a path with the point's brush size.
+    pub fn add_path_sample(&mut self, ctx: &PickCtx, screen: Vec2, scales: DabScales) -> Vec<Stamp> {
+        self.add_scaled(ctx, screen, 1.0, scales)
+    }
+
+    fn add_scaled(&mut self, ctx: &PickCtx, screen: Vec2, pressure: f32, scales: DabScales) -> Vec<Stamp> {
         if self.last.is_some_and(|last| !last.screen.is_finite()) {
             // Reset before applying the lazy mouse when the previous point cannot project
             self.lift();
@@ -177,7 +194,7 @@ impl Stroke {
         }
 
         let mut stamps = Vec::new();
-        self.feed(ctx, sample, pressure, 0, &mut stamps);
+        self.feed(ctx, sample, pressure, scales, 0, &mut stamps);
         self.finish(stamps)
     }
 
@@ -186,6 +203,14 @@ impl Stroke {
     /// samples snap to the nearest surface. The caller rasterizes these stamps without view culling.
     /// Returns new stamps.
     pub fn add_surface(&mut self, ctx: &PickCtx, hit: SurfaceHit, pressure: f32) -> Vec<Stamp> {
+        self.add_surface_scaled(ctx, hit, pressure, DabScales::NEUTRAL)
+    }
+
+    pub fn add_path_surface_sample(&mut self, ctx: &PickCtx, hit: SurfaceHit, scales: DabScales) -> Vec<Stamp> {
+        self.add_surface_scaled(ctx, hit, 1.0, scales)
+    }
+
+    fn add_surface_scaled(&mut self, ctx: &PickCtx, hit: SurfaceHit, pressure: f32, scales: DabScales) -> Vec<Stamp> {
         let radius = self.radius_at(ctx, hit.pos, pressure);
 
         // A later screen sample resumes from this projection or starts a run if it is missing
@@ -196,7 +221,7 @@ impl Stroke {
         let half_chord = self.last.map_or(0.0, |last| last.pos.distance(hit.pos) * 0.5);
         let snap_reach = (radius * 2.0).max(half_chord + radius);
         let mut stamps = Vec::new();
-        self.advance(ctx, hit, radius, &mut stamps, |point| nearest_surface_filtered(ctx.mesh, ctx.bvh, point, snap_reach, &|_| true), true);
+        self.advance(ctx, hit, (radius, scales), &mut stamps, |point| nearest_surface_filtered(ctx.mesh, ctx.bvh, point, snap_reach, &|_| true), true);
         self.finish(stamps)
     }
 
@@ -232,7 +257,7 @@ impl Stroke {
         if self.settings.screen_space { radius * (pos.distance(ctx.camera.eye()) / ctx.camera.distance.max(MIN_CAMERA_DISTANCE)) } else { radius }
     }
 
-    fn feed(&mut self, ctx: &PickCtx, screen: Vec2, pressure: f32, subdivision_depth: u32, stamps: &mut Vec<Stamp>) {
+    fn feed(&mut self, ctx: &PickCtx, screen: Vec2, pressure: f32, scales: DabScales, subdivision_depth: u32, stamps: &mut Vec<Stamp>) {
         const MAX_SUBDIVISION_DEPTH: u32 = 4;
         const MAX_SUBDIVISIONS: u32 = 64;
         const SUBDIVIDE_RADIUS_MULTIPLIER: f32 = 4.0;
@@ -251,7 +276,7 @@ impl Stroke {
                 let subdivisions = ((distance / radius).ceil() as u32).clamp(2, MAX_SUBDIVISIONS);
                 for index in 1..=subdivisions {
                     let sample = last.screen + (screen - last.screen) * (index as f32 / subdivisions as f32);
-                    self.feed(ctx, sample, pressure, subdivision_depth + 1, stamps);
+                    self.feed(ctx, sample, pressure, scales, subdivision_depth + 1, stamps);
                 }
 
                 return;
@@ -261,7 +286,7 @@ impl Stroke {
         self.advance(
             ctx,
             hit,
-            radius,
+            (radius, scales),
             stamps,
             |point| to_screen(ctx, point).and_then(|screen| pick(ctx, screen)).filter(|hit| hit.pos.distance(point) < radius * SNAP_RADIUS_MULTIPLIER),
             false,
@@ -270,12 +295,20 @@ impl Stroke {
 
     /// Stamp every spacing step from the last hit to `hit`, each snapped to the surface by
     /// `snap`. Hidden runs orient camera-aligned stamps toward the sampled surface.
-    fn advance(&mut self, ctx: &PickCtx, hit: SurfaceHit, radius: f32, out: &mut Vec<Stamp>, snap: impl Fn(Vec3) -> Option<SurfaceHit>, hidden: bool) {
+    fn advance(
+        &mut self,
+        ctx: &PickCtx,
+        hit: SurfaceHit,
+        (radius, scales): (f32, DabScales),
+        out: &mut Vec<Stamp>,
+        snap: impl Fn(Vec3) -> Option<SurfaceHit>,
+        hidden: bool,
+    ) {
         const MIN_STEP_WORLD: f32 = 1e-6;
         const MIN_MOVEMENT_WORLD: f32 = 1e-9;
 
         let Some(last) = self.last else {
-            out.push(self.stamp(ctx, &hit, radius, hidden));
+            out.push(self.stamp(ctx, &hit, scales.radius(radius), scales, hidden));
             self.last = Some(hit);
             self.distance_since_stamp = 0.0;
             return;
@@ -287,7 +320,7 @@ impl Stroke {
             return;
         }
 
-        let step = (self.settings.spacing * 2.0 * radius).max(MIN_STEP_WORLD);
+        let step = (self.settings.spacing * 2.0 * scales.spacing_radius(radius)).max(MIN_STEP_WORLD);
         self.last_direction = Some(segment / length);
 
         // A walk that ended early can carry more than one step of distance into the next segment
@@ -300,7 +333,7 @@ impl Stroke {
         for offset in stamp_distances(first, length, step) {
             let point = last.pos + segment * (offset / length);
             let surface = snap(point).unwrap_or(SurfaceHit { pos: point, ..hit });
-            out.push(self.stamp(ctx, &surface, radius, hidden));
+            out.push(self.stamp(ctx, &surface, scales.radius(radius), scales, hidden));
             last_stamp = offset;
         }
 
@@ -309,7 +342,7 @@ impl Stroke {
     }
 
     /// The next stamp at `hit`: oriented to the surface or the camera, then jittered
-    fn stamp(&mut self, ctx: &PickCtx, hit: &SurfaceHit, radius: f32, hidden: bool) -> Stamp {
+    fn stamp(&mut self, ctx: &PickCtx, hit: &SurfaceHit, radius: f32, scales: DabScales, hidden: bool) -> Stamp {
         let settings = &self.settings;
         let seed = self.count;
         self.count = self.count.wrapping_add(1);
@@ -327,8 +360,13 @@ impl Stroke {
             let right = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
             right.cross(forward)
         };
-        let up_source = if settings.follow_path { self.last_direction.unwrap_or(camera_up) } else { camera_up };
-        let up = (up_source - normal * normal.dot(up_source)).try_normalize().unwrap_or_else(|| normal.any_orthonormal_vector());
+        let in_stamp_plane = |axis: Vec3| (axis - normal * normal.dot(axis)).try_normalize();
+        let up = if settings.follow_path {
+            in_stamp_plane(self.last_direction.unwrap_or(camera_up))
+        } else {
+            self.path_up_axis.and_then(|axis| in_stamp_plane(axis.direction())).or_else(|| in_stamp_plane(camera_up))
+        }
+        .unwrap_or_else(|| normal.any_orthonormal_vector());
         let unturned_tangent = up.cross(normal).try_normalize().unwrap_or_else(|| normal.any_orthonormal_vector());
 
         // Jitter: angle, size, position and flow
@@ -338,7 +376,7 @@ impl Stroke {
         let bitangent = normal.cross(tangent);
         let jittered_radius = radius * (1.0 + jitter(JITTER_SIZE, settings.jitter_size)).max(MIN_JITTERED_SIZE);
         let offset = (tangent * jitter(JITTER_ACROSS, 1.0) + bitangent * jitter(JITTER_ALONG, 1.0)) * settings.jitter_position * radius;
-        let flow = (settings.flow * (1.0 - jitter(JITTER_FLOW, settings.jitter_flow).abs())).clamp(0.0, 1.0);
+        let flow = scales.flow((settings.flow * (1.0 - jitter(JITTER_FLOW, settings.jitter_flow).abs())).clamp(0.0, 1.0));
 
         Stamp {
             center: hit.pos + offset,
@@ -407,6 +445,29 @@ impl Stroke {
 mod tests {
     use super::*;
     use texturecraft_geom::primitives;
+
+    #[test]
+    fn a_fixed_path_up_axis_orients_the_stamp_without_overriding_follow_path() {
+        let (mesh, bvh, camera) = ctx_parts();
+        let context = PickCtx { mesh: &mesh, bvh: &bvh, camera: &camera, viewport: Vec2::splat(400.0) };
+        let mut stroke = Stroke::new(&BrushSettings::default(), &mesh);
+        let hit = SurfaceHit { pos: Vec3::ZERO, nrm: Vec3::Z, tri: 0, uv: Vec2::ZERO, material: 0, screen: Vec2::ZERO };
+        let neutral = stroke.stamp(&context, &hit, 1.0, DabScales::NEUTRAL, false);
+
+        stroke.set_path_up_axis(Some(UpAxis::NegativeX));
+        let across = stroke.stamp(&context, &hit, 1.0, DabScales::NEUTRAL, false);
+        assert!(across.bitangent.abs_diff_eq(Vec3::NEG_X, 1.0e-6));
+
+        stroke.set_path_up_axis(Some(UpAxis::Z));
+        let parallel = stroke.stamp(&context, &hit, 1.0, DabScales::NEUTRAL, false);
+        assert!(parallel.bitangent.abs_diff_eq(neutral.bitangent, 1.0e-6));
+
+        stroke.settings.follow_path = true;
+        stroke.last_direction = Some(Vec3::X);
+        stroke.set_path_up_axis(Some(UpAxis::NegativeY));
+        let follows = stroke.stamp(&context, &hit, 1.0, DabScales::NEUTRAL, false);
+        assert!(follows.bitangent.abs_diff_eq(Vec3::X, 1.0e-6));
+    }
 
     fn ctx_parts() -> (Mesh, Bvh, OrbitCamera) {
         let m = primitives::sphere(1.0, 64, 32);
@@ -580,6 +641,24 @@ mod tests {
         let sparse = count(0.5);
         assert!(dense > sparse * 5, "{dense} vs {sparse}");
         assert!(sparse >= 2);
+    }
+
+    #[test]
+    fn path_dab_size_is_independent_of_pressure_and_opacity_does_not_change_flow() {
+        let (mesh, bvh, camera) = ctx_parts();
+        let ctx = PickCtx { mesh: &mesh, bvh: &bvh, camera: &camera, viewport: Vec2::splat(400.0) };
+        let settings = BrushSettings { size_pressure: false, ..Default::default() };
+        let at = Vec2::splat(200.0);
+        let neutral = Stroke::new(&settings, &mesh).add(&ctx, at, 1.0);
+
+        let styled = |size, opacity| Stroke::new(&settings, &mesh).add_path_sample(&ctx, at, DabScales { size, opacity });
+        assert_eq!(styled(1.0, 1.0), neutral, "neutral path samples are ordinary dabs");
+        let narrow = styled(0.5, 1.0);
+        let faded = styled(1.0, 0.25);
+        assert_eq!(narrow[0].radius, neutral[0].radius * 0.5);
+        assert_eq!(narrow[0].flow, neutral[0].flow);
+        assert_eq!(faded[0].radius, neutral[0].radius);
+        assert_eq!(faded[0].flow, neutral[0].flow);
     }
 
     #[test]
