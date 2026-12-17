@@ -320,7 +320,7 @@ fn split_divider_x(app: &mut TextureCraftApp, ui: &Ui, full: Rect) -> f32 {
 /// Lowest 2D zoom, for the wheel and the divider: a tile of about 2 px, as measured in the reference app
 pub(crate) const UV_VIEW_MIN_ZOOM: f32 = texturecraft_render::UV_VIEW_MIN_ZOOM;
 
-/// Highest 2D zoom, for the wheel and the divider: about Ã—220 of the fit, as measured in the reference app
+/// Highest 2D zoom, for the wheel and the divider: about ×220 of the fit, as measured in the reference app
 pub(crate) const UV_VIEW_MAX_ZOOM: f32 = texturecraft_render::UV_VIEW_MAX_ZOOM;
 
 /// 2D view turn per point of an Alt+left drag (radians): the 3D orbit's speed
@@ -535,7 +535,7 @@ fn gpu_report_toasts(app: &mut TextureCraftApp, reports: crate::gpu::GpuReports)
         }
         let text = match sets.as_slice() {
             [one] => trf(
-                "Not enough GPU memory to show texture set \"{name}\" fully: lower the Texture resolution in Display Settings â€º Render settings. Painting and export are not affected.",
+                "Not enough GPU memory to show texture set \"{name}\" fully: lower the Texture resolution in Display Settings › Render settings. Painting and export are not affected.",
                 &[("name", one)],
             ),
             many => {
@@ -548,7 +548,7 @@ fn gpu_report_toasts(app: &mut TextureCraftApp, reports: crate::gpu::GpuReports)
                     list.push_str(", ...");
                 }
                 trf(
-                    "Not enough GPU memory to show {count} texture sets fully ({names}): lower the Texture resolution in Display Settings â€º Render settings. Painting and export are not affected.",
+                    "Not enough GPU memory to show {count} texture sets fully ({names}): lower the Texture resolution in Display Settings › Render settings. Painting and export are not affected.",
                     &[("count", &many.len()), ("names", &list)],
                 )
             }
@@ -947,8 +947,8 @@ fn line_anchor_screen(app: &TextureCraftApp, rect: Rect) -> Option<Vec2> {
     Some(Vec2::new(screen.x - rect.left(), screen.y - rect.top()))
 }
 
-/// Alt+Shift+left drag: orbit in 90Â° steps. The drag's own yaw and pitch follow the pointer; the
-/// camera takes the nearest step, with the pitch held inside the orbit's Â±89Â° limit.
+/// Alt+Shift+left drag: orbit in 90° steps. The drag's own yaw and pitch follow the pointer; the
+/// camera takes the nearest step, with the pitch held inside the orbit's ±89° limit.
 fn snapped_orbit(app: &mut TextureCraftApp, delta: egui::Vec2) {
     let step = std::f32::consts::FRAC_PI_2;
     let limit = 89f32.to_radians();
@@ -1653,7 +1653,7 @@ fn stored_surface(app: &TextureCraftApp, ui: &Ui, eid: texturecraft_engine::core
     ui.memory_mut(|memory| memory.caches.cache::<PathSurfaceCache>().get(&app.session, eid, index))
 }
 
-/// The point of the segment `a`â€“`b` nearest to `p`
+/// The point of the segment `a`–`b` nearest to `p`
 fn closest_on_line(a: Pos2, b: Pos2, p: Pos2) -> Pos2 {
     let ab = b - a;
     let t = if ab.length_sq() > 0.0 { ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
@@ -2301,7 +2301,7 @@ fn brush_readout(app: &TextureCraftApp, ui: &Ui, response: &egui::Response, adju
     let text = if right_drag {
         format!("{} {:.1}   {} {:.0}", tr("Size"), brush.size / 0.25 * 100.0, tr("Hardness"), brush.hardness * 100.0)
     } else {
-        format!("{} {:.0}   {} {:.0}Â°", tr("Flow"), brush.flow * 100.0, tr("Angle"), brush.angle)
+        format!("{} {:.0}   {} {:.0}°", tr("Flow"), brush.flow * 100.0, tr("Angle"), brush.angle)
     };
 
     let tokens = Tokens::get(ui.ctx());
