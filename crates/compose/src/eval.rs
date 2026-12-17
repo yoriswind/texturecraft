@@ -307,6 +307,16 @@ struct ChanPlan<'a> {
     start: Option<(usize, &'a Field)>,
 }
 
+impl<'a> ChanPlan<'a> {
+    fn field_before(&self, end: usize) -> Option<(usize, &'a Field)> {
+        let (stage, field) = self.start?;
+        if stage < end {
+            return Some((stage, field));
+        }
+        field.anchor_stages.iter().rev().find(|(stage, _)| *stage < end).map(|(stage, field)| (*stage, field))
+    }
+}
+
 enum Content<'a> {
     Paint {
         preview: bool,
@@ -2531,11 +2541,9 @@ fn fields_of(inp: &EvaluationInputs, channels: &[Channel], (list, around): (&[La
 
         let private_blur = inp.private_folder.0 == Some(id)
             && layer.is_group()
-            && layer
-                .content_effects
-                .iter()
-                .filter(|e| e.visible)
-                .all(|e| matches!(e.kind, EffectKind::Filter(Filter::Blur { .. } | Filter::Invert | Filter::Posterize { alpha: false, .. })));
+            && layer.content_effects.iter().filter(|e| e.visible).all(|e| {
+                matches!(e.kind, EffectKind::Filter(Filter::Blur { .. } | Filter::Invert | Filter::Posterize { alpha: false, .. }) | EffectKind::Anchor)
+            });
         if (!layer.is_group() || private_blur) && neighbourhood(&layer.content_effects, working_width).is_some() {
             for channel in field_channel_order(layer, channels).iter().filter(|channel| layer.channels.contains_key(channel)) {
                 let mut key = FieldKey::content(id, *channel, place.offset);
@@ -4373,7 +4381,16 @@ impl<'a, 'b> Texel<'a, 'b> {
                         for c in &node.chans {
                             let ch = c.ch;
                             let (mut value, mut alpha) = (values[ch], child_coverage[ch]);
-                            for effect in c.effects.iter().take(cut.unwrap_or(usize::MAX)) {
+                            let end = cut.unwrap_or(usize::MAX);
+                            let start = c.field_before(end);
+                            let skip = if let Some((stage, pixel)) = start.and_then(|(stage, field)| field.get(self.x, self.y).map(|pixel| (stage, pixel))) {
+                                value = [pixel[0], pixel[1], pixel[2]];
+                                alpha = pixel[3];
+                                stage + 1
+                            } else {
+                                0
+                            };
+                            for effect in c.effects.iter().take(end).skip(skip) {
                                 (value, alpha) = self.content_effect(effect, c, value, alpha);
                             }
                             let mode = if c.blend == BlendMode::Passthrough { BlendMode::Normal } else { c.blend };
@@ -4671,13 +4688,7 @@ impl<'a, 'b> Texel<'a, 'b> {
 
     /// [`Texel::content`] with only the first `end` visible content effects
     fn content_to(&mut self, content: &Content, chan_plan: &ChanPlan, end: usize) -> Option<([f32; 3], f32)> {
-        let start = chan_plan.start.and_then(|(stage, field)| {
-            if stage < end {
-                Some((stage, field))
-            } else {
-                field.anchor_stages.iter().rev().find(|(stage, _)| *stage < end).map(|(stage, field)| (*stage, field))
-            }
-        });
+        let start = chan_plan.field_before(end);
         let (mut value, mut coverage, skip) = match start.and_then(|(stage, field)| field.get(self.x, self.y).map(|texel| (stage, texel))) {
             Some((stage, texel)) => {
                 let component = |i: usize| texel.get(i).copied().unwrap_or(0.0);
@@ -7412,12 +7423,6 @@ soft {soft:?}"
                 return Err("unsupported folder mask");
             }
             if root {
-                let visible: Vec<_> = layer.content_effects.iter().filter(|e| e.visible).collect();
-                if visible.iter().any(|e| matches!(e.kind, EffectKind::Filter(Filter::Blur { .. })))
-                    && visible.iter().any(|e| matches!(e.kind, EffectKind::Anchor))
-                {
-                    return Err("private folder blur cannot be combined with anchors");
-                }
                 if !layer.is_group()
                     || !layer.content_effects.iter().any(|e| e.visible)
                     || layer.content_effects.iter().filter(|e| e.visible).any(|e| {
@@ -7690,6 +7695,45 @@ soft {soft:?}"
             }
         }
         assert!(changed > 0 && unchanged > 0);
+    }
+
+    #[test]
+    fn private_folder_reader_observes_spatial_anchor_cut() -> Result<(), &'static str> {
+        let render = |after: bool| -> Result<Composite, &'static str> {
+            let mut f = fixture();
+            f.gbuf = UvGBuffer::new(&f.mesh, 0, 256, 256);
+            f.project.texture_sets[0].resolution = 256;
+            let folder = f.project.alloc_id();
+            f.project.insert_layer(0, Layer::new(folder, "Folder", LayerKind::folder(), &[Channel::Roughness]), None, false).map_err(|_| "folder")?;
+            let child = f.project.alloc_id();
+            f.project.insert_layer(0, Layer::new(child, "Paint", LayerKind::Paint, &[Channel::Roughness]), Some(folder), true).map_err(|_| "child")?;
+            let paint = f.pixels.layer_mut(child, Channel::Roughness, (256, 256));
+            for x in TILE - 8..TILE {
+                paint.set(x, 5, &[to_u16(0.95), to_u16(1.0)]);
+            }
+            let anchor = f.project.alloc_id();
+            let first = Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: false }));
+            let last = Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: false }));
+            let anchor_effect = Effect::new(anchor, EffectKind::Anchor);
+            f.project.layer_mut(folder).map_err(|_| "folder")?.content_effects =
+                if after { vec![first, last, anchor_effect] } else { vec![first, anchor_effect, last] };
+            let reader = f.project.alloc_id();
+            let mut fill = Fill::default();
+            fill.sources.insert(Channel::Roughness, Source::Anchor { anchor, channel: Channel::Roughness, ramp: Vec::new() });
+            f.project.insert_layer(0, Layer::new(reader, "Reader", LayerKind::Fill(fill), &[Channel::Roughness]), None, false).map_err(|_| "reader")?;
+            try_private_folder(&f, folder)
+        };
+        let between = render(false)?;
+        let after = render(true)?;
+        let mut extended = 0;
+        for x in TILE..TILE + 12 {
+            if after.value(Channel::Roughness, x, 5)[0] - between.value(Channel::Roughness, x, 5)[0] > 0.002 {
+                extended += 1;
+            }
+        }
+        assert!(extended > 0, "the second blur must extend the anchor's reach");
+        assert_eq!(between.value(Channel::Roughness, 5, 5), after.value(Channel::Roughness, 5, 5));
+        Ok(())
     }
 
     #[test]
