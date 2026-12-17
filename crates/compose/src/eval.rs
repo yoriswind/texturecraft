@@ -4507,7 +4507,11 @@ impl<'a, 'b> Texel<'a, 'b> {
     /// The private fixture validates descendants before selecting this path.
     fn eval_isolated(&mut self, nodes: &[Node], values: &mut Acc, coverage: &mut [f32; NCH]) {
         for node in nodes {
+            // The ordinary visible pass already published child anchors. Sampling
+            // the mask again for isolated coverage must not publish them twice.
+            let anchors = self.anchors.len();
             let mask = self.tape_mask(node);
+            self.anchors.truncate(anchors);
             if mask <= 0.0 {
                 continue;
             }
@@ -7424,11 +7428,10 @@ soft {soft:?}"
                 return Err("unsupported folder geometry or height mask");
             }
             if let Some(mask) = &layer.mask
-                && mask
-                    .effects
-                    .iter()
-                    .filter(|e| e.visible)
-                    .any(|e| !matches!(e.kind, EffectKind::Fill { source: Source::Uniform(_) | Source::Procedural { .. }, .. }))
+                && mask.effects.iter().filter(|e| e.visible).any(|e| {
+                    !matches!(e.kind, EffectKind::Fill { source: Source::Uniform(_) | Source::Procedural { .. }, .. })
+                        && (root || !matches!(e.kind, EffectKind::Paint | EffectKind::Anchor))
+                })
             {
                 return Err("unsupported folder mask");
             }
@@ -7444,9 +7447,7 @@ soft {soft:?}"
                 {
                     return Err("unsupported folder effect");
                 }
-            } else if layer.content_effects.iter().any(|e| e.visible && !matches!(e.kind, EffectKind::Anchor | EffectKind::Filter(Filter::Invert)))
-                || layer.mask.as_ref().is_some_and(|m| m.effects.iter().any(|e| e.visible && matches!(e.kind, EffectKind::Anchor)))
-            {
+            } else if layer.content_effects.iter().any(|e| e.visible && !matches!(e.kind, EffectKind::Anchor | EffectKind::Filter(Filter::Invert))) {
                 return Err("unsupported child content effects");
             }
             match &layer.kind {
@@ -7475,7 +7476,9 @@ soft {soft:?}"
                 return false;
             }
             let Some(layer) = project.layers.get(&id) else { return false };
-            if layer.content_effects.iter().any(|e| e.visible) {
+            if layer.content_effects.iter().any(|e| e.visible)
+                || layer.mask.as_ref().is_some_and(|m| m.enabled && m.effects.iter().any(|e| e.visible && matches!(e.kind, EffectKind::Anchor)))
+            {
                 return false;
             }
             if let LayerKind::Fill(fill) = &layer.kind
@@ -7494,6 +7497,9 @@ soft {soft:?}"
                 }
                 continue;
             }
+            if !layer.visible {
+                continue;
+            }
             if let LayerKind::Fill(fill) = &layer.kind {
                 for source in fill.sources.values() {
                     if let Source::Anchor { anchor, .. } = source
@@ -7503,7 +7509,10 @@ soft {soft:?}"
                     }
                 }
             }
-            for effect in layer.content_effects.iter().filter(|e| e.visible) {
+            // Masks are evaluated before this layer's content. Only earlier
+            // siblings may supply a source; hidden or disabled masks publish none.
+            let mask_effects = layer.mask.iter().filter(|m| m.enabled).flat_map(|m| &m.effects);
+            for effect in mask_effects.chain(&layer.content_effects).filter(|e| e.visible) {
                 if matches!(effect.kind, EffectKind::Anchor) {
                     if has_spatial {
                         return Err("spatial child anchor unsupported");
@@ -7806,6 +7815,45 @@ soft {soft:?}"
         // before the folder's half-opacity is applied.
         let value = result.value(Channel::Roughness, 5, 5)[0];
         assert!((value - 0.575).abs() < 0.002, "visible roughness {value}");
+        Ok(())
+    }
+
+    #[test]
+    fn private_folder_reader_observes_positioned_child_mask_anchor() -> Result<(), &'static str> {
+        let mut f = fixture();
+        let folder = f.project.alloc_id();
+        let mut group = Layer::new(folder, "Folder", LayerKind::folder(), &[Channel::Roughness]);
+        group.channels.insert(Channel::Roughness, ChannelBlend { mode: BlendMode::Passthrough, opacity: 0.5 });
+        group.content_effects.push(Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Invert)));
+        f.project.insert_layer(0, group, None, false).map_err(|_| "folder")?;
+        let producer = f.project.alloc_id();
+        let mut layer = Layer::new(producer, "Producer", LayerKind::Fill(Fill::default()), &[Channel::Roughness]);
+        layer.channels.insert(Channel::Roughness, ChannelBlend { mode: BlendMode::Normal, opacity: 0.0 });
+        let paint = f.project.alloc_id();
+        let anchor = f.project.alloc_id();
+        let mut mask = Mask::new(MaskBackground::Black);
+        mask.effects.push(Effect::new(paint, EffectKind::Paint));
+        mask.effects.push(Effect::new(anchor, EffectKind::Anchor));
+        mask.effects.push(Effect::new(
+            f.project.alloc_id(),
+            EffectKind::Fill { source: Source::Uniform([1.0; 3]), projection: Projection::default(), sampling: Default::default() },
+        ));
+        layer.mask = Some(mask);
+        f.project.insert_layer(0, layer, Some(folder), true).map_err(|_| "producer")?;
+        f.pixels.mask_mut(paint, (64, 64)).set(4, 5, &[to_u16(0.25), u16::MAX]);
+        let reader = f.project.alloc_id();
+        let mut fill = Fill::default();
+        fill.sources.insert(Channel::Roughness, Source::Anchor { anchor, channel: Channel::Roughness, ramp: Vec::new() });
+        f.project.insert_layer(0, Layer::new(reader, "Reader", LayerKind::Fill(fill), &[Channel::Roughness]), Some(folder), true).map_err(|_| "reader")?;
+        let result = try_private_folder(&f, folder)?;
+        let painted = result.value(Channel::Roughness, 4, 5)[0];
+        let clear = result.value(Channel::Roughness, 5, 5)[0];
+        // The mask ends white everywhere, but its anchor records the painted
+        // quarter value at one texel and black at the other, before the invert.
+        assert!((painted - 0.625).abs() < 0.002, "painted {painted}");
+        assert!((clear - 0.75).abs() < 0.002, "clear {clear}");
+        f.project.layer_mut(producer).map_err(|_| "producer")?.mask.as_mut().ok_or("mask")?.effects[1].visible = false;
+        assert!(try_private_folder(&f, folder).is_err(), "hidden anchor must not resolve");
         Ok(())
     }
 
