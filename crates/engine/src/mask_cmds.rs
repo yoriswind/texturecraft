@@ -219,7 +219,12 @@ fn invert(s: &mut Session, p: &Value) -> Result<Value> {
         let eid = s.doc.project.alloc_id();
         let m = mask_of(s, id)?;
         // Inverting twice cancels out.
-        if m.effects.last().is_some_and(|e| matches!(e.kind, EffectKind::Filter(Filter::Invert))) {
+        if m.effects.last().is_some_and(|e| {
+            matches!(e.kind, EffectKind::Filter(Filter::Invert))
+                && e.visible
+                && e.opacity >= 1.0
+                && matches!(e.blend, BlendMode::Replace | BlendMode::Normal | BlendMode::Passthrough)
+        }) {
             m.effects.pop();
         } else {
             m.effects.push(Effect::new(eid, EffectKind::Filter(Filter::Invert)));
@@ -985,7 +990,8 @@ fn add_filter(s: &mut Session, p: &Value) -> Result<Value> {
     {
         o.insert("name".into(), json!(d.label));
     }
-    push_effect(s, &p, kind, BlendMode::Normal)
+    let mode = if matches!(kind, EffectKind::Filter(_)) { BlendMode::Replace } else { BlendMode::Normal };
+    push_effect(s, &p, kind, mode)
 }
 
 fn add_compare(s: &mut Session, p: &Value) -> Result<Value> {

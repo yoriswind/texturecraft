@@ -468,11 +468,12 @@ mod tests {
         });
         let blur = EffectKind::Filter(Filter::Blur { radius: 24.0, wrap: false });
 
-        // Set to Disable as a whole yet on for Height: the content filters Height alone, the mask filters anyway
+        // The Height override enables just that content channel. The mask stays disabled.
         let mut disabled_but_height = with(invert(), 0.8, &[(Channel::Height, BlendMode::Normal, 1.0)], &[]);
         disabled_but_height.blend = BlendMode::Disable;
 
         let cases: Vec<(&str, Vec<Effect>, Tolerance)> = vec![
+            ("screen invert", vec![with(invert(), 0.7, &[(Channel::BaseColor, BlendMode::Screen, 0.8)], &[])], Tolerance::POINT),
             ("per-channel multiply", vec![with(invert(), 0.77, &[(Channel::Height, BlendMode::Multiply, 0.5)], &[])], Tolerance::POINT),
             ("switched off", vec![with(invert(), 0.77, &[], &[Channel::Roughness])], Tolerance::POINT),
             ("disabled on colour", vec![with(invert(), 1.0, &[(Channel::BaseColor, BlendMode::Disable, 1.0)], &[])], Tolerance::POINT),

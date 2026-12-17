@@ -194,7 +194,11 @@ impl ProceduralInputs {
         NeighbourhoodFilter::new(filter, self.resolution, self.longest_side, opacity, None)?;
         let ids = [0, NEIGHBOURHOOD_OPCODE, u32::try_from(self.filters.len()).ok()?, 0];
         self.filters.push((filter.clone(), opacity));
-        self.preceding_stage = Some(Operation { ids, low: [0.0, 0.0, 0.0, opacity.clamp(0.0, 1.0)], ..Operation::zeroed() });
+
+        // The intermediate stage supplies its result directly. Only the final operation applies the effect's blend
+        let mut stage = Operation { ids, low: [0.0, 0.0, 0.0, opacity.clamp(0.0, 1.0)], ..Operation::zeroed() };
+        stage.balance[2] = super::blend_code(texturecraft_core::BlendMode::Replace) as f32;
+        self.preceding_stage = Some(stage);
         Some(())
     }
 
