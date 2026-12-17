@@ -51,7 +51,7 @@ fn mask_kinds(harness: &Harness<'_, TextureCraftApp>, layer: LayerId) -> Vec<Eff
 fn add_effect_greys_mask_only_effects_on_the_content_and_adds_them_in_the_mask() {
     let (mut harness, layer) = app();
     let steps = harness.state().session.history_labels().len();
-    for item in ["Compare mask", "Color selection", "Generator"] {
+    for item in ["Compare mask", "Color selection"] {
         pick(&mut harness, "Add effect", item);
 
         assert_eq!(harness.state().session.history_labels().len(), steps, "{item} is greyed on the layer content, not sent to the mask");
@@ -60,7 +60,12 @@ fn add_effect_greys_mask_only_effects_on_the_content_and_adds_them_in_the_mask()
         harness.run_steps(SETTLE_FRAMES);
     }
 
-    assert!(harness.state().session.doc.project.layer(layer).unwrap().mask.is_none());
+    pick(&mut harness, "Add effect", "Generator");
+    let owner = harness.state().session.doc.project.layer(layer).unwrap();
+    assert!(matches!(owner.content_effects.as_slice(), [effect] if effect.authored_content_generator && matches!(effect.kind, EffectKind::Generator(_))));
+    assert_eq!(harness.state().session.target, StackTarget::Effect(owner.content_effects[0].id));
+    assert!(owner.mask.is_none());
+    assert_eq!(harness.state().session.history_labels().len(), steps + 1);
 
     harness.state_mut().run("mask.add.white", json!({"layer": layer.0}));
     harness.run_steps(SETTLE_FRAMES);
@@ -72,6 +77,14 @@ fn add_effect_greys_mask_only_effects_on_the_content_and_adds_them_in_the_mask()
     let added = mask.effects.iter().find(|effect| matches!(effect.kind, EffectKind::ColorSelection(_))).unwrap().id;
 
     assert_eq!(harness.state().session.target, StackTarget::Effect(added), "the new colour selection is selected");
+
+    pick(&mut harness, "Add effect", "Generator");
+    let owner = harness.state().session.doc.project.layer(layer).unwrap();
+    let mask = owner.mask.as_ref().unwrap();
+    assert!(matches!(mask.effects.as_slice(), [selection, generator]
+        if matches!(selection.kind, EffectKind::ColorSelection(_))
+            && matches!(generator.kind, EffectKind::Generator(_)) && !generator.authored_content_generator));
+    assert_eq!(owner.content_effects.len(), 1);
 }
 
 #[test]
