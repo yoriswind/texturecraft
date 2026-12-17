@@ -7,6 +7,7 @@ use texturecraft_core::{BakedMap, Channel, EnvAlignment, ShadowMode, ToneMapping
 use crate::commands::{CommandSpec, always, bad, boolp, can_redo, can_undo, color_param, f32p, strp, u64p, vec3};
 use crate::frame_target::FrameTarget;
 use crate::session::ViewMode;
+use crate::shader_settings::ShaderSettings;
 use crate::{Result, Session, cmd};
 
 /// The farthest depth-of-field focus distance, in world units
@@ -79,6 +80,30 @@ pub fn specs() -> Vec<CommandSpec> {
 
 pub(crate) fn edit_specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(
+            "shader.undo",
+            "Undo shader settings",
+            [],
+            None,
+            "{}",
+            |s| if s.shader_undo.is_empty() { Err("nothing to undo".into()) } else { Ok(()) },
+            |s, _| {
+                s.undo_shader()?;
+                Ok(json!(ShaderSettings::from(&s.doc.project.display)))
+            }
+        ),
+        cmd!(
+            "shader.redo",
+            "Redo shader settings",
+            [],
+            None,
+            "{}",
+            |s| if s.shader_redo.is_empty() { Err("nothing to redo".into()) } else { Ok(()) },
+            |s, _| {
+                s.redo_shader()?;
+                Ok(json!(ShaderSettings::from(&s.doc.project.display)))
+            }
+        ),
         cmd!(
             "edit.undo",
             "Undo",
@@ -321,6 +346,7 @@ fn display(s: &mut Session, p: &Value) -> Result<Value> {
     let scatter_color = color_param("display.set", p, "scatterColor")?;
     let before = s.doc.project.display.clone();
     let settings = &mut s.doc.project.display;
+    let shader_before = ShaderSettings::from(&*settings);
 
     if let Some(picked) = environment {
         settings.environment = picked;
@@ -393,7 +419,9 @@ fn display(s: &mut Session, p: &Value) -> Result<Value> {
     }
 
     relight_environment(s, &before.environment, before.env_rotation);
-    if saved_settings_changed {
+    if ShaderSettings::from(&s.doc.project.display) != shader_before {
+        s.record_shader_edit(shader_before);
+    } else if saved_settings_changed {
         s.mark_modified();
     } else {
         s.revision = s.revision.wrapping_add(1);
@@ -451,6 +479,27 @@ mod tests {
 
         let reopened = Session::from_project_bytes(&s.to_project_bytes().unwrap()).unwrap();
         assert_eq!(reopened.doc.project.display, expected);
+    }
+
+    #[test]
+    fn a_mixed_shader_and_display_edit_marks_the_save_once() {
+        let mut s = sphere_session();
+        let prior_spec_gloss = s.doc.project.display.spec_gloss;
+        let opacity = if s.doc.project.display.env_opacity == 0.0 { 1.0 } else { 0.0 };
+        let save_revision = s.save_revision;
+        let undo_steps = s.shader_undo.len();
+        let settings = json!({"opacity": opacity, "specGloss": !prior_spec_gloss});
+
+        execute(&mut s, "display.set", &settings).unwrap();
+        assert_eq!(s.save_revision, save_revision.wrapping_add(1));
+        assert_eq!(s.shader_undo.len(), undo_steps + 1);
+        execute(&mut s, "display.set", &settings).unwrap();
+        assert_eq!(s.save_revision, save_revision.wrapping_add(1));
+        assert_eq!(s.shader_undo.len(), undo_steps + 1);
+
+        execute(&mut s, "shader.undo", &json!({})).unwrap();
+        assert_eq!(s.doc.project.display.spec_gloss, prior_spec_gloss);
+        assert_eq!(s.doc.project.display.env_opacity, opacity);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

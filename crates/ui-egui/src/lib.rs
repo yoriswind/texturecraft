@@ -23,6 +23,8 @@ mod autosave_name;
 mod autosave_notice;
 #[cfg(not(target_arch = "wasm32"))]
 mod autosave_recovery;
+#[cfg(not(target_arch = "wasm32"))]
+mod background_load;
 mod bake_job;
 pub mod bake_mode;
 mod bake_preset;
@@ -93,6 +95,7 @@ pub mod id_color_pick;
 mod import_resources;
 mod inactive_set_hint;
 mod instance_properties;
+mod instance_targets;
 pub mod keymap;
 pub mod layer_panel;
 pub mod layer_pick_list;
@@ -102,6 +105,7 @@ mod levels_display;
 mod levels_editor;
 mod levels_handle;
 mod levels_properties;
+mod levels_tab_choices;
 mod library_theme;
 mod line_snap;
 mod list_action;
@@ -326,6 +330,9 @@ pub struct Toast {
     /// A button after the text that acts on the notice
     pub action: Option<toast_action::ToastAction>,
     announce: bool,
+
+    // The full warning list stays available to Open Log even after General is cleared
+    scene_warnings: Vec<texturecraft_engine::LogEntry>,
 }
 
 mod paint_release;
@@ -359,6 +366,7 @@ pub struct TextureCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub agents: Option<agents::Agents>,
     pub toasts: Vec<Toast>,
+    scene_log_id: Option<u64>,
     /// Texture sets the GPU could not hold, and the text of the one sticky toast naming them.
     pub(crate) gpu_memory: (Vec<String>, Option<String>),
     /// The viewport's notice while composite pipelines compile (`ui.inspect`'s `shaderCompile`)
@@ -379,6 +387,7 @@ pub struct TextureCraftApp {
     link_imports: Vec<link_import::LinkImport>,
     pub thumbs: thumbs::Thumbs,
     histograms: histogram_cache::Histograms,
+    levels_tabs: levels_tab_choices::LevelsTabChoices,
     /// The Layers panel's thumbnails and folded groups.
     pub layer_panel: layer_panel::LayerPanel,
     /// The Mesh Map Bakers rows' thumbnails
@@ -502,6 +511,12 @@ pub struct TextureCraftApp {
     /// A manual save running on the desktop archive writer.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) save_job: Option<manual_save::SaveJob>,
+    /// A project being opened or created on a worker; the open project stays as it is until it is ready.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) load_job: Option<background_load::LoadJob>,
+    /// Completion signal for a canceled worker, independent of the dropped result channel.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) stopping_load: Option<std::sync::mpsc::Receiver<()>>,
     /// The unsaved-changes dialog's Save is waiting for a path or a save result.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) saving_for_prompt: bool,
@@ -604,6 +619,7 @@ impl TextureCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
             toasts: Vec::new(),
+            scene_log_id: None,
             gpu_memory: (Vec::new(), None),
             shader_compile: None,
             bake: None,
@@ -618,6 +634,7 @@ impl TextureCraftApp {
             link_imports: Vec::new(),
             thumbs: thumbs::Thumbs::with_activity(activity),
             histograms: Default::default(),
+            levels_tabs: Default::default(),
             layer_panel: layer_panel::LayerPanel::default(),
             bake_map_thumbnails: bake_mode::MapThumbnails::default(),
             live_preview: bake_mode::LivePreview::default(),
@@ -696,6 +713,10 @@ impl TextureCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             save_job: None,
             #[cfg(not(target_arch = "wasm32"))]
+            load_job: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            stopping_load: None,
+            #[cfg(not(target_arch = "wasm32"))]
             saving_for_prompt: false,
             #[cfg(not(target_arch = "wasm32"))]
             quit_after_stroke: None,
@@ -728,7 +749,7 @@ impl TextureCraftApp {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // The first window of the process fixes it; a new folder applies on restart
+            // The first window fixes the data folder until restart
             let _ = DATA_FOLDER.set(data_folder(&app.ui.prefs.data_folder));
             app.samples_folder = user_dir(sample_project::SAMPLES_FOLDER);
             app.session.autosave_dir = Some(user_dir(autosave_name::AUTOSAVE_DIR));
@@ -762,8 +783,25 @@ impl TextureCraftApp {
         app
     }
 
+    /// Discard work and previews owned by the previous project, even if the camera poses match.
+    fn project_replaced(&mut self) {
+        self.camera_glide = None;
+        self.pbr_import = None;
+        self.resize = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.link_imports.clear();
+        self.link_cooks.clear();
+        self.layer_panel = Default::default();
+    }
+
     /// Run an engine command, reporting errors as toasts. Returns the result on success.
     pub fn run(&mut self, id: &str, params: Value) -> Option<Value> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.loading() {
+            self.toast(i18n::tr("A project is loading"), true);
+            return None;
+        }
+
         self.ui.prefs.apply_resource_limits();
         #[cfg(not(target_arch = "wasm32"))]
         if id == "material.load"
@@ -792,14 +830,8 @@ impl TextureCraftApp {
                     self.thumbs.forget_saved_files();
                 }
 
-                // Pending work and thumbnail snapshots belong to the old project
                 if matches!(id, "file.open" | "file.new" | "file.close" | "project.new" | "project.sample") {
-                    self.pbr_import = None;
-                    self.resize = None;
-                    #[cfg(not(target_arch = "wasm32"))]
-                    self.link_imports.clear();
-                    self.link_cooks.clear();
-                    self.layer_panel = Default::default();
+                    self.project_replaced();
                 }
 
                 // Schedule the reset only when Painting or Baking draws a 2D view
@@ -870,7 +902,7 @@ impl TextureCraftApp {
         const NOTICE_SECONDS: f64 = 3.0;
         let until = self.last_time + if error { ERROR_SECONDS } else { NOTICE_SECONDS };
 
-        self.toasts.push(Toast { text: text.into(), error, until, show_log: false, action: None, announce: false });
+        self.toasts.push(Toast { text: text.into(), error, until, show_log: false, action: None, announce: false, scene_warnings: Vec::new() });
     }
 
     fn announce_latest_toast(&mut self) {
@@ -882,7 +914,39 @@ impl TextureCraftApp {
     /// An error toast that stays until the user dismisses it (for a problem that persists and
     /// is reported once, like a texture set the GPU could not hold).
     pub fn toast_sticky(&mut self, text: impl Into<String>) {
-        self.toasts.push(Toast { text: text.into(), error: true, until: f64::INFINITY, show_log: false, action: None, announce: false });
+        self.toasts.push(Toast {
+            text: text.into(),
+            error: true,
+            until: f64::INFINITY,
+            show_log: false,
+            action: None,
+            announce: false,
+            scene_warnings: Vec::new(),
+        });
+    }
+
+    /// Each successful import or reload installs a fresh log, even for the same project
+    fn report_scene_warnings(&mut self) {
+        if self.scene_log_id == Some(self.session.log_id) {
+            return;
+        }
+
+        self.scene_log_id = Some(self.session.log_id);
+        self.toasts.retain(|toast| toast.scene_warnings.is_empty());
+        let scene_warnings: Vec<_> = self.session.log.iter().filter(|entry| entry.source == texturecraft_engine::log::USD_SOURCE).cloned().collect();
+        if scene_warnings.is_empty() {
+            return;
+        }
+
+        // Bound layout work for long names and large scenes
+        const MAX_NOTICE_CHARS: usize = 1200;
+        let mut details = scene_warnings.iter().flat_map(|entry| "\n• ".chars().chain(entry.message.chars()));
+        let mut text = i18n::tr("Some USD content could not be loaded").to_string();
+        text.extend(details.by_ref().take(MAX_NOTICE_CHARS));
+        if details.next().is_some() {
+            text.push('…');
+        }
+        self.toasts.push(Toast { text, error: true, until: f64::INFINITY, show_log: true, action: None, announce: true, scene_warnings });
     }
 
     /// Bake texture sets in the background, one after another; invalid set indices show an error without starting anything
@@ -1619,7 +1683,7 @@ impl eframe::App for TextureCraftApp {
         }
         shelf_updates::tick(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
-        if !self.paint_release.blocks_project_requests() {
+        if !self.paint_release.blocks_project_requests() && !self.loading() {
             self.run_file_dialog_answers();
         }
         web_files::poll(self);
@@ -1646,6 +1710,7 @@ impl eframe::App for TextureCraftApp {
         }
 
         self.properties_scroll.sync(&self.session);
+        self.levels_tabs.sync(&self.session);
 
         // The library shelf rescans when the window comes back (MaterialCraft may have sent a material)
         let focused = ctx.input(|input| input.viewport().focused).unwrap_or(true);
@@ -1667,6 +1732,18 @@ impl eframe::App for TextureCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.poll_save(ctx);
+
+            // Cancel before polling so the close decision sees the original project
+            if self.loading()
+                && (crate::framework::take_window_cancel(ctx)
+                    || ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                    || ctx.input(|input| input.viewport().close_requested()))
+            {
+                self.cancel_load();
+                ctx.request_repaint();
+            }
+
+            self.poll_load(ctx);
             self.autosave(ctx, now);
             autosave_notice::poll(self);
         }
@@ -1733,13 +1810,25 @@ impl eframe::App for TextureCraftApp {
             self.ui.mode = state::Mode::Painting;
         }
 
-        let background_enabled = held_dialogs::HeldDialogs::input_layer(&ctx, &self.ui.windows).is_none();
-        // Keep the dialog host interactive while background controls wait
-        ui.add_enabled_ui(background_enabled, |ui| {
+        #[cfg(not(target_arch = "wasm32"))]
+        let loading = self.loading();
+        #[cfg(target_arch = "wasm32")]
+        let loading = false;
+        let dialog_holds_input = !loading && held_dialogs::HeldDialogs::input_layer(&ctx, &self.ui.windows).is_some();
+
+        ui.add_enabled_ui(!dialog_holds_input, |ui| {
+            if loading {
+                // Keep Cancel reachable while the document and its controls wait
+                toolbar::status_bar(self, ui);
+                ui.disable();
+            }
+
             if !self.ui.hide_ui {
                 titlebar::show(self, ui);
                 banner(self, ui);
-                toolbar::status_bar(self, ui);
+                if !loading {
+                    toolbar::status_bar(self, ui);
+                }
                 toolbar::tool_shelf(self, ui);
                 self.ui.sync_mode_dock();
                 if self.ui.mode != state::Mode::Baking && self.ui.toolbar_docks {
@@ -1788,6 +1877,7 @@ impl eframe::App for TextureCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         updates_ui::show(self, &ctx);
         self.framework_dialogs.run(ui);
+        self.report_scene_warnings();
         toasts(self, &ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.file_dialogs.show_pending(frame);
@@ -1812,7 +1902,9 @@ impl eframe::App for TextureCraftApp {
         if self.paint_release.replay_has_more_input() && !ctx.will_discard() {
             control::poll(self, &ctx);
             #[cfg(not(target_arch = "wasm32"))]
-            self.run_file_dialog_answers();
+            if !self.loading() {
+                self.run_file_dialog_answers();
+            }
         }
 
         // A device lost while this frame ran: the host restarts before the frame is painted
@@ -2017,7 +2109,10 @@ fn toasts(app: &mut TextureCraftApp, ctx: &egui::Context) {
     });
 
     if let Some(i) = dismissed.filter(|i| *i < app.toasts.len()) {
-        app.toasts.remove(i);
+        let toast = app.toasts.remove(i);
+        if show_log && !toast.scene_warnings.is_empty() && !app.session.log.iter().any(|entry| entry.source == texturecraft_engine::log::USD_SOURCE) {
+            app.session.log.extend(toast.scene_warnings);
+        }
     }
 
     if show_log {
