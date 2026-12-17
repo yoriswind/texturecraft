@@ -4878,6 +4878,7 @@ fn evaluate_tiles<T: Copy + Default + Send + Sync>(
     }
 
     let channels = evaluation_channels(inp, set.channel_list());
+    let (neighbourhood_fields, spatial_adjustments) = neighbourhood_requirements(inp, &set.stack);
     if !blocks.is_empty() && channels.contains(&Channel::BaseColor) && uses_environment(inp.project, &set.stack, 0) {
         inp.environment();
     }
@@ -4885,7 +4886,7 @@ fn evaluate_tiles<T: Copy + Default + Send + Sync>(
     let hot = split.as_deref().and_then(<[Level]>::last);
 
     // A stroke preview is absent from StackKey, so it disables field retention
-    let retain_fields = below.is_some() && inp.preview.is_none() && has_neighbourhood(inp, &set.stack);
+    let retain_fields = below.is_some() && inp.preview.is_none() && neighbourhood_fields;
     let key = if retain_fields { StackKey::new(inp.project, inp.pixels, inp.baked, inp.images, inp.ts, &set.stack).map(Arc::new) } else { None };
     let size = (inp.gbuf.width, inp.gbuf.height);
 
@@ -4921,7 +4922,7 @@ fn evaluate_tiles<T: Copy + Default + Send + Sync>(
                 // Filter the current and following tiles as one run
                 let planned_tiles: Vec<(u32, u32)> = block.iter().chain(&ahead).copied().collect();
                 let uncached_planned_tiles: Vec<(u32, u32)> = planned_tiles.iter().copied().filter(uncached).collect();
-                let fields = Arc::new(block_fields(inp, &channels, &set.stack, split.as_deref(), &uncached_planned_tiles, &planned_tiles));
+                let fields = Arc::new(block_fields(inp, &channels, &set.stack, split.as_deref(), &uncached_planned_tiles, &planned_tiles, spatial_adjustments));
                 let hot_tiles: std::collections::BTreeSet<(u32, u32)> = planned_tiles.iter().copied().collect();
                 let stack_tiles = if hot.is_some() && uncached_planned_tiles.len() < planned_tiles.len() {
                     uncached_planned_tiles.into_iter().collect()
@@ -4933,7 +4934,7 @@ fn evaluate_tiles<T: Copy + Default + Send + Sync>(
                 }
                 fields
             }
-            _ => Arc::new(block_fields(inp, &channels, &set.stack, split.as_deref(), &fresh, block)),
+            _ => Arc::new(block_fields(inp, &channels, &set.stack, split.as_deref(), &fresh, block, spatial_adjustments)),
         };
 
         let quota = match below.as_deref() {
@@ -4982,14 +4983,17 @@ fn uses_environment(project: &Project, stack: &[LayerId], depth: usize) -> bool 
     })
 }
 
-/// Whether a layer drawn by `stack` has a neighbourhood filter in its mask or content effects.
-fn has_neighbourhood(inp: &EvaluationInputs, stack: &[LayerId]) -> bool {
+/// Whether the stack needs neighbourhood fields and full-root adjustment inputs.
+fn neighbourhood_requirements(inp: &EvaluationInputs, stack: &[LayerId]) -> (bool, bool) {
     let working_width = inp.gbuf.width;
     let mut order = Vec::new();
     draw_order(inp, stack, 0, DrawPlacement::default(), false, &mut order);
-    order.into_iter().any(|(id, _)| {
+    order.into_iter().fold((false, false), |(fields, adjustment), (id, _)| {
         let masked = layer_mask(inp.project, id).is_some_and(|mask| mask.enabled && neighbourhood(&mask.effects, working_width).is_some());
-        masked || inp.project.content_layer(id).is_some_and(|layer| !layer.is_group() && neighbourhood(&layer.content_effects, working_width).is_some())
+        let layer = inp.project.content_layer(id);
+        let content = layer.is_some_and(|layer| !layer.is_group() && neighbourhood(&layer.content_effects, working_width).is_some());
+        let spatial = layer.is_some_and(|layer| matches!(layer.kind, LayerKind::Adjustment) && neighbourhood(&layer.content_effects, inp.tile_res()).is_some());
+        (fields || masked || content, adjustment || spatial)
     })
 }
 
@@ -5002,16 +5006,11 @@ fn block_fields(
     split: Option<&[Level]>,
     fresh: &[(u32, u32)],
     tiles: &[(u32, u32)],
+    spatial_adjustments: bool,
 ) -> Fields {
     // Adjustment inputs depend on the full stack surrounding each draw, including
     // ancestors and earlier instances. An isolated hot subtree lacks that prefix.
-    if inp
-        .project
-        .render_tree(stack)
-        .iter()
-        .filter_map(|id| inp.project.layers.get(id))
-        .any(|layer| matches!(layer.kind, LayerKind::Adjustment) && neighbourhood(&layer.content_effects, inp.tile_res()).is_some())
-    {
+    if spatial_adjustments {
         return fields_of(inp, channels, (stack, ContentsOffset::NONE), tiles);
     }
     let hot = split.and_then(|levels| levels.last().zip(level_offsets(inp.project, levels).last().copied()));

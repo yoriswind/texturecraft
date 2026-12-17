@@ -211,6 +211,14 @@ impl LayerKind {
 }
 
 impl Layer {
+    /// Check the effect constraints of an adjustment layer.
+    pub fn validate_adjustment(&self) -> crate::Result<()> {
+        if matches!(self.kind, LayerKind::Adjustment) && !EffectKind::valid_adjustment_stack(self.content_effects.iter().map(|effect| &effect.kind)) {
+            return Err(crate::CoreError::Invalid("adjustment layers support inversion and one bounded non-wrapped blur".into()));
+        }
+        Ok(())
+    }
+
     /// A layer with every channel of `channels` enabled at Normal/100%.
     pub fn new(id: LayerId, name: impl Into<String>, kind: LayerKind, channels: &[Channel]) -> Layer {
         Layer {

@@ -115,7 +115,9 @@ fn paste(session: &mut Session, params: &Value) -> Result<Value> {
         };
         let index = selected.and_then(|selected| stack.iter().position(|effect| effect.id == selected)).map_or(stack.len(), |position| position + 1);
         stack.insert(index, texturecraft_core::Effect { id: pasted, ..effect.clone() });
-        session.doc.project.validate_adjustments()?;
+        if content {
+            session.doc.project.layer(owner)?.validate_adjustment()?;
+        }
 
         // Painted pixels come along, resampled to the set's size (a mask's paint stays a mask's)
         if let Some(image) = copied.pixels.masks.get(&copied_id).filter(|_| !content) {

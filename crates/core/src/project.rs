@@ -963,12 +963,7 @@ impl Project {
 
     /// Check adjustment effect types and the number of spatial stages.
     pub fn validate_adjustments(&self) -> Result<()> {
-        if self.layers.values().any(|layer| {
-            matches!(layer.kind, LayerKind::Adjustment) && !crate::EffectKind::valid_adjustment_stack(layer.content_effects.iter().map(|effect| &effect.kind))
-        }) {
-            return Err(CoreError::Invalid("adjustment layers support inversion and one bounded non-wrapped blur".into()));
-        }
-        Ok(())
+        self.layers.values().try_for_each(Layer::validate_adjustment)
     }
 
     /// Check structural invariants (ids exist, no layer appears twice). Used after loading.

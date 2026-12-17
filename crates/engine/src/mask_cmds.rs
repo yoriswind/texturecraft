@@ -342,7 +342,9 @@ fn push_effect_in(
         } else {
             layer.content_effects.push(effect);
         }
-        s.doc.project.validate_adjustments()?;
+        if content {
+            s.doc.project.layer(id)?.validate_adjustment()?;
+        }
         s.target = StackTarget::Effect(new_effect);
         Ok(new_effect)
     })?;
@@ -1168,6 +1170,7 @@ pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value> {
         Some(kind) => swapped_generator_kind(session, effect, kind)?,
         None => None,
     };
+    let owner = current_effect.map(|(owner, _)| owner);
     let mesh = session.mesh.clone();
     session.edit("Edit effect", |session| {
         let edited = session.doc.project.effect_mut(effect).ok_or_else(|| bad(CMD, format!("no effect {}", effect.0)))?;
@@ -1296,7 +1299,9 @@ pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value> {
             _ => {}
         }
 
-        session.doc.project.validate_adjustments()?;
+        if !on_mask && let Some(owner) = owner {
+            session.doc.project.layer(owner)?.validate_adjustment()?;
+        }
         Ok(())
     })?;
 
@@ -1438,6 +1443,7 @@ fn stack_of(project: &mut Project, eid: LayerId) -> Option<(&mut Vec<Effect>, us
 fn duplicate_effect(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "effect.duplicate";
     let eid = effect_id(s, p, CMD)?;
+    let owner = s.doc.project.effect(eid).map(|(owner, _)| owner).ok_or_else(|| bad(CMD, "effect has no owner"))?;
     let new = s.edit("Duplicate effect", |s| {
         let new = s.doc.project.alloc_id();
         let (list, i) = stack_of(&mut s.doc.project, eid).ok_or_else(|| bad(CMD, format!("no effect {}", eid.0)))?;
@@ -1445,7 +1451,7 @@ fn duplicate_effect(s: &mut Session, p: &Value) -> Result<Value> {
         e.id = new;
         e.name = format!("{} copy", e.name);
         list.insert(i + 1, e);
-        s.doc.project.validate_adjustments()?;
+        s.doc.project.layer(owner)?.validate_adjustment()?;
         // Painted effects keep their pixels (copy-on-write tiles: cheap).
         let px = &mut s.doc.pixels;
         if let Some(img) = px.masks.get(&eid).cloned() {
@@ -1473,7 +1479,6 @@ fn move_effect(s: &mut Session, p: &Value) -> Result<Value> {
         let e = list.remove(i);
         let to = usize::try_from(index).unwrap_or(usize::MAX).min(list.len());
         list.insert(to, e);
-        s.doc.project.validate_adjustments()?;
         Ok(())
     })?;
     Ok(Value::Null)
