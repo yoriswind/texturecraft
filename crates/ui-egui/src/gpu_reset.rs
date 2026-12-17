@@ -205,9 +205,9 @@ mod tests {
         std::fs::read_dir(folder).unwrap().flatten().filter(|entry| entry.path().extension().is_some_and(|extension| extension == "tcraft")).count()
     }
 
-    fn check_autosave_filter_blends(saved: bool) {
+    fn check_autosave_format_checkpoints(saved: bool) {
         use serde_json::json;
-        use texturecraft_engine::core::project::FILTER_BLEND_VERSION;
+        use texturecraft_engine::core::project::{FILTER_BLEND_VERSION, PARALLAX_CONTROLS_VERSION};
         use texturecraft_engine::formats::load_project;
 
         let folder = tempfile::tempdir().unwrap();
@@ -233,27 +233,43 @@ mod tests {
         assert_ne!(earlier, current);
         assert_eq!(std::fs::read(&earlier).unwrap(), checkpoint);
         assert!(load_project(&earlier).unwrap().project.format_version < FILTER_BLEND_VERSION);
-        assert!(load_project(&current).unwrap().project.format_version >= FILTER_BLEND_VERSION);
+        assert_eq!(load_project(&current).unwrap().project.format_version, FILTER_BLEND_VERSION);
+        let filter_checkpoint = std::fs::read(&current).unwrap();
+        app.run("shader.setParallax", json!({"parallax": true, "parallaxSamples": 24})).unwrap();
+        let parallax = save(&mut app);
+        assert_ne!(parallax, earlier);
+        assert_ne!(parallax, current);
+        assert_eq!(std::fs::read(&earlier).unwrap(), checkpoint);
+        assert_eq!(std::fs::read(&current).unwrap(), filter_checkpoint);
+        let recovered = load_project(&parallax).unwrap().project;
+        assert_eq!(recovered.format_version, PARALLAX_CONTROLS_VERSION);
+        assert!(recovered.display.parallax);
+        assert_eq!(recovered.display.parallax_samples, Some(24));
+
         let run = app.session_marker.as_ref().unwrap().id();
         let copies = texturecraft_engine::autosave_cmds::recovery_copies(&autosave, &[run].into()).unwrap();
-        assert_eq!(copies.len(), 2);
+        assert_eq!(copies.len(), 3);
         assert!(copies.iter().all(|copy| copy.saved_project == app.session.path));
 
+        app.session.undo().unwrap();
+        assert_eq!(save(&mut app), current);
         app.session.undo().unwrap();
         assert_eq!(save(&mut app), earlier);
         app.session.redo().unwrap();
         assert_eq!(save(&mut app), current);
-        assert_eq!(saved_projects(&autosave), 2);
+        app.session.redo().unwrap();
+        assert_eq!(save(&mut app), parallax);
+        assert_eq!(saved_projects(&autosave), 3);
     }
 
     #[test]
-    fn autosave_filter_blends_keep_the_unsaved_projects_earlier_checkpoint() {
-        check_autosave_filter_blends(false);
+    fn unsaved_recovery_keeps_pre_filter_and_pre_parallax_checkpoints() {
+        check_autosave_format_checkpoints(false);
     }
 
     #[test]
-    fn autosave_filter_blends_keep_the_saved_projects_earlier_checkpoint() {
-        check_autosave_filter_blends(true);
+    fn saved_recovery_keeps_pre_filter_and_pre_parallax_checkpoints() {
+        check_autosave_format_checkpoints(true);
     }
 
     #[test]

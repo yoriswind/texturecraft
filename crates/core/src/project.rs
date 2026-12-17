@@ -13,7 +13,10 @@ pub use crate::env_alignment::EnvAlignment;
 pub use crate::shadow_mode::ShadowMode;
 
 /// Latest project file format that TextureCraft can read.
-pub const FORMAT_VERSION: u32 = FILTER_BLEND_VERSION;
+pub const FORMAT_VERSION: u32 = PARALLAX_CONTROLS_VERSION;
+
+/// Prospective format for the private composition after filter blending. Allocate on actual landing.
+pub const PARALLAX_CONTROLS_VERSION: u32 = FILTER_BLEND_VERSION + 1;
 
 /// First format that blends filter results on content and masks
 pub const FILTER_BLEND_VERSION: u32 = 5;
@@ -691,6 +694,9 @@ impl Project {
 
     /// The on-disk version needed for the project's authored features and loaded floor.
     pub fn save_format_version(&self) -> u32 {
+        if self.display.parallax_strength.is_some() || self.display.parallax_samples.is_some() {
+            return self.format_version.max(PARALLAX_CONTROLS_VERSION);
+        }
         let uses_filter_blends = self.layers.values().any(|layer| {
             layer.content_effects.iter().chain(layer.mask.iter().flat_map(|mask| &mask.effects)).any(|effect| {
                 matches!(effect.kind, crate::EffectKind::Filter(_)) && (effect.blend != crate::BlendMode::Replace || !effect.channel_blends.is_empty())

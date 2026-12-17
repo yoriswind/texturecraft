@@ -141,6 +141,32 @@ fn legacy_filter_modes_keep_the_old_picture_and_new_blends_round_trip() {
 }
 
 #[test]
+fn authored_parallax_requires_its_format_without_upgrading_legacy_parallax() {
+    use texturecraft_core::project::{FILTER_BLEND_VERSION, PARALLAX_CONTROLS_VERSION};
+
+    for version in [TANGENT_BENT_NORMAL_VERSION, REBUILT_MESH_UVS_VERSION, FILTER_BLEND_VERSION] {
+        for (strength, samples) in [(Some(0.0), None), (None, Some(16))] {
+            let mut pf = sample().pf;
+            pf.project.format_version = version;
+            pf.project.display.parallax = true;
+            let legacy = load_project_bytes(&save_project_bytes(&pf).unwrap()).unwrap();
+            assert_same(&pf, &legacy);
+
+            pf.project.display.parallax_strength = strength;
+            pf.project.display.parallax_samples = samples;
+            let mut reopened = load_project_bytes(&save_project_bytes(&pf).unwrap()).unwrap();
+            pf.project.format_version = PARALLAX_CONTROLS_VERSION;
+            assert_same(&pf, &reopened);
+
+            reopened.project.display.parallax_strength = None;
+            reopened.project.display.parallax_samples = None;
+            let resaved = load_project_bytes(&save_project_bytes(&reopened).unwrap()).unwrap();
+            assert_same(&reopened, &resaved);
+        }
+    }
+}
+
+#[test]
 fn legacy_bakes_load_as_is_without_layout_conversion() {
     let mut sample = sample();
     sample.pf.project.format_version = 1;

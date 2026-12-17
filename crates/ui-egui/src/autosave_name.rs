@@ -10,7 +10,7 @@ use serde_json::Value;
 use texturecraft_engine::autosave_cmds::held_by_another_run;
 use texturecraft_engine::copy_claim::CopyClaim;
 use texturecraft_engine::core::PROJECT_EXT;
-use texturecraft_engine::core::project::FILTER_BLEND_VERSION;
+use texturecraft_engine::core::project::{FILTER_BLEND_VERSION, PARALLAX_CONTROLS_VERSION};
 use texturecraft_engine::formats::export::sanitize_library_stem;
 
 use crate::autosave_claim::AutosaveClaim;
@@ -30,6 +30,9 @@ const MAX_STEM_CHARS: usize = 170;
 
 /// The most names tried for a saved project's copy while other runs hold the earlier ones
 const MAX_COPY_NAMES: u32 = 64;
+
+/// Keep separate checkpoints for the original files, filter blends and authored parallax.
+pub(super) const FORMAT_SLOTS: usize = 3;
 
 impl TextureCraftApp {
     /// Detach a recovered project because the original can overwrite its autosave copy.
@@ -69,15 +72,15 @@ impl TextureCraftApp {
         self.autosave_destination(folder, self.session.doc.project.save_format_version()).map(|(path, _)| path)
     }
 
-    /// Keep a checkpoint older readers can open when a filter blend first needs format 5
+    /// Keep each checkpoint available to readers that support its format.
     pub(crate) fn autosave_destination(&mut self, folder: &Path, version: u32) -> io::Result<(PathBuf, Option<Arc<CopyClaim>>)> {
         if let Err(error) = self.ensure_session_marker(folder) {
             log::warn!("could not mark this session for recovery: {error}");
         }
 
         self.release_changed_autosave_claim();
-        let filter_blends = version >= FILTER_BLEND_VERSION;
-        let slot = usize::from(filter_blends);
+        let format_slot = if version >= PARALLAX_CONTROLS_VERSION { 2 } else { u8::from(version >= FILTER_BLEND_VERSION) };
+        let slot = usize::from(format_slot);
         if let Some(claim) = &self.autosave_claims[slot]
             && claim.lock.path().parent() == Some(folder)
         {
@@ -92,7 +95,7 @@ impl TextureCraftApp {
                 return Ok((folder.join(name), None));
             }
 
-            let name = file_name(&self.session.doc.project.name, new_suffix(project, filter_blends));
+            let name = file_name(&self.session.doc.project.name, new_suffix(project, format_slot));
             let path = folder.join(&name);
             self.unsaved_autosave_files[slot] = Some((project, name));
             return Ok((path, None));
@@ -103,16 +106,16 @@ impl TextureCraftApp {
         let key = saved_path.as_os_str().as_encoded_bytes();
         let own = self.session_marker.as_ref().map(|marker| marker.id());
 
-        // Keep the old range intact, including every fallback for simultaneous runs
-        let first = if filter_blends { MAX_COPY_NAMES } else { 0 };
+        // Preserve the full claim range for each older format and concurrent runs.
+        let first = u32::from(format_slot) * MAX_COPY_NAMES;
         let suffixes = (first..first + MAX_COPY_NAMES)
             .map(|attempt| copy_suffix(key, attempt))
-            .chain(std::iter::once_with(|| new_suffix(self.session.project_id, filter_blends)));
+            .chain(std::iter::once_with(|| new_suffix(self.session.project_id, format_slot)));
 
         let mut claim_error = None;
         for (attempt, suffix) in suffixes.enumerate() {
             let copy = folder.join(file_name(&stem, suffix));
-            let legacy_project = (!filter_blends && attempt == 0).then_some(saved_path.as_path());
+            let legacy_project = (format_slot == 0 && attempt == 0).then_some(saved_path.as_path());
 
             // Hold the name before checking which run wrote the copy
             match CopyClaim::take(&copy) {
@@ -236,13 +239,13 @@ fn copy_suffix(key: &[u8], attempt: u32) -> u64 {
 
 /// A suffix for the unsaved project `project`: from this process and the moment, so another instance or a later run
 /// takes a different one
-fn new_suffix(project: u64, filter_blends: bool) -> u64 {
+fn new_suffix(project: u64, format_slot: u8) -> u64 {
     let now = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
     let mut seed = Vec::new();
     seed.extend_from_slice(&std::process::id().to_le_bytes());
     seed.extend_from_slice(&now.to_le_bytes());
     seed.extend_from_slice(&project.to_le_bytes());
-    seed.push(u8::from(filter_blends));
+    seed.push(format_slot);
     hash(&seed)
 }
 
