@@ -303,7 +303,7 @@ fn advanced_settings(app: &mut TextureCraftApp, ui: &mut Ui) {
                 ask_baked_map_files(app);
             }
         });
-        physical_size(ui, "np_physical_size", true, &mut new_project.unit_scale);
+        physical_size(ui, "np_physical_size", true, &mut app.ui.new_project.unit_scale);
         color_management(ui, "np_color_management", &mut app.ui.new_project.color_management);
     });
 }

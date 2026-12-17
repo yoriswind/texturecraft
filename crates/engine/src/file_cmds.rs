@@ -1676,6 +1676,12 @@ def Mesh "Triangle" {
 
     #[test]
     fn unitless_mesh_replacement_keeps_the_override_and_invalid_updates_are_atomic() {
+        let reopened_obj_width = |session: &Session| {
+            let bytes = session.mesh_obj_bytes().unwrap();
+            let mesh = texturecraft_formats::import_mesh_bytes("out.obj", &bytes).unwrap().mesh;
+            let (lo, hi) = mesh.bounds();
+            hi.x - lo.x
+        };
         let obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n";
         let mut session = Session::from_mesh_bytes("initial.obj", obj, 128, "Initial").unwrap();
         let update = |value| json!({"meshUnitCentimeters": value});
@@ -1706,13 +1712,6 @@ def Mesh "Triangle" {
         assert_eq!(session.doc.project.mesh_unit_centimeters, Some(2.0));
         crate::execute(&mut session, "file.reimportMesh", &json!({"path": null, "meshUnitCentimeters": null})).unwrap();
         assert!((reopened_obj_width(&session) - 1.0).abs() < 1e-5, "clearing the override restores the source scale");
-    }
-
-    fn reopened_obj_width(session: &Session) -> f32 {
-        let bytes = session.mesh_obj_bytes().unwrap();
-        let mesh = texturecraft_formats::import_mesh_bytes("out.obj", &bytes).unwrap().mesh;
-        let (lo, hi) = mesh.bounds();
-        hi.x - lo.x
     }
 
     #[test]
