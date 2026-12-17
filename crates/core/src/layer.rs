@@ -2927,7 +2927,7 @@ mod tests {
     #[test]
     fn effect_targets_and_anchor_reads() {
         assert_eq!(EffectKind::Anchor.content_only(), None, "anchors go on content and masks");
-        assert_eq!(EffectKind::Generator(Generator::new(GeneratorKind::Dirt)).content_only(), Some(false));
+        assert_eq!(EffectKind::Generator(Generator::new(GeneratorKind::Dirt)).content_only(), None, "generators go on content and masks");
         assert_eq!(EffectKind::Filter(Filter::Invert).content_only(), None);
 
         let mut fill_layer = Layer::new(LayerId(1), "l", LayerKind::Paint, &[Channel::BaseColor]);

@@ -461,6 +461,9 @@ fn effects_copy_and_paste_between_layers_and_stacks() {
     // The default target remains the mask, including when content was selected.
     execute(&mut s, "layer.select", &json!({"layer": high})).unwrap();
     let generator = id(execute(&mut s, "effect.add.generator", &Value::Null).unwrap(), "effect");
+    let owner = s.doc.project.layer(LayerId(high)).unwrap();
+    assert!(owner.mask.as_ref().is_some_and(|mask| mask.effects.iter().any(|effect| effect.id == LayerId(generator))));
+    assert!(!owner.content_effects.iter().any(|effect| effect.id == LayerId(generator)));
     execute(&mut s, "effect.cut", &json!({"effect": generator})).unwrap();
 
     assert!(s.doc.project.effect(LayerId(generator)).is_none());
