@@ -129,6 +129,34 @@ pub fn working_mesh(source: &Mesh) -> Result<(Mesh, Vec<TileOwner>)> {
     Ok((working, owners))
 }
 
+/// Rebuild the generated slots only when every persisted owner matches the source.
+/// Slot numbering is deterministic and must agree with the stored set material indices.
+pub(crate) fn restore_working_mesh(source: &Mesh, project: &texturecraft_core::Project) -> Result<Mesh> {
+    let (working, owners) = working_mesh(source)?;
+    if project.texture_sets.len() != owners.len() {
+        return Err(EngineError::Other("Per-tile set count does not match the source mesh".into()));
+    }
+    for (slot, owner) in owners.iter().enumerate() {
+        let set = &project.texture_sets[slot];
+        let expected = texturecraft_core::project::SourceTile { material: owner.material, udim: owner.udim };
+        if set.material != slot || set.source_tile != Some(expected) || set.uv_tiles != [owner.udim] {
+            return Err(EngineError::Other("Per-tile set ownership does not match the source mesh".into()));
+        }
+    }
+    Ok(working)
+}
+
+/// Create a session from source geometry with one paint set per material and tile.
+/// This internal entry has no user-facing command until the archive floor is assigned.
+pub fn new_tile_session(name: &str, source: Mesh, mesh_ref: &str, resolution: u32) -> Result<crate::Session> {
+    let (working, owners) = working_mesh(&source)?;
+    let mut session = crate::Session::new_project_tiled(name, working, mesh_ref, None, resolution, Some(true))?;
+    for (set, owner) in session.doc.project.texture_sets.iter_mut().zip(owners) {
+        set.source_tile = Some(texturecraft_core::project::SourceTile { material: owner.material, udim: owner.udim });
+    }
+    crate::Session::new(session.doc, source, None)
+}
+
 /// Build the same packed geometry used by the session's set caches. The returned
 /// owners retain the original material identity for source-space export and reload.
 pub fn packed_working_mesh(source: &Mesh, resolution: u32) -> Result<(std::sync::Arc<Mesh>, texturecraft_core::Project, Vec<TileOwner>)> {
@@ -137,6 +165,7 @@ pub fn packed_working_mesh(source: &Mesh, resolution: u32) -> Result<(std::sync:
     for (slot, owner) in owners.iter().enumerate() {
         let mut set = texturecraft_core::TextureSet::new(working.materials[slot].clone(), slot, resolution);
         set.uv_tiles = vec![owner.udim];
+        set.source_tile = Some(texturecraft_core::project::SourceTile { material: owner.material, udim: owner.udim });
         project.texture_sets.push(set);
     }
     let mesh = crate::session::tiled_mesh(&std::sync::Arc::new(working), &project);
@@ -217,12 +246,27 @@ mod session_tests {
         };
         let (working, owners) = working_mesh(&source).unwrap();
         assert_eq!(working.submeshes.iter().map(|part| part.name.as_str()).collect::<Vec<_>>(), vec!["left", "middle", "right"]);
-        let mut session = crate::Session::new_project_tiled("Tiles", working, "fixture", None, 128, Some(true)).unwrap();
-        // This fixture exercises the real session cache and picking path while keeping the
-        // original source separate. Production save/reload needs a persisted ownership map.
-        session.source = std::sync::Arc::new(source.clone());
+        let mut session = new_tile_session("Tiles", source.clone(), "fixture", 128).unwrap();
         assert_eq!(session.source_mesh(), source);
         assert_eq!(owners.len(), 2);
+        let serialized = serde_json::to_value(&session.doc.project).unwrap();
+        let restored: texturecraft_core::Project = serde_json::from_value(serialized).unwrap();
+        let rebuilt = crate::Session::new(crate::session::Document { project: restored, ..session.doc.clone() }, source.clone(), None).unwrap();
+        assert_eq!(rebuilt.source_mesh(), source);
+        assert_eq!(rebuilt.mesh.as_ref(), session.mesh.as_ref());
+        assert!(texturecraft_formats::save_project_bytes(&session.project_file()).is_err());
+        session
+            .edit("Resize", |s| {
+                s.doc.project.texture_sets[1].resolution = 256;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session.doc.project.texture_sets[1].resolution, 256);
+        session.undo().unwrap();
+        assert_eq!(session.doc.project.texture_sets[1].resolution, 128);
+        session.redo().unwrap();
+        assert_eq!(session.doc.project.texture_sets[1].resolution, 256);
+        assert_eq!(session.source_mesh(), source);
         let viewport = Vec2::new(1280.0, 800.0);
         for (triangle, expected) in [(0, 0), (1, 0), (2, 1)] {
             let [a, b, c] = source.tri(triangle).unwrap();
@@ -233,5 +277,21 @@ mod session_tests {
             assert_eq!(hit.tri as usize, triangle);
             assert_eq!(session.texture_set_of_material(hit.material), Some(expected));
         }
+    }
+}
+
+#[cfg(test)]
+mod legacy_tests {
+    #[test]
+    fn absent_source_tile_keeps_material_wide_ownership() {
+        let set = texturecraft_core::TextureSet::new("Legacy", 3, 128);
+        let mut json = serde_json::to_value(set).unwrap();
+        assert!(json.get("source_tile").is_none());
+        let restored: texturecraft_core::TextureSet = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(restored.material, 3);
+        assert_eq!(restored.source_tile, None);
+        json.as_object_mut().unwrap().insert("source_tile".into(), serde_json::Value::Null);
+        let restored: texturecraft_core::TextureSet = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.source_tile, None);
     }
 }

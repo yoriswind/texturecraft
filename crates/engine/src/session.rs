@@ -713,7 +713,7 @@ impl Session {
         doc.bake_meshes.project_id = project_id;
 
         let source = Arc::new(mesh);
-        let mesh = tiled_mesh(&source, &doc.project);
+        let mesh = project_mesh(&source, &doc.project)?;
 
         let bvh = Bvh::new(&mesh);
         let mut camera = OrbitCamera { yaw: 0.6, pitch: 0.25, ..OrbitCamera::default() };
@@ -1207,7 +1207,7 @@ impl Session {
             .filter_map(|(index, set)| before.texture_sets.get(index).is_none_or(|old| !same_uv_layout(old, set)).then_some(index))
             .collect();
         let new_layout = !changed.is_empty() || before.texture_sets.len() != self.doc.project.texture_sets.len();
-        let mesh = if new_layout { tiled_mesh(&self.source, &self.doc.project) } else { self.mesh.clone() };
+        let mesh = if new_layout { project_mesh(&self.source, &self.doc.project)? } else { self.mesh.clone() };
 
         // Keep every previous cache until the entire restored layout fits
         let mut rebuilt = Vec::new();
@@ -2102,7 +2102,7 @@ pub(crate) fn detect_uv_tiles(mesh: &Mesh, m: usize, mode: Option<bool>, log: &m
 
 /// Whether the mesh can keep its packed UV coordinates after a texture set edit.
 pub(crate) fn same_uv_layout(before: &TextureSet, after: &TextureSet) -> bool {
-    if before.material != after.material || before.uv_tiles != after.uv_tiles {
+    if before.material != after.material || before.source_tile != after.source_tile || before.uv_tiles != after.uv_tiles {
         return false;
     }
 
@@ -2119,8 +2119,17 @@ pub(crate) fn next_mesh_id() -> u64 {
     NEXT_MESH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// `source` with the UVs of each UV-tiled set's material mapped into its atlas (shared when no
-/// set is UV-tiled).
+/// Reconstruct generated material slots from the original source before packing UVs.
+fn project_mesh(source: &Arc<Mesh>, project: &Project) -> Result<Arc<Mesh>> {
+    if project.texture_sets.iter().any(|set| set.source_tile.is_some()) {
+        let working = crate::tile_owners::restore_working_mesh(source, project)?;
+        Ok(tiled_mesh(&Arc::new(working), project))
+    } else {
+        Ok(tiled_mesh(source, project))
+    }
+}
+
+/// `source` with each UV-tiled material mapped into its atlas.
 pub(crate) fn tiled_mesh(source: &Arc<Mesh>, project: &Project) -> Arc<Mesh> {
     let tiled: Vec<_> = project.texture_sets.iter().filter_map(|ts| Some((ts, ts.tile_grid()?))).collect();
     if tiled.is_empty() {

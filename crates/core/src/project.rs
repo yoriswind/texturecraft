@@ -78,6 +78,13 @@ impl AoMixing {
     }
 }
 
+/// Original mesh material and UDIM painted by a generated working material slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SourceTile {
+    pub material: usize,
+    pub udim: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TextureSet {
     pub name: String,
@@ -85,6 +92,9 @@ pub struct TextureSet {
     pub description: String,
     /// Material index in the mesh this set paints.
     pub material: usize,
+    /// Optional source identity for a generated per-tile material slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_tile: Option<SourceTile>,
     /// Texels across: a power of two, 128..=8192 (the side of a square set)
     pub resolution: u32,
     /// Texels down when they differ from `resolution` (a power of two, 128..=8192); sets with per-tile resolutions stay square
@@ -216,6 +226,7 @@ impl TextureSet {
             name: name.into(),
             description: String::new(),
             material,
+            source_tile: None,
             resolution,
             resolution_height: None,
             channels: Channel::DEFAULT_SET.iter().map(|c| (*c, ChannelFormat::default_for(*c))).collect(),
