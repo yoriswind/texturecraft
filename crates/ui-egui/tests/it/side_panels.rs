@@ -298,7 +298,8 @@ fn shader_settings_show_the_reference_rows_and_the_shader_choice() {
         assert!(harness.query_all_by_label(label).next().is_some(), "{label}");
     }
     assert_eq!(harness.state().session.doc.project.display.ior, 1.5, "the reference's index of refraction");
-    assert!(says_not_available(&mut harness, "Enable anisotropy"));
+    let anisotropy = harness.get_all_by_label("Enable anisotropy").next().unwrap();
+    assert!(anisotropy.accesskit_node().is_disabled(), "shader-level anisotropy is unavailable; painted channels drive it");
 
     harness.get_by_role_and_label(Role::Button, "open-pbr").click();
     harness.run_steps(SETTLE_FRAMES);
