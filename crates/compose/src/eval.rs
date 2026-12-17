@@ -4373,6 +4373,15 @@ impl<'a, 'b> Texel<'a, 'b> {
                 Content::Group(children) if node.private_folder => {
                     // Evaluate authored contributions independently of the surrounding stack.
                     // The folder mask and opacity are applied only after its effects.
+                    // Ordinary group evaluation records child anchors in the
+                    // group's unmasked inner stack. The enclosing mask is
+                    // applied only when the group is mixed into its parent.
+                    if children.iter().any(|child| child.has_anchor) {
+                        let mut visible = *acc;
+                        if self.eval(children, &mut visible) {
+                            return true;
+                        }
+                    }
                     let (mut values, mut child_coverage) = self.folder_prefix(children);
                     // Each anchor sees the visible folder prefix over the real
                     // outer stack, including the folder mask and channel opacity.
@@ -7435,7 +7444,7 @@ soft {soft:?}"
                 {
                     return Err("unsupported folder effect");
                 }
-            } else if layer.content_effects.iter().any(|e| e.visible)
+            } else if layer.content_effects.iter().any(|e| e.visible && !matches!(e.kind, EffectKind::Anchor | EffectKind::Filter(Filter::Invert)))
                 || layer.mask.as_ref().is_some_and(|m| m.effects.iter().any(|e| e.visible && matches!(e.kind, EffectKind::Anchor)))
             {
                 return Err("unsupported child content effects");
@@ -7447,7 +7456,7 @@ soft {soft:?}"
                     }
                 }
                 LayerKind::Fill(fill) => {
-                    if fill.sources.values().any(|s| !matches!(s, Source::Uniform(_) | Source::Procedural { .. })) {
+                    if fill.sources.values().any(|s| !matches!(s, Source::Uniform(_) | Source::Procedural { .. } | Source::Anchor { .. })) {
                         return Err("unsupported child source");
                     }
                 }
@@ -7457,6 +7466,52 @@ soft {soft:?}"
             Ok(())
         }
         check(&f.project, folder, true, 0)?;
+        // The private child-anchor route currently admits direct siblings only,
+        // with each reader referring to an earlier child's content anchor.
+        let root = f.project.layers.get(&folder).ok_or("folder")?;
+        let has_spatial = root.content_effects.iter().any(|e| e.visible && matches!(e.kind, EffectKind::Filter(Filter::Blur { .. })));
+        fn nested_without_anchors(project: &Project, id: LayerId, depth: usize) -> bool {
+            if depth > texturecraft_core::project::MAX_DEPTH {
+                return false;
+            }
+            let Some(layer) = project.layers.get(&id) else { return false };
+            if layer.content_effects.iter().any(|e| e.visible) {
+                return false;
+            }
+            if let LayerKind::Fill(fill) = &layer.kind
+                && fill.sources.values().any(|s| matches!(s, Source::Anchor { .. }))
+            {
+                return false;
+            }
+            layer.children().iter().all(|child| nested_without_anchors(project, *child, depth + 1))
+        }
+        let mut available = std::collections::BTreeSet::new();
+        for child in root.children() {
+            let layer = f.project.layers.get(child).ok_or("child")?;
+            if layer.is_group() {
+                if !nested_without_anchors(&f.project, *child, 0) {
+                    return Err("nested private anchor scope unsupported");
+                }
+                continue;
+            }
+            if let LayerKind::Fill(fill) = &layer.kind {
+                for source in fill.sources.values() {
+                    if let Source::Anchor { anchor, .. } = source
+                        && (!available.contains(anchor) || has_spatial)
+                    {
+                        return Err("unsupported child anchor source");
+                    }
+                }
+            }
+            for effect in layer.content_effects.iter().filter(|e| e.visible) {
+                if matches!(effect.kind, EffectKind::Anchor) {
+                    if has_spatial {
+                        return Err("spatial child anchor unsupported");
+                    }
+                    available.insert(effect.id);
+                }
+            }
+        }
         let images = ImageStore::default();
         let inputs = inputs(f, &images, None);
         let projectors = ProjectorDepthCache::default();
@@ -7702,6 +7757,56 @@ soft {soft:?}"
             }
         }
         assert!(changed > 0 && unchanged > 0);
+    }
+
+    #[test]
+    fn private_folder_rejects_forward_child_anchor() -> Result<(), &'static str> {
+        let mut f = fixture();
+        let folder = f.project.alloc_id();
+        f.project.insert_layer(0, Layer::new(folder, "Folder", LayerKind::folder(), &[Channel::Roughness]), None, false).map_err(|_| "folder")?;
+        let anchor = f.project.alloc_id();
+        let reader = f.project.alloc_id();
+        let mut fill = Fill::default();
+        fill.sources.insert(Channel::Roughness, Source::Anchor { anchor, channel: Channel::Roughness, ramp: Vec::new() });
+        f.project.insert_layer(0, Layer::new(reader, "Reader", LayerKind::Fill(fill), &[Channel::Roughness]), Some(folder), true).map_err(|_| "reader")?;
+        let producer = f.project.alloc_id();
+        let mut layer = Layer::new(producer, "Producer", LayerKind::Paint, &[Channel::Roughness]);
+        layer.content_effects.push(Effect::new(anchor, EffectKind::Anchor));
+        f.project.insert_layer(0, layer, Some(folder), true).map_err(|_| "producer")?;
+        let effect = Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Invert));
+        f.project.layer_mut(folder).map_err(|_| "folder")?.content_effects.push(effect);
+        assert!(try_private_folder(&f, folder).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn private_folder_child_reader_uses_unmasked_inner_anchor() -> Result<(), &'static str> {
+        let mut f = fixture();
+        let folder = f.project.alloc_id();
+        let mut group = Layer::new(folder, "Folder", LayerKind::folder(), &[Channel::Roughness]);
+        group.channels.insert(Channel::Roughness, ChannelBlend { mode: BlendMode::Passthrough, opacity: 0.5 });
+        f.project.insert_layer(0, group, None, false).map_err(|_| "folder")?;
+        let child = f.project.alloc_id();
+        let mut fill = Fill::default();
+        fill.sources.insert(Channel::Roughness, Source::Uniform([0.2; 3]));
+        let mut layer = Layer::new(child, "Producer", LayerKind::Fill(fill), &[Channel::Roughness]);
+        layer.channels.insert(Channel::Roughness, ChannelBlend { mode: BlendMode::Normal, opacity: 0.5 });
+        let anchor = f.project.alloc_id();
+        layer.content_effects.push(Effect::new(anchor, EffectKind::Anchor));
+        layer.content_effects.push(Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Invert)));
+        f.project.insert_layer(0, layer, Some(folder), true).map_err(|_| "child")?;
+        let reader = f.project.alloc_id();
+        let mut fill = Fill::default();
+        fill.sources.insert(Channel::Roughness, Source::Anchor { anchor, channel: Channel::Roughness, ramp: Vec::new() });
+        f.project.insert_layer(0, Layer::new(reader, "Reader", LayerKind::Fill(fill), &[Channel::Roughness]), Some(folder), true).map_err(|_| "reader")?;
+        let effect = Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Invert));
+        f.project.layer_mut(folder).map_err(|_| "folder")?.content_effects.push(effect);
+        let result = try_private_folder(&f, folder)?;
+        // The inner anchor sees .2 at half coverage over the default .5,
+        // before the folder's half-opacity is applied.
+        let value = result.value(Channel::Roughness, 5, 5)[0];
+        assert!((value - 0.575).abs() < 0.002, "visible roughness {value}");
+        Ok(())
     }
 
     #[test]
