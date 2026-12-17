@@ -13,7 +13,7 @@ use texturecraft_engine::paint::SurfaceHit;
 use crate::TextureCraftApp;
 use crate::state::Mode;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct BakeDrag {
     owner: u64,
     pointer: Pos2,
