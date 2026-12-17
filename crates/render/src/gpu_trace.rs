@@ -1266,12 +1266,29 @@ mod tests {
         gpu_on(Headless::new())
     }
 
+    fn report_ground_fixture(case: &str, headless: Option<&Headless>) {
+        use std::io::Write;
+
+        // Write directly so CI can distinguish execution from a skipped fixture
+        // even on successful libtest runs with output capture enabled.
+        let mut log = std::io::stderr().lock();
+        if let Some(headless) = headless {
+            let info = headless.device.adapter_info();
+            let _ = writeln!(log, "Ground {case} passed on adapter={:?} backend={:?} driver={:?}", info.name, info.backend, info.driver);
+        } else {
+            let _ = writeln!(log, "Ground {case} skipped: no supported GPU adapter");
+        }
+    }
+
     #[test]
     fn gpu_ground_shadows_darken_both_backdrops_like_the_cpu() {
         use crate::trace::ground::Ground;
         use texturecraft_core::project::{DisplaySettings, GroundSettings};
 
-        let Some((mut h, mut gpu)) = gpu() else { return };
+        let Some((mut h, mut gpu)) = gpu() else {
+            report_ground_fixture("shadows", None);
+            return;
+        };
         let mut scene = sphere_scene(&mut h, crate::ibl::environment("Studio Soft", 32), &[(Channel::BaseColor, [0.6; 3])]);
         let (lo, hi) = scene.mesh.bounds();
         let mut cam = camera();
@@ -1305,6 +1322,7 @@ mod tests {
             assert!(cpu > 24 && gpu > 24, "ground shadow must be visible on both backdrops: CPU {cpu}, GPU {gpu}");
             assert!(cpu.abs_diff(gpu) < cpu / 2, "the area in shadow should agree: CPU {cpu}, GPU {gpu}");
         }
+        report_ground_fixture("shadows", Some(&h));
     }
 
     #[test]
@@ -1312,7 +1330,10 @@ mod tests {
         use crate::trace::ground::Ground;
         use texturecraft_core::project::{DisplaySettings, GroundSettings};
 
-        let Some((mut h, mut tracer)) = gpu() else { return };
+        let Some((mut h, mut tracer)) = gpu() else {
+            report_ground_fixture("reflection", None);
+            return;
+        };
         let mut scene = sphere_scene(&mut h, crate::ibl::environment("Studio Soft", 32), &[(Channel::BaseColor, [0.6; 3])]);
         let (lo, hi) = scene.mesh.bounds();
         let mut cam = camera();
@@ -1326,6 +1347,7 @@ mod tests {
         let reflected = pixels(&scene);
         let tint = |pixel: &[u8]| i16::from(pixel[0]) - i16::from(pixel[1]);
         assert!(before.as_chunks::<4>().0.iter().zip(reflected.as_chunks::<4>().0).any(|(off, on)| tint(on) - tint(off) > 24));
+        report_ground_fixture("reflection", Some(&h));
     }
 
     fn upload_post_effect_fixture(headless: &Headless, tracer: &mut GpuTracer, rows: impl Iterator<Item = [[f32; 4]; 4]>) {
