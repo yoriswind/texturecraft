@@ -655,7 +655,7 @@ fn copy_paste_flatten_and_resize_keep_the_look() {
     assert_eq!(s.doc.pixels.layer(pasted, Channel::BaseColor).unwrap().width(), 128);
     // Resizing resamples instead of clearing.
     execute(&mut s, "textureSet.resolution", &json!({"ts": 0, "resolution": 512})).unwrap();
-    assert_eq!(s.doc.pixels.layer(id, Channel::BaseColor).unwrap().width(), 512);
+    assert_eq!(s.doc.pixels.layer(flat, Channel::BaseColor).unwrap().width(), 512);
     s.update();
     let big = s.caches[0].composite.value(Channel::BaseColor, 2 * 9 * 5, 200);
     let small = before[5];
