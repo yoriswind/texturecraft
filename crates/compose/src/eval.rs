@@ -5005,7 +5005,13 @@ fn block_fields(
 ) -> Fields {
     // Adjustment inputs depend on the full stack surrounding each draw, including
     // ancestors and earlier instances. An isolated hot subtree lacks that prefix.
-    if inp.project.render_tree(stack).iter().filter_map(|id| inp.project.layers.get(id)).any(|layer| matches!(layer.kind, LayerKind::Adjustment)) {
+    if inp
+        .project
+        .render_tree(stack)
+        .iter()
+        .filter_map(|id| inp.project.layers.get(id))
+        .any(|layer| matches!(layer.kind, LayerKind::Adjustment) && neighbourhood(&layer.content_effects, inp.tile_res()).is_some())
+    {
         return fields_of(inp, channels, (stack, ContentsOffset::NONE), tiles);
     }
     let hot = split.and_then(|levels| levels.last().zip(level_offsets(inp.project, levels).last().copied()));
@@ -7366,13 +7372,16 @@ soft {soft:?}"
 
     #[test]
     fn adjustment_blur_reads_across_tiles_and_refreshes_after_lower_edits() {
+        const WIDTH: u32 = (BLOCK + 1) * TILE;
+        const HEIGHT: u32 = TILE;
+        const EDGE: u32 = BLOCK * TILE;
         let mut f = fixture();
-        f.project.texture_sets[0].resolution = 128;
-        f.gbuf = UvGBuffer::new(&f.mesh, 0, 128, 128);
+        f.project.texture_sets[0].set_size(WIDTH, HEIGHT);
+        f.gbuf = UvGBuffer::new(&f.mesh, 0, WIDTH, HEIGHT);
         fill_layer(&mut f.project, [0.0; 3], 0.2);
         let paint = f.project.alloc_id();
         f.project.insert_layer(0, Layer::new(paint, "Impulse", LayerKind::Paint, &[Channel::BaseColor]), None, false).unwrap();
-        f.pixels.layer_mut(paint, Channel::BaseColor, (128, 128)).set(63, 17, &[u16::MAX; 4]);
+        f.pixels.layer_mut(paint, Channel::BaseColor, (WIDTH, HEIGHT)).set(EDGE - 1, 17, &[u16::MAX; 4]);
         let group = f.project.alloc_id();
         let mut folder = Layer::new(group, "Folder", LayerKind::folder(), &[Channel::BaseColor]);
         folder.channels.get_mut(&Channel::BaseColor).unwrap().opacity = 0.5;
@@ -7383,26 +7392,30 @@ soft {soft:?}"
         content_fx(&mut f, adjustment, EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: false }));
         let top = f.project.alloc_id();
         f.project.insert_layer(0, Layer::new(top, "Upper", LayerKind::Paint, &[Channel::BaseColor]), None, false).unwrap();
-        f.pixels.layer_mut(top, Channel::BaseColor, (128, 128)).set(65, 17, &[u16::MAX, 0, 0, u16::MAX]);
+        f.pixels.layer_mut(top, Channel::BaseColor, (WIDTH, HEIGHT)).set(EDGE + 1, 17, &[u16::MAX, 0, 0, u16::MAX]);
 
         let render = |f: &Fixture, cache: &mut BelowCache| {
             let images = ImageStore::default();
-            let mut out = Composite::new(&f.project.texture_sets[0].channel_list(), 128);
-            composite_tiles_cached(&inputs(f, &images, None), &mut out, &all_tiles(128, 128), Some(cache));
+            let mut out = Composite::with_size(&f.project.texture_sets[0].channel_list(), WIDTH, HEIGHT);
+            composite_tiles_cached(&inputs(f, &images, None), &mut out, &all_tiles(WIDTH, HEIGHT), Some(cache));
             out
         };
         let mut cache = BelowCache::default();
         cache.set_hot(Some(paint));
         let cold = render(&f, &mut cache);
-        assert!(cold.value(Channel::BaseColor, 64, 17)[0] > 0.0, "blur reaches across the tile boundary");
-        assert!(close(cold.value(Channel::BaseColor, 65, 17), [1.0, 0.0, 0.0]), "upper paint is unaffected");
+        assert!(cold.value(Channel::BaseColor, EDGE, 17)[0] > 0.0, "blur reaches across the evaluator block boundary");
+        assert!(close(cold.value(Channel::BaseColor, EDGE + 1, 17), [1.0, 0.0, 0.0]), "upper paint is unaffected");
         f.project.layer_mut(adjustment).unwrap().mask.as_mut().unwrap().background = MaskBackground::Black;
         let masked = render(&f, &mut cache);
-        assert!(close(masked.value(Channel::BaseColor, 64, 17), [0.0; 3]), "the adjustment mask suppresses the blur");
+        assert!(close(masked.value(Channel::BaseColor, EDGE, 17), [0.0; 3]), "the adjustment mask suppresses the blur");
         f.project.layer_mut(adjustment).unwrap().mask.as_mut().unwrap().background = MaskBackground::White;
-        f.pixels.layer_mut(paint, Channel::BaseColor, (128, 128)).set(63, 17, &[0, 0, 0, u16::MAX]);
+        f.pixels.layer_mut(paint, Channel::BaseColor, (WIDTH, HEIGHT)).set(EDGE - 1, 17, &[0, 0, 0, u16::MAX]);
         let warm = render(&f, &mut cache);
-        assert!(close(warm.value(Channel::BaseColor, 64, 17), [0.0; 3]), "lower edits refresh the prefix");
+        assert!(close(warm.value(Channel::BaseColor, EDGE, 17), [0.0; 3]), "lower edits refresh the prefix");
+        let images = ImageStore::default();
+        let mut isolated = Composite::with_size(&f.project.texture_sets[0].channel_list(), WIDTH, HEIGHT);
+        composite_tiles_cached(&inputs(&f, &images, None), &mut isolated, &[(BLOCK, 0)], Some(&mut cache));
+        assert!(close(isolated.value(Channel::BaseColor, EDGE, 17), warm.value(Channel::BaseColor, EDGE, 17)));
     }
 
     #[test]

@@ -2340,6 +2340,17 @@ fn is_saved_compare_hardness(hardness: &f32) -> bool {
 }
 
 impl EffectKind {
+    /// Validate the complete adjustment stack, including its single spatial stage.
+    pub fn valid_adjustment_stack<'a>(effects: impl IntoIterator<Item = &'a EffectKind>) -> bool {
+        let mut blurs = 0;
+        effects.into_iter().all(|kind| {
+            if matches!(kind, Self::Filter(Filter::Blur { .. })) {
+                blurs += 1;
+            }
+            kind.supports_adjustment() && blurs <= 1
+        })
+    }
+
     /// Filters currently evaluated against the incoming adjustment material.
     pub fn supports_adjustment(&self) -> bool {
         matches!(self, Self::Filter(Filter::Invert | Filter::InvertOff))
@@ -2538,6 +2549,16 @@ impl Effect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adjustment_stack_rejects_a_second_blur_and_unsupported_filters() {
+        let invert = EffectKind::Filter(Filter::Invert);
+        let blur = EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: false });
+        let wrapped = EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: true });
+        assert!(EffectKind::valid_adjustment_stack([&invert, &blur, &invert]));
+        assert!(!EffectKind::valid_adjustment_stack([&blur, &blur]));
+        assert!(!EffectKind::valid_adjustment_stack([&wrapped]));
+    }
 
     #[test]
     fn a_decal_saved_without_symmetry_loads_unchanged_and_saves_without_it() {

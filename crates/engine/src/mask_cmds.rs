@@ -317,9 +317,6 @@ fn push_effect_in(
             (false, MaskOwner::Shared) => s.doc.project.mask_owner(id),
         };
         let layer = s.doc.project.layer_mut(id)?;
-        if content && matches!(layer.kind, texturecraft_core::LayerKind::Adjustment) && !kind.supports_adjustment() {
-            return Err(bad("effect.add", "adjustment layers currently support only point inversion"));
-        }
         let background = if matches!(kind, EffectKind::Generator(_) | EffectKind::Fill { .. } | EffectKind::ColorSelection(_)) {
             MaskBackground::Black
         } else {
@@ -345,6 +342,7 @@ fn push_effect_in(
         } else {
             layer.content_effects.push(effect);
         }
+        s.doc.project.validate_adjustments()?;
         s.target = StackTarget::Effect(new_effect);
         Ok(new_effect)
     })?;
@@ -1170,14 +1168,6 @@ pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value> {
         Some(kind) => swapped_generator_kind(session, effect, kind)?,
         None => None,
     };
-    if !on_mask
-        && current_effect
-            .is_some_and(|(owner, _)| session.doc.project.layer(owner).is_ok_and(|layer| matches!(layer.kind, texturecraft_core::LayerKind::Adjustment)))
-        && (swapped_generator.is_some() || swapped.as_ref().is_some_and(|(kind, _)| !kind.supports_adjustment()))
-    {
-        return Err(bad(CMD, "adjustment layers currently support only point inversion"));
-    }
-
     let mesh = session.mesh.clone();
     session.edit("Edit effect", |session| {
         let edited = session.doc.project.effect_mut(effect).ok_or_else(|| bad(CMD, format!("no effect {}", effect.0)))?;
@@ -1306,6 +1296,7 @@ pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value> {
             _ => {}
         }
 
+        session.doc.project.validate_adjustments()?;
         Ok(())
     })?;
 
@@ -1454,6 +1445,7 @@ fn duplicate_effect(s: &mut Session, p: &Value) -> Result<Value> {
         e.id = new;
         e.name = format!("{} copy", e.name);
         list.insert(i + 1, e);
+        s.doc.project.validate_adjustments()?;
         // Painted effects keep their pixels (copy-on-write tiles: cheap).
         let px = &mut s.doc.pixels;
         if let Some(img) = px.masks.get(&eid).cloned() {
@@ -1481,6 +1473,7 @@ fn move_effect(s: &mut Session, p: &Value) -> Result<Value> {
         let e = list.remove(i);
         let to = usize::try_from(index).unwrap_or(usize::MAX).min(list.len());
         list.insert(to, e);
+        s.doc.project.validate_adjustments()?;
         Ok(())
     })?;
     Ok(Value::Null)

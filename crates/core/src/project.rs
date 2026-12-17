@@ -961,19 +961,22 @@ impl Project {
         (1..).map(|n| format!("{base} {n}")).find(|n| !names.contains(n.as_str())).unwrap_or_else(|| base.to_string())
     }
 
+    /// Check adjustment effect types and the number of spatial stages.
+    pub fn validate_adjustments(&self) -> Result<()> {
+        if self.layers.values().any(|layer| {
+            matches!(layer.kind, LayerKind::Adjustment) && !crate::EffectKind::valid_adjustment_stack(layer.content_effects.iter().map(|effect| &effect.kind))
+        }) {
+            return Err(CoreError::Invalid("adjustment layers support inversion and one bounded non-wrapped blur".into()));
+        }
+        Ok(())
+    }
+
     /// Check structural invariants (ids exist, no layer appears twice). Used after loading.
     pub fn validate(&self) -> Result<()> {
         if self.format_version > FORMAT_VERSION {
             return Err(CoreError::Invalid(format!("project format {} is newer than this TextureCraft supports ({FORMAT_VERSION})", self.format_version)));
         }
-
-        if self.layers.values().any(|layer| {
-            matches!(layer.kind, LayerKind::Adjustment)
-                && (layer.content_effects.iter().any(|effect| !effect.kind.supports_adjustment())
-                    || layer.content_effects.iter().filter(|effect| matches!(effect.kind, crate::EffectKind::Filter(crate::Filter::Blur { .. }))).count() > 1)
-        }) {
-            return Err(CoreError::Invalid("adjustment layers support inversion and one bounded non-wrapped blur".into()));
-        }
+        self.validate_adjustments()?;
 
         if let Some(t) = self.texture_sets.iter().find(|t| !t.uv_tiles.is_empty() && (t.tile_grid().is_none() || !t.uv_tiles.is_sorted_by(|a, b| a < b))) {
             return Err(CoreError::Invalid(format!("texture set \"{}\" has invalid UV tiles {:?}", t.name, t.uv_tiles)));
