@@ -354,8 +354,9 @@ fn the_toolbar_path_list_hides_a_stored_path_and_undo_restores_it() {
     for at in [A, B, C] {
         click(&mut h, at);
     }
-    h.get_all_by_label("Apply").next().unwrap().click();
+    toolbar_click(&mut h, "Apply");
     h.run_steps(2);
+    assert!(h.state().session.tool.path.points.is_empty(), "Apply commits the draft before listing stored paths");
     let [(effect, 1)] = path_sublayers(&h)[..] else { panic!("expected one applied path") };
     let before = h.state().session.history_labels().len();
 
