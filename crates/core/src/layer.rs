@@ -214,7 +214,7 @@ impl Layer {
     /// Check the effect constraints of an adjustment layer.
     pub fn validate_adjustment(&self) -> crate::Result<()> {
         if matches!(self.kind, LayerKind::Adjustment) && !EffectKind::valid_adjustment_stack(self.content_effects.iter().map(|effect| &effect.kind)) {
-            return Err(crate::CoreError::Invalid("adjustment layers support inversion and one bounded non-wrapped blur".into()));
+            return Err(crate::CoreError::Invalid("adjustment layers support point corrections and one bounded non-wrapped blur".into()));
         }
         Ok(())
     }
@@ -2361,7 +2361,29 @@ impl EffectKind {
 
     /// Filters currently evaluated against the incoming adjustment material.
     pub fn supports_adjustment(&self) -> bool {
-        matches!(self, Self::Filter(Filter::Invert | Filter::InvertOff))
+        matches!(self, Self::Levels(_))
+            || matches!(
+                self,
+                Self::Filter(
+                    Filter::Invert
+                        | Filter::InvertOff
+                        | Filter::Hsl { .. }
+                        | Filter::Threshold { .. }
+                        | Filter::ContrastLuminosity { .. }
+                        | Filter::ColorCorrect { .. }
+                        | Filter::ColorBalance { .. }
+                        | Filter::GradientCurve { .. }
+                        | Filter::Smoothstep { .. }
+                        | Filter::HeightAdjust { .. }
+                        | Filter::Clamp { .. }
+                        | Filter::HistogramScan { .. }
+                        | Filter::HistogramRange { .. }
+                        | Filter::HistogramShift { .. }
+                        | Filter::Grayscale
+                        | Filter::NormalInvert
+                        | Filter::ReplaceColor { .. }
+                )
+            )
             || matches!(self, Self::Filter(Filter::Blur { radius, wrap: false }) if radius.is_finite() && *radius > 0.0 && *radius <= 8.0)
     }
 

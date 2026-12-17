@@ -4878,7 +4878,8 @@ fn evaluate_tiles<T: Copy + Default + Send + Sync>(
     }
 
     let channels = evaluation_channels(inp, set.channel_list());
-    let (neighbourhood_fields, spatial_adjustments) = neighbourhood_requirements(inp, &set.stack);
+    let (neighbourhood_fields, spatial_adjustments) =
+        if split.is_some() || (below.is_some() && inp.preview.is_none()) { neighbourhood_requirements(inp, &set.stack) } else { (false, false) };
     if !blocks.is_empty() && channels.contains(&Channel::BaseColor) && uses_environment(inp.project, &set.stack, 0) {
         inp.environment();
     }
@@ -7367,6 +7368,32 @@ soft {soft:?}"
         assert!(close(run(&f, None).value(Channel::BaseColor, 5, 5), [0.5; 3]));
         f.project.layer_mut(adjustment).unwrap().mask.as_mut().unwrap().background = MaskBackground::Black;
         assert!(close(run(&f, None).value(Channel::BaseColor, 5, 5), [1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn point_adjustments_remap_lower_channels_through_a_weighted_mask() {
+        use texturecraft_core::Levels;
+
+        let mut f = fixture();
+        let bottom = fill_layer(&mut f.project, [1.0, 0.0, 0.0], 0.2);
+        let adjustment = f.project.alloc_id();
+        let mut layer = Layer::new(adjustment, "Correction", LayerKind::Adjustment, &[Channel::BaseColor, Channel::Roughness]);
+        let mask_effect = f.project.alloc_id();
+        let mut mask = Mask::new(MaskBackground::White);
+        let mut invert = Effect::new(mask_effect, EffectKind::Filter(Filter::Invert));
+        invert.opacity = 0.5;
+        mask.effects.push(invert);
+        layer.mask = Some(mask);
+        f.project.insert_layer(0, layer, Some(bottom), false).unwrap();
+        content_fx(&mut f, adjustment, EffectKind::Filter(Filter::Hsl { hue: 1.0 / 3.0, saturation: 0.0, lightness: 0.0, perceptive: false }));
+        content_fx(&mut f, adjustment, EffectKind::Levels(Levels { out_low: 0.2, out_high: 0.8, ..Levels::default() }));
+        let out = run(&f, None);
+        assert!(close(out.value(Channel::BaseColor, 5, 5), [0.6, 0.4, 0.1]));
+        assert!(close(out.value(Channel::Roughness, 5, 5), [0.26; 3]));
+        fill_layer(&mut f.project, [0.0, 0.0, 1.0], 0.7);
+        let upper = run(&f, None);
+        assert!(close(upper.value(Channel::BaseColor, 5, 5), [0.0, 0.0, 1.0]));
+        assert!(close(upper.value(Channel::Roughness, 5, 5), [0.7; 3]));
     }
 
     #[test]
