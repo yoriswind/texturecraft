@@ -441,9 +441,7 @@ fn the_panes_list_the_reference_rows_and_grey_the_missing_ones() {
         let tops: Vec<f32> = rows.iter().map(|label| latest_node_with_label(&harness, label).rect().top()).collect();
         assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{rows:?} run top to bottom: {tops:?}");
     }
-    for label in ["3D Assets"] {
-        assert!(latest_node_with_label(&harness, label).accesskit_node().is_disabled(), "{label} is greyed");
-    }
+    assert!(latest_node_with_label(&harness, "3D Assets").accesskit_node().is_disabled(), "3D Assets is greyed");
     for label in ["All", "Favorites", "Flattened layers", "All libraries", "Project", "Starter assets", "Your assets", "System fonts", "User fonts"] {
         assert!(!latest_node_with_label(&harness, label).accesskit_node().is_disabled(), "{label} works");
     }
