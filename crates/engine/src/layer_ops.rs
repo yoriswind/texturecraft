@@ -83,6 +83,59 @@ pub(crate) fn fit(img: &TileImage, (w, h): (u32, u32), empty: &[u16]) -> TileIma
 /// `ts`, above `above` (or inside it when `inside`). Pixels are resampled to the target set's
 /// resolution. Returns the new id.
 pub(crate) fn copy_tree(src: &Document, id: LayerId, s: &mut Document, ts: usize, above: Option<LayerId>, inside: bool, depth: usize) -> Result<LayerId> {
+    let mut ids = std::collections::HashMap::new();
+    let mut layers = Vec::new();
+    let new = copy_tree_inner(src, id, s, (ts, above, inside, depth), &mut ids, &mut layers)?;
+    fn remap(source: &mut Source, ids: &std::collections::HashMap<LayerId, LayerId>) {
+        if let Source::Anchor { anchor, .. } = source
+            && let Some(new) = ids.get(anchor)
+        {
+            *anchor = *new;
+        }
+    }
+    for new in layers {
+        let layer = s.project.layer_mut(new)?;
+        if let LayerKind::Instance { source } = &mut layer.kind
+            && let Some(new) = ids.get(source)
+        {
+            *source = *new;
+        }
+        if let LayerKind::Fill(fill) = &mut layer.kind {
+            for source in fill.sources.values_mut() {
+                remap(source, &ids);
+            }
+        }
+        for effect in layer.mask.iter_mut().flat_map(|m| &mut m.effects).chain(&mut layer.content_effects) {
+            for source in effect.inputs.values_mut() {
+                remap(source, &ids);
+            }
+            match &mut effect.kind {
+                EffectKind::Fill { source, .. } => remap(source, &ids),
+                EffectKind::Material(fill) => {
+                    for source in fill.sources.values_mut() {
+                        remap(source, &ids);
+                    }
+                }
+                EffectKind::Generator(generator) => {
+                    for source in generator.sources_mut() {
+                        remap(source, &ids);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(new)
+}
+
+fn copy_tree_inner(
+    src: &Document,
+    id: LayerId,
+    s: &mut Document,
+    (ts, above, inside, depth): (usize, Option<LayerId>, bool, usize),
+    ids: &mut std::collections::HashMap<LayerId, LayerId>,
+    layers: &mut Vec<LayerId>,
+) -> Result<LayerId> {
     if depth > texturecraft_core::project::MAX_DEPTH {
         return Err(EngineError::Other("layer groups nested too deeply".into()));
     }
@@ -93,6 +146,8 @@ pub(crate) fn copy_tree(src: &Document, id: LayerId, s: &mut Document, ts: usize
     let new = s.project.alloc_id();
     let mut copy = layer.clone();
     copy.id = new;
+    ids.insert(id, new);
+    layers.push(new);
 
     // A copy of a flatten's fill replaces nothing
     copy.flattened_from = None;
@@ -102,6 +157,7 @@ pub(crate) fn copy_tree(src: &Document, id: LayerId, s: &mut Document, ts: usize
     for effect in copy.mask.iter_mut().flat_map(|mask| &mut mask.effects).chain(&mut copy.content_effects) {
         let old = effect.id;
         effect.id = s.project.alloc_id();
+        ids.insert(old, effect.id);
         if let Some(image) = src.pixels.masks.get(&old) {
             s.pixels.masks.insert(effect.id, fit(image, size, &[0, 0]));
         }
@@ -126,7 +182,7 @@ pub(crate) fn copy_tree(src: &Document, id: LayerId, s: &mut Document, ts: usize
     s.project.insert_layer(ts, copy, above, inside)?;
     let mut previous = None;
     for &child in layer.children() {
-        let placed = copy_tree(src, child, s, ts, previous.or(Some(new)), previous.is_none(), depth + 1)?;
+        let placed = copy_tree_inner(src, child, s, (ts, previous.or(Some(new)), previous.is_none(), depth + 1), ids, layers)?;
         previous = Some(placed);
     }
 
@@ -634,5 +690,47 @@ pub(crate) fn map_set_images(doc: &mut Document, ts: usize, mut f: impl FnMut(&T
         if effect_ids.contains(id) {
             *img = f(img, &[0, 0]);
         }
+    }
+}
+
+#[cfg(test)]
+mod copied_tree_tests {
+    use super::*;
+
+    #[test]
+    fn nested_copy_keeps_internal_anchors_and_instances_in_the_copy() {
+        let mut session = Session::new_project("Copy", texturecraft_geom::primitives::sphere(1.0, 16, 8), "builtin:sphere", None, 128).unwrap();
+        let ts = session.ts();
+        let project = &mut session.doc.project;
+        let root = project.alloc_id();
+        project.insert_layer(ts, Layer::new(root, "Root", LayerKind::folder(), &[]), None, false).unwrap();
+        let nested = project.alloc_id();
+        project.insert_layer(ts, Layer::new(nested, "Nested", LayerKind::folder(), &[]), Some(root), true).unwrap();
+        let paint = project.alloc_id();
+        let anchor = project.alloc_id();
+        let mut layer = Layer::new(paint, "Paint", LayerKind::Paint, &[Channel::BaseColor]);
+        layer.content_effects.push(Effect::new(anchor, EffectKind::Anchor));
+        project.insert_layer(ts, layer, Some(nested), true).unwrap();
+        let reader = project.alloc_id();
+        let mut fill = Fill::default();
+        fill.sources.insert(Channel::BaseColor, Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() });
+        project.insert_layer(ts, Layer::new(reader, "Reader", LayerKind::Fill(fill), &[Channel::BaseColor]), Some(paint), false).unwrap();
+        let instance = project.alloc_id();
+        project.insert_layer(ts, Layer::new(instance, "Instance", LayerKind::Instance { source: paint }, &[Channel::BaseColor]), Some(reader), false).unwrap();
+
+        let src = session.doc.clone();
+        let copied = copy_tree(&src, root, &mut session.doc, ts, None, false, 0).unwrap();
+        let project = &session.doc.project;
+        let nested = project.layer(copied).unwrap().children()[0];
+        let children = project.layer(nested).unwrap().children();
+        let copied_paint = project.layer(children[0]).unwrap();
+        let copied_anchor = copied_paint.content_effects[0].id;
+        assert_ne!(copied_anchor, anchor);
+        let LayerKind::Fill(fill) = &project.layer(children[1]).unwrap().kind else { panic!("expected fill") };
+        assert_eq!(fill.sources[&Channel::BaseColor].anchor(), Some(copied_anchor));
+        assert_eq!(project.layer(children[2]).unwrap().instance_source(), Some(copied_paint.id));
+        let LayerKind::Fill(original_fill) = &project.layer(reader).unwrap().kind else { panic!("expected original fill") };
+        assert_eq!(original_fill.sources[&Channel::BaseColor].anchor(), Some(anchor));
+        assert_eq!(project.layer(instance).unwrap().instance_source(), Some(paint));
     }
 }
