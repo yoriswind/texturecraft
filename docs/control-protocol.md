@@ -56,6 +56,15 @@ viewport point, top first (`{layers: [{layer, name, channels}]}`, in the shown c
 `layer.pickAt {x, y, viewport?, layer?}` selects the top one, or `layer` if it is listed there.
 Both commands skip hidden texture sets and respect solo. A folder instance is listed by its own
 row, with the channels drawn by its source.
+
+`layer.instantiateSets {layer?, textureSets: [indices]}` creates linked instances on top of
+the chosen texture sets in one undo step. Supply distinct zero-based indices excluding
+the source layer's set. An explicit `layer` must be an unsigned integer ID and can belong to
+a different set, even when the active set has no selection. Only omitting `layer` uses the
+selected layer. A string or `null` is an error.
+The reply lists the new layer IDs in texture set order in `layers`.
+The original `layer.instantiateAll` still targets every other set.
+
 `layer.flatten {layer}` on a folder replies with a new fill layer above it holding the folder's
 result as image resources, and hides the folder; it is refused for a texture set with several UV
 tiles, for a visible folder holding an anchor point that a layer outside it reads, and for a
@@ -63,6 +72,15 @@ folder whose layers' blend modes go past a channel's range (an image would clip 
 `layer.flattenInstances {layer?}` flattens every instance of the layer (or of an instance's
 source), in every texture set, as `layer.flatten` does, in one undo step, and replies `{layers}`;
 the source layer stays as it is.
+
+`layer.fill.enableAll {layer? | effect?}` enables every channel of a fill layer or content
+fill effect in its own texture set. As with individual toggles, layers retain their stored
+sources and missing effect sources use the channel defaults. In Properties, Alt+click
+isolates a channel. Alt+click the only enabled channel to enable all in one undo step.
+For a shared fill effect, the channel must be the only one enabled in both the displayed
+set and the source set. Enabling all uses the source set's channels.
+Use `layer.fill.set` with `channel`, `anchor` and `anchorChannel` to choose which channel
+of a content anchor feeds that slot. Mask anchors have just one grayscale output.
 
 `mask.export {layer?, path}` writes the layer's evaluated mask as a 16-bit grayscale PNG at the
 texture set's resolution: black where the mesh does not cover the texture, with the orientation
@@ -175,6 +193,9 @@ settings still load as stored. Restore Defaults applies to the current catalog e
 `edit.undo {steps?}` and `edit.redo {steps?}` go back or forward several steps at once (as far
 as the history reaches); `edit.history` lists the steps done and the undone ones, next first. Step names are English; a stroke is named by tool and layer (`Paint on Rust`,
 `Clone on Rust`, `Erase mask of Rust`).
+Document undo and redo keep the current shader and display settings. If undo removes the image
+used for lighting, the view switches to the default environment. `shader.undo` and `shader.redo`
+step through the built-in shader parameters changed by `display.set` and return those parameters.
 Any command takes `merge: true` to fold its edit into the previous undo step when that step has
 the same label: a drag that applies a value on every frame stays one step.
 
