@@ -412,12 +412,12 @@ fn effect_items(app: &TextureCraftApp, layer: Option<&Layer>, content_thumbnail:
         });
     let target = if content { "content" } else { "mask" };
 
-    // Generators, compare masks and colour selections go in masks only
     let anywhere = layer.is_some();
     let mask_only = anywhere && !content;
+    let content_generator = content && layer.and_then(|layer| app.session.doc.project.content_layer(layer.id)).is_some_and(|owner| !owner.is_group());
     let item = |icon, short, long, command, params: Value, enabled| AddItem { icon: ItemIcon::Glyph(icon), short, long, command, params, enabled };
     let mut items = vec![
-        item(ic::SPARKLE, n_("Generator"), n_("Add generator"), "effect.add.generator", json!({}), mask_only),
+        item(ic::SPARKLE, n_("Generator"), n_("Add generator"), "effect.add.generator", json!({"target": target}), mask_only || content_generator),
         item(ic::PAINT_BRUSH, n_("Paint"), n_("Add paint"), "effect.add.paint", json!({"target": target}), anywhere),
         item(ic::PAINT_BUCKET, n_("Fill"), n_("Add fill"), "effect.add.fill", json!({"target": target}), anywhere),
         item(ic::CHART_BAR, n_("Levels"), n_("Add levels"), "effect.add.levels", json!({"target": target}), anywhere),

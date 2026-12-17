@@ -467,14 +467,39 @@ fn thumbnail_menus_apply_actions_to_the_clicked_layer_and_stack() {
     right_click(&mut h, at);
     assert!(h.query_by_label("Toggle mask").is_none());
 
-    // The same items as the toolbar's Add effect on the content: a generator can't go there, so it is greyed
-    assert!(h.get_by_label_contains("Add generator").accesskit_node().is_disabled());
+    assert!(!h.get_by_label_contains("Add generator").accesskit_node().is_disabled());
     h.get_by_label_contains("Add levels").click();
     h.run_steps(3);
     let layer = &h.state().session.doc.project.layers[&clicked];
 
     assert_eq!(layer.content_effects.len(), 2);
     assert_eq!(layer.mask.as_ref().unwrap().effects.len(), 1);
+}
+
+#[test]
+fn content_generator_from_the_thumbnail_exposes_undoable_channel_pills() {
+    let (mut h, layer) = harness();
+    let at = thumb(&h, "Masked fill", false);
+    right_click(&mut h, at);
+    h.get_by_label_contains("Add generator").click();
+    h.run_steps(3);
+
+    let owner = &h.state().session.doc.project.layers[&layer];
+    let effect = owner.content_effects.iter().find(|effect| effect.authored_content_generator).expect("the content generator");
+    assert!(matches!(effect.kind, EffectKind::Generator(_)));
+    assert_eq!(owner.mask.as_ref().unwrap().effects.len(), 1);
+    let id = effect.id;
+    assert_eq!(h.state().session.target, StackTarget::Effect(id));
+
+    h.state_mut().ui.dock.focus(texturecraft_ui_egui::docking::Panel::Properties);
+    h.run_steps(5);
+    h.get_by_role_and_label(egui::Role::CheckBox, "Rough").click();
+    h.run_steps(3);
+    let disabled = |h: &Harness<'_, TextureCraftApp>| h.state().session.doc.project.effect(id).unwrap().1.off_channels.clone();
+    assert_eq!(disabled(&h), [Channel::Roughness].into_iter().collect());
+
+    h.state_mut().session.undo().unwrap();
+    assert!(disabled(&h).is_empty());
 }
 
 /// The mask thumbnail keeps the keyboard route from #771: Shift+F10 opens its menu, the arrow

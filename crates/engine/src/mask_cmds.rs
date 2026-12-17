@@ -338,14 +338,18 @@ fn push_effect_in(
         }
         if !content {
             layer.mask.get_or_insert_with(|| Mask::new(background)).effects.push(effect);
-        } else if layer.is_group() {
-            return Err(EngineError::Other(format!("\"{}\" is a folder: content effects go on paint and fill layers", layer.name)));
         } else {
+            if layer.is_group() {
+                if !matches!(effect.kind, EffectKind::Anchor | EffectKind::Filter(_)) {
+                    return Err(bad("effect.add", format!("{} is not supported on folder content", effect.kind.name())));
+                }
+                layer.authored_folder_content = true;
+            }
             layer.content_effects.push(effect);
         }
-        s.target = StackTarget::Effect(new_effect);
         Ok(new_effect)
     })?;
+    s.target = StackTarget::Effect(new_effect);
     Ok(json!({ "effect": new_effect.0 }))
 }
 
@@ -817,11 +821,16 @@ fn size_weights(command: &str, value: &Value) -> Result<[f32; CurvatureDetail::S
 /// An anchor point on the layer content by default, preserving previous placement, or in its mask with `target: "mask"`; named after the layer ("<layer> mask" in a mask) unless given a name
 fn add_anchor(session: &mut Session, params: &Value) -> Result<Value> {
     // Params may be null or an object without a target: both default to the content
-    let content = strp(params, "target").is_none() || content_target(params, "effect.add.anchor")?;
+    let implicit_content = strp(params, "target").is_none();
+    let content = implicit_content || content_target(params, "effect.add.anchor")?;
+    let id = layer_param(session, "effect.add.anchor", params)?;
+    if implicit_content && session.doc.project.content_layer(id).is_some_and(|owner| owner.is_group()) {
+        return Err(bad("effect.add.anchor", "a folder anchor requires an explicit content or mask target"));
+    }
     let mut fields = params.as_object().cloned().unwrap_or_default();
     fields.insert("target".into(), json!(if content { "content" } else { "mask" }));
     if name_param(params).is_none() {
-        let layer = session.doc.project.layer(layer_param(session, "effect.add.anchor", params)?)?;
+        let layer = session.doc.project.layer(id)?;
         let suffix = if content { "" } else { " mask" };
         let mut name: String = layer.name.chars().take(MAX_EFFECT_NAME_CHARS - suffix.len()).collect();
         name.push_str(suffix);

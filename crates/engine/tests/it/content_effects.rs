@@ -1,7 +1,7 @@
 //! Content effects, HSL and anchor points through engine commands.
 
 use serde_json::{Value, json};
-use texturecraft_engine::core::{Channel, Effect, EffectKind, Filter, LayerId, Projection, Source};
+use texturecraft_engine::core::{Channel, EffectKind, LayerId, Projection, Source};
 use texturecraft_engine::geom::primitives;
 use texturecraft_engine::{Session, StackTarget, execute};
 
@@ -36,16 +36,17 @@ fn authored_folder_uses_normal_cpu_evaluation_but_refuses_the_current_archive() 
     let child = LayerId(id(execute(&mut s, "layer.add.fill", &json!({"roughness": 0.2})).unwrap(), "layer"));
     assert!(close(center(&mut s, Channel::Roughness), [0.2; 3]));
 
-    s.edit("Stage authored folder effect", |s| {
-        let effect = Effect::new(s.doc.project.alloc_id(), EffectKind::Filter(Filter::Invert));
-        let folder = s.doc.project.layer_mut(folder)?;
-        folder.authored_folder_content = true;
-        folder.content_effects.push(effect);
-        Ok(())
-    })
-    .unwrap();
+    let effects = json!({"layer": folder.0, "target": "content", "filter": "invert"});
+    let invert = LayerId(id(execute(&mut s, "effect.add.filter", &effects).unwrap(), "effect"));
+    assert!(s.doc.project.layer(folder).unwrap().authored_folder_content);
+    assert_eq!(s.target, StackTarget::Effect(invert));
     assert!(close(center(&mut s, Channel::Roughness), [0.8; 3]));
     let history = s.history_labels();
+    let unsupported = json!({"layer": folder.0, "target": "content", "filter": "hsl"});
+    let error = execute(&mut s, "effect.add.filter", &unsupported).unwrap_err();
+    assert!(error.to_string().contains("unsupported folder effect"));
+    assert_eq!(s.target, StackTarget::Effect(invert));
+    assert_eq!(s.doc.project.layer(folder).unwrap().content_effects.len(), 1);
     assert!(
         s.edit("Invalid folder marker", |s| {
             s.doc.project.layer_mut(child)?.authored_folder_content = true;
@@ -59,6 +60,11 @@ fn authored_folder_uses_normal_cpu_evaluation_but_refuses_the_current_archive() 
     assert!(Session::from_project_file(s.project_file()).is_err());
 
     execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    assert!(close(center(&mut s, Channel::Roughness), [0.2; 3]));
+    assert!(!s.doc.project.layer(folder).unwrap().authored_folder_content);
+
+    let anchor = LayerId(id(execute(&mut s, "effect.add.anchor", &json!({"layer": folder.0, "target": "content"})).unwrap(), "effect"));
+    assert!(matches!(s.doc.project.effect(anchor), Some((owner, effect)) if owner == folder && matches!(effect.kind, EffectKind::Anchor)));
     assert!(close(center(&mut s, Channel::Roughness), [0.2; 3]));
 }
 

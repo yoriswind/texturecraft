@@ -3,7 +3,7 @@
 use egui::{CornerRadius, CursorIcon, Painter, Rect, Role, Sense, Stroke, StrokeKind, TextureHandle, WidgetInfo};
 use serde_json::json;
 use texturecraft_engine::core::{
-    CookResolution, Generator, GeneratorKind, KindControls, LayerId, LightParameters, ResolutionMode, SectionParameters, WearParameters,
+    CookResolution, Effect, Generator, GeneratorKind, KindControls, LayerId, LightParameters, ResolutionMode, SectionParameters, WearParameters,
 };
 
 use crate::TextureCraftApp;
@@ -33,9 +33,13 @@ const FALLBACK_TEXTURE_SET_SIZE: u32 = 2048;
 const PICTURE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The settings of generator effect `id` on `layer`
-pub(crate) fn generator_properties(app: &mut TextureCraftApp, ui: &mut egui::Ui, layer: LayerId, id: u64, generator: &Generator) {
+pub(crate) fn generator_properties(app: &mut TextureCraftApp, ui: &mut egui::Ui, layer: LayerId, effect: &Effect, generator: &Generator) {
+    let id = effect.id.0;
     PropertySheet::show(ui, ("generator_sheet", id), |sheet| {
         sheet.section(tr("Generator"), false);
+        if effect.authored_content_generator {
+            crate::filter_properties::channel_pills(app, sheet, effect.id, &effect.off_channels);
+        }
         slot_card(app, sheet, id, generator);
         bake_note::bake_notes(app, sheet, generator);
 

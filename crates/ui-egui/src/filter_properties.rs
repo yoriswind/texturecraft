@@ -1,5 +1,6 @@
 //! The Filter effect's properties: FILTER over the channel pills (content), the filter card holding its parameters and Attributes, then its image inputs' cards
 
+use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
 use egui::{Painter, Rect, Stroke, StrokeKind, Ui};
@@ -41,7 +42,7 @@ pub(crate) fn filter_properties(app: &mut TextureCraftApp, ui: &mut Ui, effect: 
     PropertySheet::show(ui, ("filter_sheet", effect.0), |sheet| {
         sheet.section(tr("Filter"), false);
         if !on_mask {
-            let off: Vec<Channel> = app.session.doc.project.effect(effect).map(|(_, found)| found.off_channels.iter().copied().collect()).unwrap_or_default();
+            let off = app.session.doc.project.effect(effect).map(|(_, found)| found.off_channels.clone()).unwrap_or_default();
             channel_pills(app, sheet, effect, &off);
         }
         let def = definition(filter);
@@ -104,8 +105,8 @@ fn defaults_of(def: &FilterDef) -> Option<Filter> {
     }
 }
 
-/// One pill per texture set channel, lit where the filter works; Alt+click keeps only the clicked one
-fn channel_pills(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, effect: LayerId, off: &[Channel]) {
+/// One pill per texture set channel, lit where the effect works; Alt+click keeps only the clicked one
+pub(crate) fn channel_pills(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, effect: LayerId, off: &BTreeSet<Channel>) {
     let channels = app.session.doc.project.texture_set(app.session.ts()).map(|texture_set| texture_set.channel_list()).unwrap_or_default();
     let names: Vec<&str> = channels.iter().map(|channel| tr(pill_name(*channel))).collect();
     let on: Vec<bool> = channels.iter().map(|channel| !off.contains(channel)).collect();
