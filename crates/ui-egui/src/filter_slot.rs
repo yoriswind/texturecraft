@@ -3,7 +3,7 @@
 use egui_phosphor::regular as ic;
 use serde_json::json;
 use texturecraft_engine::core::LayerId;
-use texturecraft_engine::filter_lib::filter_effects;
+use texturecraft_engine::filter_lib::{filter_effects, folder_filter_effects};
 
 use crate::TextureCraftApp;
 use crate::i18n::tr;
@@ -17,6 +17,7 @@ use crate::tile_picture::TilePicture;
 pub(crate) fn picker(app: &mut TextureCraftApp, pick: &egui::Response, effect: u64, current: Option<&'static str>) {
     let ctx = pick.ctx.clone();
     let on_mask = is_on_mask(app, effect);
+    let filters = if is_on_folder_content(app, LayerId(effect)) { folder_filter_effects() } else { filter_effects() };
     let popup = pick.id.with(("filter_picker", effect));
     let open_requested = take_open_request(&ctx, effect);
     if pick.clicked() || (open_requested && !egui::Popup::is_id_open(&ctx, popup)) {
@@ -24,7 +25,7 @@ pub(crate) fn picker(app: &mut TextureCraftApp, pick: &egui::Response, effect: u
     }
 
     let tabs = || {
-        let mut items: Vec<ResourcePickerItem<&'static str>> = filter_effects()
+        let mut items: Vec<ResourcePickerItem<&'static str>> = filters
             .iter()
             .filter(|def| def.mask || !on_mask)
             .map(|def| ResourcePickerItem { id: def.id, label: tr(def.label).to_owned(), caption: None, picture: TilePicture::Filter(def.id) })
@@ -72,6 +73,15 @@ pub(crate) fn is_on_mask(app: &TextureCraftApp, effect: u64) -> bool {
     let project = &app.session.doc.project;
     let owner = project.effect(LayerId(effect)).and_then(|(owner, _)| project.layers.get(&owner));
     owner.and_then(|layer| layer.mask.as_ref()).is_some_and(|mask| mask.effects.iter().any(|masked| masked.id.0 == effect))
+}
+
+/// Whether this effect belongs to an explicitly authored folder content stack.
+pub(crate) fn is_on_folder_content(app: &TextureCraftApp, effect: LayerId) -> bool {
+    let project = &app.session.doc.project;
+    project
+        .effect(effect)
+        .and_then(|(owner, _)| project.layers.get(&owner))
+        .is_some_and(|layer| layer.authored_folder_content && layer.content_effects.iter().any(|candidate| candidate.id == effect))
 }
 
 #[cfg(test)]

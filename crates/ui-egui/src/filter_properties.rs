@@ -242,7 +242,7 @@ fn parameters(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, id: u64,
     let trailing = match filter {
         Filter::Blur { wrap, .. } => Some(("wrap", tr("Blur Wrap"), *wrap)),
         Filter::Bevel { wrap, .. } => Some(("wrap", tr("Bevel Wrap"), *wrap)),
-        Filter::Posterize { alpha, .. } => Some(("applyToAlpha", tr("Apply to Alpha"), *alpha)),
+        Filter::Posterize { alpha, .. } if !crate::filter_slot::is_on_folder_content(app, LayerId(id)) => Some(("applyToAlpha", tr("Apply to Alpha"), *alpha)),
         Filter::Mosaic { alpha, .. } => Some(("applyToAlpha", tr("Apply To Alpha"), *alpha)),
         Filter::Fxaa { alpha } => Some(("affectAlphaChannel", tr("Affect Alpha Channel"), *alpha)),
         Filter::HistogramScan { invert_position, .. } => Some(("invertPosition", tr("Invert Position"), *invert_position)),

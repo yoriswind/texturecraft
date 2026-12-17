@@ -41,6 +41,10 @@ fn authored_folder_uses_normal_cpu_evaluation_but_refuses_the_current_archive() 
     assert!(s.doc.project.layer(folder).unwrap().authored_folder_content);
     assert_eq!(s.target, StackTarget::Effect(invert));
     assert!(close(center(&mut s, Channel::Roughness), [0.8; 3]));
+    execute(&mut s, "effect.set", &json!({"effect": invert.0, "invert": false})).unwrap();
+    assert!(close(center(&mut s, Channel::Roughness), [0.2; 3]));
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    assert!(close(center(&mut s, Channel::Roughness), [0.8; 3]));
     let history = s.history_labels();
     let unsupported = json!({"layer": folder.0, "target": "content", "filter": "hsl"});
     let error = execute(&mut s, "effect.add.filter", &unsupported).unwrap_err();

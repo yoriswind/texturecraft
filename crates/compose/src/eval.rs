@@ -2555,9 +2555,7 @@ fn fields_of(inp: &EvaluationInputs, channels: &[Channel], (list, around): (&[La
 
         let private_blur = inp.private_folders.contains(&id)
             && layer.is_group()
-            && layer.content_effects.iter().filter(|e| e.visible).all(|e| {
-                matches!(e.kind, EffectKind::Filter(Filter::Blur { .. } | Filter::Invert | Filter::Posterize { alpha: false, .. }) | EffectKind::Anchor)
-            });
+            && layer.content_effects.iter().filter(|e| e.visible).all(|e| is_folder_content_effect(&e.kind));
         if (!layer.is_group() || private_blur) && neighbourhood(&layer.content_effects, working_width).is_some() {
             for channel in field_channel_order(layer, channels).iter().filter(|channel| layer.channels.contains_key(channel)) {
                 let mut key = FieldKey::content(id, *channel, place.offset);
@@ -4958,6 +4956,17 @@ fn apply(acc: &mut Acc, c: &ChanPlan, v: [f32; 3], cov: f32, mask: f32) -> f32 {
     w
 }
 
+/// Whether the isolated folder compositor supports this effect and its current mode.
+pub fn is_folder_content_effect(kind: &EffectKind) -> bool {
+    matches!(kind, EffectKind::Filter(Filter::Blur { .. } | Filter::Invert | Filter::InvertOff | Filter::Posterize { alpha: false, .. }) | EffectKind::Anchor)
+}
+
+/// Whether the existing folder can start or extend an explicitly authored content stack.
+pub fn can_add_folder_content_effect(project: &Project, folder: LayerId) -> bool {
+    project.layers.get(&folder).is_some_and(|layer| layer.authored_folder_content || layer.content_effects.is_empty())
+        && project.locate(folder).is_some_and(|(ts, _, _)| validate_folder_content_scope(project, ts, folder).is_ok())
+}
+
 /// Validate authored folder effects before adopting an edited document.
 pub fn validate_authored_folder_contents(project: &Project) -> Result<(), &'static str> {
     for layer in project.layers.values().filter(|layer| layer.authored_folder_content) {
@@ -4987,11 +4996,7 @@ fn validate_folder_content_scope(project: &Project, ts: usize, folder: LayerId) 
             return Err("unsupported folder mask");
         }
         if root {
-            if !layer.is_group()
-                || layer.content_effects.iter().filter(|e| e.visible).any(|e| {
-                    !matches!(e.kind, EffectKind::Filter(Filter::Invert | Filter::Posterize { alpha: false, .. } | Filter::Blur { .. }) | EffectKind::Anchor)
-                })
-            {
+            if !layer.is_group() || layer.content_effects.iter().filter(|e| e.visible).any(|e| !is_folder_content_effect(&e.kind)) {
                 return Err("unsupported folder effect");
             }
         } else if layer.content_effects.iter().any(|e| e.visible && !matches!(e.kind, EffectKind::Anchor | EffectKind::Filter(Filter::Invert))) {

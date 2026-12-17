@@ -392,12 +392,15 @@ fn run_on(app: &mut TextureCraftApp, ui: &Ui, layer: LayerId, command: &str, par
     if let Some(object) = params.as_object_mut() {
         object.insert("layer".into(), json!(layer.0));
     }
+    let choose_filter = params["filter"].as_str() == Some(NEW_FILTER);
     let added = app.run(command, params);
     if command == "effect.add.filter"
         && let Some(effect) = added.as_ref().and_then(|result| result["effect"].as_u64())
     {
         app.ui.dock.focus(crate::docking::Panel::Properties);
-        crate::filter_slot::open_picker_when_shown(ui.ctx(), effect);
+        if choose_filter {
+            crate::filter_slot::open_picker_when_shown(ui.ctx(), effect);
+        }
     }
 }
 
@@ -406,16 +409,25 @@ fn run_on(app: &mut TextureCraftApp, ui: &Ui, layer: LayerId, command: &str, par
 /// `force_mask` (the mask thumbnail menu) or otherwise when the mask is the target. An item that
 /// can't go there is greyed, not sent elsewhere (all of them without a layer).
 fn effect_items(app: &TextureCraftApp, layer: Option<&Layer>, content_thumbnail: bool, force_mask: bool) -> Vec<AddItem> {
-    let content = !force_mask
-        && layer.is_some_and(|layer| {
-            content_thumbnail || (!layer.is_group() && app.session.selected_layer() == Some(layer.id) && crate::dock::targets_content(app))
-        });
+    let content =
+        !force_mask && layer.is_some_and(|layer| content_thumbnail || (app.session.selected_layer() == Some(layer.id) && crate::dock::targets_content(app)));
     let target = if content { "content" } else { "mask" };
 
     let anywhere = layer.is_some();
     let mask_only = anywhere && !content;
-    let content_generator = content && layer.and_then(|layer| app.session.doc.project.content_layer(layer.id)).is_some_and(|owner| !owner.is_group());
+    let project = &app.session.doc.project;
+    let owner = layer.and_then(|layer| project.content_layer(layer.id));
     let item = |icon, short, long, command, params: Value, enabled| AddItem { icon: ItemIcon::Glyph(icon), short, long, command, params, enabled };
+    if content && owner.is_some_and(Layer::is_group) {
+        let enabled = layer.is_some_and(|layer| texturecraft_engine::compose::eval::can_add_folder_content_effect(project, layer.id));
+        let mut items: Vec<_> = texturecraft_engine::filter_lib::folder_filter_effects()
+            .iter()
+            .map(|def| item(ic::FUNNEL, def.label, def.label, "effect.add.filter", json!({"target": target, "filter": def.id}), enabled))
+            .collect();
+        items.push(item(ic::ANCHOR, n_("Anchor point"), n_("Add anchor point"), "effect.add.anchor", json!({"target": target}), enabled));
+        return items;
+    }
+    let content_generator = content && owner.is_some();
     let mut items = vec![
         item(ic::SPARKLE, n_("Generator"), n_("Add generator"), "effect.add.generator", json!({"target": target}), mask_only || content_generator),
         item(ic::PAINT_BRUSH, n_("Paint"), n_("Add paint"), "effect.add.paint", json!({"target": target}), anywhere),

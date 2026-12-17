@@ -52,6 +52,18 @@ pub fn filter_effects() -> &'static [&'static FilterDef] {
     &FILTER_EFFECTS
 }
 
+/// Catalog filters whose defaults can go in an authored folder content stack.
+pub fn folder_filter_effects() -> &'static [&'static FilterDef] {
+    static FOLDER_FILTERS: std::sync::LazyLock<Vec<&'static FilterDef>> = std::sync::LazyLock::new(|| {
+        filter_effects()
+            .iter()
+            .copied()
+            .filter(|def| build(def.id, &Value::Null).is_ok_and(|kind| texturecraft_compose::eval::is_folder_content_effect(&kind)))
+            .collect()
+    });
+    &FOLDER_FILTERS
+}
+
 const fn def(id: &'static str, label: &'static str, group: &'static str, mask: bool) -> FilterDef {
     FilterDef { id, label, group, mask }
 }

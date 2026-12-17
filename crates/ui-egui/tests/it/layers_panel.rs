@@ -5,7 +5,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable, by};
 use serde_json::{Value, json};
 use texturecraft_engine::compose::ThumbTarget;
-use texturecraft_engine::core::{Channel, EffectKind, LayerId, LayerKind, Source};
+use texturecraft_engine::core::{Channel, EffectKind, Filter, LayerId, LayerKind, Source};
 use texturecraft_engine::{StackTarget, execute};
 use texturecraft_ui_egui::TextureCraftApp;
 
@@ -500,6 +500,39 @@ fn content_generator_from_the_thumbnail_exposes_undoable_channel_pills() {
 
     h.state_mut().session.undo().unwrap();
     assert!(disabled(&h).is_empty());
+}
+
+#[test]
+fn folder_content_menus_add_a_filter_and_anchor_to_the_folder() {
+    let (mut h, _) = harness();
+    let (folder, child) = {
+        let session = &mut h.state_mut().session;
+        let folder = LayerId(id(execute(session, "layer.add.group", &json!({"name": "Folder effects"})).unwrap(), "layer"));
+        let child = LayerId(id(execute(session, "layer.add.fill", &json!({"roughness": 0.2})).unwrap(), "layer"));
+        (folder, child)
+    };
+    h.run_steps(3);
+    assert_eq!(h.state().session.selected_layer(), Some(child));
+
+    let at = h.get_by_label("Select the layer content (Folder effects)").rect().center();
+    right_click(&mut h, at);
+    assert!(h.query_by_label_contains("Add generator").is_none());
+    h.get_by_label_contains("Invert").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.selected_layer(), Some(folder));
+    let owner = &h.state().session.doc.project.layers[&folder];
+    assert!(matches!(owner.content_effects.as_slice(), [effect] if matches!(effect.kind, EffectKind::Filter(Filter::Invert))));
+
+    h.get_by_label("Add effect").click();
+    h.run_steps(3);
+    h.get_by_label("Anchor point").click();
+    h.run_steps(3);
+    let project = &h.state().session.doc.project;
+    let owner = &project.layers[&folder];
+    assert!(matches!(owner.content_effects.as_slice(), [filter, anchor]
+        if matches!(filter.kind, EffectKind::Filter(Filter::Invert)) && matches!(anchor.kind, EffectKind::Anchor)));
+    assert!(owner.mask.is_none());
+    assert!(project.layers[&child].content_effects.is_empty());
 }
 
 /// The mask thumbnail keeps the keyboard route from #771: Shift+F10 opens its menu, the arrow

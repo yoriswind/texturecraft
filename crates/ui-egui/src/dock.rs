@@ -1379,7 +1379,8 @@ fn layer_context_menu(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, con
     solo_menu(app, ui, layer.id);
     ui.separator();
     let flatten = if layer.is_group() { tr("Flatten folder") } else { tr("Flatten layer") };
-    run(app, ui, flatten, "layer.flatten", json!({"layer": layer_id}), true);
+    let flatten_enabled = app.session.doc.project.content_layer(layer.id).is_some_and(|owner| !owner.authored_folder_content);
+    run(app, ui, flatten, "layer.flatten", json!({"layer": layer_id}), flatten_enabled);
     let project = &app.session.doc.project;
     let source = project.content_layer(layer.id).map_or(layer.id, |source| source.id);
     let instanced = !texturecraft_engine::layer_ops::instances_of(project, source).is_empty();
@@ -1399,7 +1400,9 @@ fn layer_context_menu(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, con
     run(app, ui, tr("Copy layer(s)"), "layer.copy", json!({"layer": layer_id}), true);
     let paste_layer = crate::menus::enabled(app, "layer.paste");
     run(app, ui, tr("Paste layer(s)"), "layer.paste", json!({}), paste_layer);
-    let has_content_stack = app.session.doc.project.content_layer(layer.id).is_some_and(|owner| !owner.is_group());
+    let content_owner = app.session.doc.project.content_layer(layer.id);
+    let has_content_stack = content_owner.is_some_and(|owner| !owner.is_group());
+    let has_content_owner = content_owner.is_some();
     let (params, paste_effect) = if content_thumbnail {
         let compatible =
             app.session.clipboard.as_ref().and_then(|(doc, id)| doc.project.effect(*id)).is_some_and(|(_, effect)| effect.kind.content_only() != Some(false));
@@ -1436,7 +1439,7 @@ fn layer_context_menu(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, con
             }
         }
     });
-    if !content_thumbnail || has_content_stack {
+    if !content_thumbnail || has_content_owner {
         ui.separator();
         crate::layer_toolbar::effect_menu_items(app, ui, layer, content_thumbnail, false);
     }
