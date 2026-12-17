@@ -324,6 +324,7 @@ fn push_effect_in(
         };
         let mut effect = Effect::new(new_effect, kind);
         effect.blend = blend;
+        effect.authored_content_generator = content && matches!(effect.kind, EffectKind::Generator(_));
         if let Some(name) = name_param(p) {
             effect.name = name.to_string();
         }

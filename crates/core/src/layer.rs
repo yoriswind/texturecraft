@@ -2455,6 +2455,9 @@ pub struct Effect {
     pub kind: EffectKind,
     pub blend: BlendMode,
     pub opacity: f32,
+    /// Explicitly authored content-generator behavior. Absent in legacy projects.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub authored_content_generator: bool,
     /// A content effect's channels that blend apart from `blend` and `opacity` (none in projects saved before they existed)
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub channel_blends: BTreeMap<Channel, ChannelBlend>,
@@ -2482,6 +2485,7 @@ impl Effect {
             kind,
             blend: BlendMode::Normal,
             opacity: 1.0,
+            authored_content_generator: false,
             channel_blends: BTreeMap::new(),
             off_channels: BTreeSet::new(),
             inputs: BTreeMap::new(),
@@ -2922,6 +2926,16 @@ mod tests {
         }
 
         assert_eq!(source.images(), ["renamed_a.png", "renamed_b.png"], "a rename reaches every tile");
+    }
+
+    #[test]
+    fn legacy_generator_deserializes_without_content_opt_in() {
+        let effect = Effect::new(LayerId(1), EffectKind::Generator(Generator::new(GeneratorKind::Position)));
+        let json = serde_json::to_value(&effect).unwrap();
+        assert!(json.get("authored_content_generator").is_none());
+        let decoded: Effect = serde_json::from_value(json).unwrap();
+        assert!(!decoded.authored_content_generator);
+        assert_eq!(decoded, effect);
     }
 
     #[test]

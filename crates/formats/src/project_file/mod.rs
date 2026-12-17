@@ -350,6 +350,9 @@ fn entries(project_file: &ProjectFile<impl Borrow<Vec<u8>>, impl Borrow<Vec<u8>>
 }
 
 fn write_project<W: Write + Seek>(out: W, pf: &ProjectFile<impl Borrow<Vec<u8>>, impl Borrow<Vec<u8>>>, progress: Option<&SaveProgress>) -> Result<()> {
+    if pf.project.has_authored_content_generators() {
+        return Err(FormatError::Invalid("Content generators require an archive version that supports them.".into()));
+    }
     let mut zip = ZipWriter::new(out);
     let mut entries = entries(pf)?;
     if let Some(progress) = progress {
@@ -532,6 +535,9 @@ fn load_archive_on<R: Read + Seek, O: Read + Seek>(
 
     let (project, mut recovered) = recovery::read_project(&json).map_err(|e| malformed(KIND, format!("project.json: {e}")))?;
     drop(json);
+    if project.has_authored_content_generators() {
+        return Err(FormatError::Invalid("Content generators require an archive version that supports them.".into()));
+    }
 
     project.validate()?;
     if let Some(set) = project.texture_sets.iter().find(|set| set.resolution == 0 || set.resolution > MAX_IMAGE_SIZE) {

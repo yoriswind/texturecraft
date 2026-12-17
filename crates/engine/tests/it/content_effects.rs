@@ -48,9 +48,8 @@ fn content_effects_commands_inspect_and_round_trip() {
     assert!(effect.off_channels.contains(&Channel::BaseColor));
     let color = center(&mut s, Channel::BaseColor);
     assert!(close(color, [0.0, 1.0, 0.0]));
-    let bytes = s.to_project_bytes().unwrap();
-    let restored = Session::from_project_bytes(&bytes).unwrap();
-    assert_eq!(restored.doc.project, s.doc.project);
+    assert!(s.to_project_bytes().is_err(), "authored content generators require an archive floor");
+    assert!(Session::from_project_file(s.project_file()).is_err(), "direct project load must reject authored content generators");
     execute(&mut s, "edit.undo", &Value::Null).unwrap();
     execute(&mut s, "edit.undo", &Value::Null).unwrap();
     assert!(s.doc.project.effect(LayerId(generator)).is_none());

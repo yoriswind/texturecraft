@@ -324,6 +324,7 @@ struct EffectPlan<'a> {
     /// The effect id (an anchor point records under it).
     id: LayerId,
     kind: &'a EffectKind,
+    authored_content_generator: bool,
     /// The source projection after applying an enclosing folder's transform
     projection: Option<Projection>,
     blend: BlendMode,
@@ -555,10 +556,11 @@ fn neighbourhood_filters(effects: &[Effect], res: u32, channel: Option<Channel>)
             // Use reference-resolution reach so all callers classify the same filters as stages
             EffectKind::Generator(generator)
                 if (generator.applied_global().blur > 0.0 || generator.resolution.can_reduce() || sections::generator_blur_sigma(generator) > 0.0)
-                    && channel.is_none_or(|channel| {
-                        let blend = effect.applied_blend(Some(channel));
-                        blend.mode != BlendMode::Disable && blend.opacity > 0.0
-                    }) =>
+                    && (!effect.authored_content_generator
+                        || channel.is_none_or(|channel| {
+                            let blend = effect.applied_blend(Some(channel));
+                            blend.mode != BlendMode::Disable && blend.opacity > 0.0
+                        })) =>
             {
                 let section_blur = sections::generator_blur_sigma(generator);
                 let section_reach = if section_blur > 0.0 { texels(section_blur) } else { 0.0 };
@@ -1766,7 +1768,7 @@ fn filter_region(
     };
     let content_generator = match job {
         Job::Content(channel) => effects.iter().filter(|effect| effect.visible).nth(index).and_then(|effect| match &effect.kind {
-            EffectKind::Generator(generator) => Some((generator, effect.applied_blend(Some(channel)))),
+            EffectKind::Generator(generator) if effect.authored_content_generator => Some((generator, effect.applied_blend(Some(channel)))),
             _ => None,
         }),
         Job::Mask(_) => None,
@@ -2847,6 +2849,7 @@ fn effect_plans<'a>(
             EffectPlan {
                 id: effect.id,
                 kind: &effect.kind,
+                authored_content_generator: effect.authored_content_generator,
                 projection,
                 blend: blend.mode,
                 opacity: blend.opacity,
@@ -4725,6 +4728,7 @@ impl<'a, 'b> Texel<'a, 'b> {
             // Neighbourhood filters come precomputed through `ChanPlan::start`
             EffectKind::Filter(filter) => (effect.point(filter, chan_plan.kind, value).map_or(value, |out| mix3(value, out, opacity)), coverage),
             // A generator lays its scalar signal over the covered content of each enabled channel.
+            EffectKind::Generator(_) if !effect.authored_content_generator => (value, coverage),
             EffectKind::Generator(generator) => {
                 let generated = self.generator(generator, &effect.maps);
                 over(chan_plan, effect.blend, value, coverage, [generated; 3], opacity)
@@ -7314,8 +7318,44 @@ soft {soft:?}"
 
     fn content_fx(f: &mut Fixture, id: LayerId, kind: EffectKind) -> LayerId {
         let eid = f.project.alloc_id();
-        f.project.layer_mut(id).unwrap().content_effects.push(Effect::new(eid, kind));
+        let mut effect = Effect::new(eid, kind);
+        effect.authored_content_generator = matches!(effect.kind, EffectKind::Generator(_));
+        f.project.layer_mut(id).unwrap().content_effects.push(effect);
         eid
+    }
+
+    #[test]
+    fn legacy_content_generator_is_inert_at_full_resolution() {
+        let mut f = fixture();
+        let layer = fill_layer(&mut f.project, [1.0, 0.0, 0.0], 0.2);
+        let baseline = run(&f, None);
+        let generator = Generator::new(GeneratorKind::Position);
+        let effect = content_fx(&mut f, layer, EffectKind::Generator(generator));
+        f.project.effect_mut(effect).unwrap().authored_content_generator = false;
+        let legacy = run(&f, None);
+        assert!(close(legacy.value(Channel::BaseColor, 5, 5), baseline.value(Channel::BaseColor, 5, 5)));
+        f.project.effect_mut(effect).unwrap().authored_content_generator = true;
+        let authored = run(&f, None);
+        assert!(!close(authored.value(Channel::BaseColor, 5, 5), baseline.value(Channel::BaseColor, 5, 5)));
+    }
+
+    #[test]
+    fn legacy_reduced_generator_keeps_generic_neighbourhood_scheduling() {
+        let mut f = fixture();
+        let layer = fill_layer(&mut f.project, [1.0, 0.0, 0.0], 0.2);
+        let generator =
+            Generator { resolution: OutputResolution { mode: ResolutionMode::Custom, custom: 32, factor: 0 }, ..Generator::new(GeneratorKind::Position) };
+        let id = content_fx(&mut f, layer, EffectKind::Generator(generator));
+        let effect = f.project.effect_mut(id).unwrap();
+        effect.authored_content_generator = false;
+        effect.off_channels.insert(Channel::Roughness);
+        let effects = &f.project.layer(layer).unwrap().content_effects;
+        assert_eq!(neighbourhood_filters(effects, 256, Some(Channel::Roughness)).count(), 1);
+        assert_eq!(neighbourhood_filters(effects, 256, Some(Channel::BaseColor)).count(), 1);
+        let legacy = run(&f, None).value(Channel::BaseColor, 5, 5);
+        f.project.effect_mut(id).unwrap().authored_content_generator = true;
+        let authored = run(&f, None).value(Channel::BaseColor, 5, 5);
+        assert!(!close(legacy, authored), "legacy generic filtering and authored generation differ");
     }
 
     #[test]

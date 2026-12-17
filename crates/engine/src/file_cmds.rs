@@ -305,6 +305,9 @@ impl Session {
     }
 
     pub fn from_project_file(project_file: ProjectFile) -> Result<Session> {
+        if project_file.project.has_authored_content_generators() {
+            return Err(EngineError::Other("Content generators require an archive version that supports them.".into()));
+        }
         let start = Instant::now();
         project_file.validate_mesh_uvs().map_err(fe)?;
 

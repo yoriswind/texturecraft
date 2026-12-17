@@ -477,6 +477,7 @@ fn content_depends_on_channel(effect: &Effect) -> bool {
 fn content_filter(effect: &Effect, procedural: &mut ProceduralInputs) -> Option<Operation> {
     let noop = Operation { ids: [0, NOOP_EFFECT_OPCODE, 0, 0], ..Operation::zeroed() };
     match &effect.kind {
+        EffectKind::Generator(_) if effect.authored_content_generator => None,
         // A mask-only effect authored in this stack leaves its content alone
         EffectKind::Fill { .. } | EffectKind::Generator(_) | EffectKind::ColorSelection(_) | EffectKind::Compare { .. } => Some(noop),
         // A blending effect set to Disable leaves the content as it is
@@ -1345,6 +1346,15 @@ mod procedural_tests {
     use texturecraft_core::{CompareSource, Fill, HighpassSpace, Layer, Levels, Mask, OutputResolution, Procedural, TextureSet};
     use texturecraft_geom::primitives;
     use texturecraft_texel::{srgb_lut, to_u16};
+
+    #[test]
+    fn authored_content_generator_requires_cpu_compositing() {
+        let mut effect = Effect::new(LayerId(1), EffectKind::Generator(texturecraft_core::Generator::new(texturecraft_core::GeneratorKind::Position)));
+        let mut inputs = ProceduralInputs::new(64);
+        assert!(content_filter(&effect, &mut inputs).is_some());
+        effect.authored_content_generator = true;
+        assert!(content_filter(&effect, &mut inputs).is_none());
+    }
 
     #[test]
     fn channel_overrides_preserve_both_color_match_tile_inputs() {

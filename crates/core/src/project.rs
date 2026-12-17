@@ -1453,3 +1453,13 @@ mod tests {
         assert!(q.validate().is_err());
     }
 }
+
+impl Project {
+    /// Whether the project uses content-generator semantics without an archive floor.
+    pub fn has_authored_content_generators(&self) -> bool {
+        self.layers
+            .values()
+            .flat_map(|layer| &layer.content_effects)
+            .any(|effect| effect.authored_content_generator && matches!(effect.kind, crate::EffectKind::Generator(_)))
+    }
+}
