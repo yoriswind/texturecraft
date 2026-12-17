@@ -196,6 +196,27 @@ fn tangent_space_per_fragment_is_checked_and_disabled() {
 }
 
 #[test]
+fn new_project_tile_selector_reaches_the_command() {
+    let mut h = harness();
+    let split = h.get_by_role_and_label(Role::RadioButton, "Use a separate texture set for each tile");
+    assert!(split.accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::CheckBox, "Use UV Tile workflow").click();
+    h.run_steps(3);
+    let split = h.get_by_role_and_label(Role::RadioButton, "Use a separate texture set for each tile");
+    assert!(!split.accesskit_node().is_disabled());
+    split.click();
+    h.run_steps(3);
+    h.state_mut().ui.new_project.file = Some("mesh.obj".into());
+    let command = texturecraft_ui_egui::new_project_advanced::create_command(&h.state().ui.new_project).unwrap();
+    assert_eq!(command["uvTiles"], true);
+    assert_eq!(command["separateUvTiles"], true);
+    h.get_by_role_and_label(Role::CheckBox, "Use UV Tile workflow").click();
+    h.run_steps(3);
+    let command = texturecraft_ui_egui::new_project_advanced::create_command(&h.state().ui.new_project).unwrap();
+    assert_eq!(command["separateUvTiles"], false);
+}
+
+#[test]
 fn settings_not_available_yet_are_disabled_with_a_hint() {
     let mut h = harness();
     let unavailable = [

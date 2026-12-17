@@ -155,6 +155,7 @@ pub fn create_command(new_project: &NewProject) -> Option<Value> {
         "mesh": mesh,
         "resolution": new_project.resolution,
         "uvTiles": new_project.uv_tiles == Some(true),
+        "separateUvTiles": new_project.uv_tiles == Some(true) && new_project.separate_uv_tiles && !new_project.rebuild_uvs,
         "template": new_project.template,
         "importCameras": new_project.import_cameras,
         "rebuildUvs": new_project.rebuild_uvs,
@@ -179,14 +180,19 @@ fn create_project(app: &mut TextureCraftApp) -> bool {
 
     let stem = std::path::Path::new(name).file_stem().and_then(|stem| stem.to_str()).unwrap_or("Untitled").to_string();
     let template = app.session.template(&new_project.template);
-    match texturecraft_engine::Session::from_mesh_bytes_with_uvs(
-        name,
-        bytes,
-        new_project.resolution,
-        &stem,
-        Some(new_project.uv_tiles == Some(true)),
-        new_project.rebuild_uvs,
-    ) {
+    let next = if new_project.uv_tiles == Some(true) && new_project.separate_uv_tiles && !new_project.rebuild_uvs {
+        texturecraft_engine::Session::from_mesh_bytes_with_tile_sets(name, bytes, new_project.resolution, &stem)
+    } else {
+        texturecraft_engine::Session::from_mesh_bytes_with_uvs(
+            name,
+            bytes,
+            new_project.resolution,
+            &stem,
+            Some(new_project.uv_tiles == Some(true)),
+            new_project.rebuild_uvs,
+        )
+    };
+    match next {
         Ok(mut next) => {
             if !new_project.import_cameras {
                 next.doc.project.cameras.clear();
@@ -277,7 +283,10 @@ fn advanced_settings(app: &mut TextureCraftApp, ui: &mut Ui) {
             new_project.uv_tiles = Some(uv_tiles);
         }
 
-        uv_tile_radios(ui, uv_tiles, tr("Tick Use UV Tile workflow first"));
+        if !uv_tiles || new_project.rebuild_uvs {
+            new_project.separate_uv_tiles = false;
+        }
+        uv_tile_radios(ui, uv_tiles && !new_project.rebuild_uvs, &mut new_project.separate_uv_tiles, tr("Enable UV tiles and keep the source UVs first"));
 
         ui.add_space(4.0);
         sub_title(ui, tr("Import settings"), None);

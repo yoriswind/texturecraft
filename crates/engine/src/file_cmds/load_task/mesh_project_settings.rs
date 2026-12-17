@@ -6,6 +6,7 @@ pub(super) struct MeshProjectSettings {
     pub(super) name: String,
     pub(super) resolution: u64,
     pub(super) uv_tiles: Option<bool>,
+    pub(super) separate_uv_tiles: bool,
     pub(super) rebuild_uvs: bool,
     pub(super) keep_cameras: bool,
     pub(super) template: Option<ProjectTemplate>,

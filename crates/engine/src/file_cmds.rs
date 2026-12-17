@@ -69,7 +69,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New project from a mesh file",
             [],
             None,
-            "{mesh: path to .glb/.gltf/.fbx/.dae/.usd/.usda/.usdc/.usdz/.abc/.obj/.ply/.stl, resolution?: 2048, name?, uvTiles?: bool (UDIM; default: when the UVs leave tile 1001), rebuildUvs?: bool (default false: auto-unwrap where needed), template?: project template name, importCameras?: bool (default true: keep the cameras stored in the file)}",
+            "{mesh: path to .glb/.gltf/.fbx/.dae/.usd/.usda/.usdc/.usdz/.abc/.obj/.ply/.stl, resolution?: 2048, name?, uvTiles?: bool (UDIM; default: when the UVs leave tile 1001), separateUvTiles?: bool (one set per material and tile; requires uvTiles true and rebuildUvs false), rebuildUvs?: bool (default false: auto-unwrap where needed), template?: project template name, importCameras?: bool (default true: keep the cameras stored in the file)}",
             always,
             new_from_mesh
         ),
@@ -272,13 +272,36 @@ impl Session {
 
     /// Create a project with an explicit choice to rebuild the imported mesh's UVs.
     pub fn from_mesh_bytes_with_uvs(file_name: &str, bytes: &[u8], resolution: u32, name: &str, uv_tiles: Option<bool>, rebuild_uvs: bool) -> Result<Session> {
-        Self::from_mesh_source(file_name, Cow::Borrowed(bytes), resolution, name, uv_tiles, rebuild_uvs)
+        Self::from_mesh_source(file_name, Cow::Borrowed(bytes), resolution, name, uv_tiles, rebuild_uvs, false)
     }
 
-    fn from_mesh_source(file_name: &str, bytes: Cow<'_, [u8]>, resolution: u32, name: &str, uv_tiles: Option<bool>, rebuild_uvs: bool) -> Result<Session> {
+    /// Create from bytes with one texture set per source material and UV tile.
+    pub fn from_mesh_bytes_with_tile_sets(file_name: &str, bytes: &[u8], resolution: u32, name: &str) -> Result<Session> {
+        Self::from_mesh_source(file_name, Cow::Borrowed(bytes), resolution, name, Some(true), false, true)
+    }
+
+    fn from_mesh_source(
+        file_name: &str,
+        bytes: Cow<'_, [u8]>,
+        resolution: u32,
+        name: &str,
+        uv_tiles: Option<bool>,
+        rebuild_uvs: bool,
+        separate_uv_tiles: bool,
+    ) -> Result<Session> {
+        if separate_uv_tiles && (uv_tiles != Some(true) || rebuild_uvs) {
+            return Err(bad("file.new", "`separateUvTiles` requires `uvTiles: true` and source UVs"));
+        }
         let imported = texturecraft_formats::mesh_import::import_mesh_bytes_with_uvs(file_name, &bytes, rebuild_uvs).map_err(fe)?;
+        if separate_uv_tiles && imported.report.uvs_generated {
+            return Err(bad("file.new", "`separateUvTiles` requires source UVs"));
+        }
         let extension = ext_of(file_name);
-        let mut session = Session::new_project_tiled(name, imported.mesh, &format!("mesh.{extension}"), None, resolution, uv_tiles)?;
+        let mut session = if separate_uv_tiles {
+            crate::tile_owners::new_tile_session(name, imported.mesh, &format!("mesh.{extension}"), resolution, None)?
+        } else {
+            Session::new_project_tiled(name, imported.mesh, &format!("mesh.{extension}"), None, resolution, uv_tiles)?
+        };
 
         // Packed mesh files can have spare capacity that the project would otherwise retain
         let mut source = bytes.into_owned();
@@ -815,7 +838,8 @@ mod native {
             Ok(session)
         } else {
             let mesh_file = read_mesh("file.open", path)?;
-            let mut session = Session::from_mesh_source(&mesh_file.name, Cow::Owned(mesh_file.bytes), DEFAULT_MESH_RESOLUTION_PX, &stem_of(path), None, false)?;
+            let mut session =
+                Session::from_mesh_source(&mesh_file.name, Cow::Owned(mesh_file.bytes), DEFAULT_MESH_RESOLUTION_PX, &stem_of(path), None, false, false)?;
             session.doc.project.mesh_path = absolute(path);
             session.log.warnings("Importer", mesh_file.warnings);
             Ok(session)
@@ -844,7 +868,7 @@ mod save_task;
 #[cfg(not(target_arch = "wasm32"))]
 pub use {save_output::SaveOutput, save_task::SaveTask};
 
-/// `file.new {mesh, name?, resolution?, uvTiles?, rebuildUvs?, template?, importCameras?}`: a new project from the
+/// `file.new {mesh, name?, resolution?, uvTiles?, separateUvTiles?, rebuildUvs?, template?, importCameras?}`: a new project from the
 /// mesh file `mesh`, remembering its path for Reimport mesh.
 #[cfg(not(target_arch = "wasm32"))]
 fn new_from_mesh(session: &mut Session, params: &Value) -> Result<Value> {

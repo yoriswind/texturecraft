@@ -136,24 +136,29 @@ pub(crate) fn tangent_space_row(ui: &mut Ui) {
     );
 }
 
-/// The UV tile workflow radios under "Use UV Tile workflow": per material (what the UV tile
-/// workflow does) or one texture set per tile (not available yet). `enabled` while the workflow
-/// can be chosen and is on.
-pub(crate) fn uv_tile_radios(ui: &mut Ui, enabled: bool, disabled_hint: &str) {
+/// Choose whether UV tiles share a texture set per material or use separate sets.
+pub(crate) fn uv_tile_radios(ui: &mut Ui, enabled: bool, separate: &mut bool, disabled_hint: &str) {
     ui.indent("uv_tile_radios", |ui| {
-        let preserve = check_row(
+        let together = check_row(
             ui,
             Some(tr("Each material keeps its UV tiles in one texture set, and strokes paint across tiles")),
-            |ui| ui.add_enabled(enabled, egui::RadioButton::new(true, tr("Keep UV tiles together per material"))),
+            |ui| ui.add_enabled(enabled, egui::RadioButton::new(!*separate, tr("Keep UV tiles together per material"))),
             |_| {},
         );
-        preserve.on_disabled_hover_text(disabled_hint);
-        check_row(
+        together.on_disabled_hover_text(disabled_hint);
+        if together.clicked() {
+            *separate = false;
+        }
+        let split = check_row(
             ui,
             Some(tr("Each UV tile becomes a texture set of its own")),
-            |ui| unavailable(ui.add_enabled(false, egui::RadioButton::new(false, tr("Use a separate texture set for each tile")))),
+            |ui| ui.add_enabled(enabled, egui::RadioButton::new(*separate, tr("Use a separate texture set for each tile"))),
             |_| {},
         );
+        split.on_disabled_hover_text(disabled_hint);
+        if split.clicked() {
+            *separate = true;
+        }
     });
 }
 

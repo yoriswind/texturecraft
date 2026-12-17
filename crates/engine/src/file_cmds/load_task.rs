@@ -38,12 +38,22 @@ impl Session {
                 let template = crate::template_cmds::template_param(self, params, cmd)?;
                 let resolution =
                     u64p(params, "resolution").or(template.as_ref().map(|template| u64::from(template.resolution))).unwrap_or(DEFAULT_RESOLUTION_PX);
+                let separate_uv_tiles = match params.get("separateUvTiles") {
+                    None => false,
+                    Some(value) => value.as_bool().ok_or_else(|| bad(cmd, "`separateUvTiles` must be true or false"))?,
+                };
+                let uv_tiles = boolp(params, "uvTiles");
+                let rebuild_uvs = boolp(params, "rebuildUvs").unwrap_or(false);
+                if separate_uv_tiles && (uv_tiles != Some(true) || rebuild_uvs) {
+                    return Err(bad(cmd, "`separateUvTiles` requires `uvTiles: true` and source UVs"));
+                }
                 LoadSource::New(Box::new(MeshProjectSettings {
                     path: path.to_string(),
                     name: crate::commands::strp(params, "name").map(str::to_string).unwrap_or_else(|| stem_of(path)),
                     resolution,
-                    uv_tiles: boolp(params, "uvTiles"),
-                    rebuild_uvs: boolp(params, "rebuildUvs").unwrap_or(false),
+                    uv_tiles,
+                    separate_uv_tiles,
+                    rebuild_uvs,
                     keep_cameras: boolp(params, "importCameras") != Some(false),
                     template,
                 }))
@@ -80,6 +90,7 @@ impl LoadTask {
                     &settings.name,
                     settings.uv_tiles,
                     settings.rebuild_uvs,
+                    settings.separate_uv_tiles,
                 )?;
 
                 next.doc.project.mesh_path = absolute(&settings.path);
@@ -150,6 +161,37 @@ mod tests {
         assert_eq!(by_task.doc.project.name, in_place.doc.project.name);
         assert_eq!(by_task.doc.project.mesh_path, in_place.doc.project.mesh_path);
         assert_eq!(by_task.doc.project.texture_sets.len(), in_place.doc.project.texture_sets.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn separate_uv_tiles_are_typed_and_create_distinct_sets() {
+        let dir = temp_dir("tile-sets");
+        let mesh = dir.join("tiles.obj");
+        let obj = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 2 0 0\nv 3 0 0\nv 2 1 0\nvt 0.1 0.1\nvt 0.8 0.1\nvt 0.1 0.8\nvt 1.1 0.1\nvt 1.8 0.1\nvt 1.1 0.8\nusemtl shared\nf 1/1 2/2 3/3\nf 4/4 5/5 6/6\n";
+        std::fs::write(&mesh, obj).unwrap();
+        let session = empty_session();
+        let path = mesh.display().to_string();
+        for params in [
+            json!({"mesh": path, "separateUvTiles": "true", "uvTiles": true}),
+            json!({"mesh": path, "separateUvTiles": null, "uvTiles": true}),
+            json!({"mesh": path, "separateUvTiles": true}),
+            json!({"mesh": path, "separateUvTiles": true, "uvTiles": false}),
+            json!({"mesh": path, "separateUvTiles": true, "uvTiles": true, "rebuildUvs": true}),
+        ] {
+            assert!(session.load_task("file.new", &params).is_err());
+        }
+        let missing_uvs = dir.join("no-uv.obj");
+        std::fs::write(&missing_uvs, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        let no_uv_task = session.load_task("file.new", &json!({"mesh": missing_uvs, "uvTiles": true, "separateUvTiles": true})).unwrap();
+        assert!(no_uv_task.run().is_err());
+        let split = session.load_task("file.new", &json!({"mesh": path, "resolution": 128, "uvTiles": true, "separateUvTiles": true})).unwrap().run().unwrap();
+        assert_eq!(split.doc.project.texture_sets.len(), 2);
+        assert!(split.doc.project.texture_sets.iter().all(|set| set.source_tile.is_some()));
+        let together = session.load_task("file.new", &json!({"mesh": path, "resolution": 128, "uvTiles": true})).unwrap().run().unwrap();
+        assert_eq!(together.doc.project.texture_sets.len(), 1);
+        assert!(together.doc.project.texture_sets[0].source_tile.is_none());
+        assert_eq!(session.doc.project.name, "old");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
