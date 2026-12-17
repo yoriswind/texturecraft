@@ -121,7 +121,7 @@ const LISTED_SHORTCUTS: &[ShortcutListEntry] = &[
     ShortcutListEntry::new("viewport.frame", "Show entire mesh/path", Some("F")),
     ShortcutListEntry::new("camera.next", "Select next camera", None),
     ShortcutListEntry::new("camera.previous", "Select previous camera", None),
-    ShortcutListEntry::new("ui.bake.invertPaint", "Invert bake paint", Some("X")),
+    ShortcutListEntry::new("ui.bake.invertPaint", "Invert bake paint", None),
     ShortcutListEntry::new("ui.brush.smaller", "Decrease brush size", Some("OpenBracket")),
     ShortcutListEntry::new("ui.brush.larger", "Increase brush size", Some("CloseBracket")),
     ShortcutListEntry::new("ui.selectAllLayers", "Select all visible layer rows", None),
@@ -185,6 +185,11 @@ pub fn bindings() -> &'static [Binding] {
 }
 
 fn default_for(binding: &Binding, platform: Platform) -> Option<&'static str> {
+    // X is shared with the paint swap in Baking until either action is rebound.
+    if binding.id == "ui.bake.invertPaint" {
+        return Some("X");
+    }
+
     if matches!(binding.id, "ui.layer.copyContent" | "ui.layer.pasteContent") {
         return Some(match (binding.id, platform.is_mac()) {
             ("ui.layer.copyContent", true) => "Ctrl+Alt+C",

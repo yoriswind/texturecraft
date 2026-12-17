@@ -41,7 +41,8 @@ fn with_mesh(target: BakePaintTarget, mesh: &[u8]) -> Harness<'static, TextureCr
     ui.bake_visualization.map_preview = false;
     ui.bake_paint_brush.on = true;
     ui.bake_paint_brush.target = target;
-    ui.bake_paint_brush.value = 0.25;
+    // Cage takes signed displacement, while Skew takes a 0..1 amount.
+    ui.bake_paint_brush.value = if target == BakePaintTarget::Cage { -0.75 } else { 0.25 };
     h.run_steps(4);
     assert!(h.state().ui.bake_paint_brush.on);
     h
@@ -436,9 +437,15 @@ fn check_soft_stroke(mut h: Harness<'static, TextureCraftApp>) {
     let key = (s.ts(), BakePaintTarget::Cage);
     let on_model = s.doc.bake_paint[&key].clone();
     s.undo().unwrap();
-    texturecraft_engine::execute(s, "bake.cage.paint", &serde_json::json!({"points": points, "value":0.25, "radius":0.08, "hardness":0.0})).unwrap();
+    texturecraft_engine::execute(s, "bake.cage.paint", &serde_json::json!({"points": points, "signedStrength":-0.75, "radius":0.08, "hardness":0.0})).unwrap();
     let expected = &s.doc.bake_paint[&key];
-    assert!(on_model.values.iter().zip(&expected.values).all(|(a, b)| (a - b).abs() < 0.001), "extra dabs changed brush hardness");
+    // Signed Cage paint lives in the overlay. Compare the composed samples.
+    for y in 0..128 {
+        for x in 0..128 {
+            let uv = Vec2::new((x as f32 + 0.5) / 128.0, (y as f32 + 0.5) / 128.0);
+            assert!((on_model.sample(uv) - expected.sample(uv)).abs() < 0.001, "extra dabs changed brush hardness at {uv:?}");
+        }
+    }
 }
 
 #[test]
