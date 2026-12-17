@@ -1025,6 +1025,10 @@ to Copper Hammered can add Height.
   the 3D offset, rotation and scale and returns a placed planar to axis projection. It
   keeps the projection kind, tiling, filtering, crop and culling. Each edit takes one
   undo step. Resetting an already unplaced, default transform takes no step.
+  Before sending negative planar `frameScale` values to `layer.decal.set`, automation can check
+  for `layer.fill.mirrorAxis` in `command.list`. Older builds can clamp those values to a
+  positive size and return success. They can also refuse to edit a saved reflected frame with
+  culling enabled because their placement controls cannot fold that reflection.
 
 ## MaterialCraft materials
 

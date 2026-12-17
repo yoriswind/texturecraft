@@ -1316,16 +1316,19 @@ fn fill_mirror_axis(session: &mut Session, params: &Value) -> Result<Value> {
         _ => return Err(bad(FILL_MIRROR_AXIS, "`axis` must be x, y or z")),
     };
     let target = fill_target(session, params, FILL_MIRROR_AXIS)?;
+    // Validate before the edit, which ends any in-progress box fill
+    let mut mirrored = placement_mut(session, target)?.0.clone();
+    let projector = match &mut mirrored {
+        Projection::Planar { projector, .. }
+        | Projection::Triplanar { projector, .. }
+        | Projection::Spherical { projector, .. }
+        | Projection::Cylindrical { projector, .. } => projector,
+        _ => return Err(bad(FILL_MIRROR_AXIS, "the fill needs a planar, tri-planar, spherical or cylindrical projection")),
+    };
+    projector.scale[axis] = -projector.scale[axis];
+
     session.edit("Mirror fill projection", |session| {
-        let (projection, _) = placement_mut(session, target)?;
-        let projector = match projection {
-            Projection::Planar { projector, .. }
-            | Projection::Triplanar { projector, .. }
-            | Projection::Spherical { projector, .. }
-            | Projection::Cylindrical { projector, .. } => projector,
-            _ => return Err(bad(FILL_MIRROR_AXIS, "the fill needs a planar, tri-planar, spherical or cylindrical projection")),
-        };
-        projector.scale[axis] = -projector.scale[axis];
+        *placement_mut(session, target)?.0 = mirrored;
         Ok(())
     })?;
     Ok(Value::Null)

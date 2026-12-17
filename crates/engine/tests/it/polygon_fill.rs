@@ -93,6 +93,25 @@ fn changing_layers_during_a_box_drag_preserves_the_first_fill() {
 }
 
 #[test]
+fn refusing_to_mirror_an_unsupported_target_leaves_the_box_fill_in_progress() {
+    let mut session = Session::new_project("t", primitives::plane(2.0, 4), "test", None, 128).unwrap();
+    let paint = session.selected_layer().unwrap();
+    let fill = execute(&mut session, "layer.add.fill", &json!({})).unwrap()["layer"].as_u64().unwrap();
+    execute(&mut session, "layer.fill.projection", &json!({"layer": fill, "projection": "warp"})).unwrap();
+    execute(&mut session, "layer.select", &json!({"layer": paint.0})).unwrap();
+    let history = session.history_labels().len();
+
+    let filled = session.drag_polygon_fill_box_uv(Vec2::ZERO, Vec2::ONE).unwrap();
+    assert!(filled > 0, "the box drag changes the paint provisionally");
+    for target in [fill, paint.0] {
+        assert!(execute(&mut session, "layer.fill.mirrorAxis", &json!({"layer": target, "axis": "x"})).is_err());
+        assert_eq!(session.history_labels().len(), history, "refusing an unsupported mirror leaves the drag open");
+    }
+    assert_eq!(session.end_polygon_fill_box(), filled);
+    assert_eq!(session.history_labels().len(), history + 1, "ending the drag records its own edit");
+}
+
+#[test]
 fn changing_from_content_to_mask_during_a_box_drag_preserves_content() {
     let mut session = Session::new_project("t", primitives::plane(2.0, 4), "test", None, 128).unwrap();
     let layer = session.selected_layer().unwrap();
