@@ -139,7 +139,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set fill source",
             [],
             None,
-            "{layer? | effect?: content fill effect id | mask fill effect id (one grayscale source: no channel, enabled, solo or normalFormat), channel, color?: ([r,g,b] linear or \"#rrggbb\" sRGB)|value?|procedural?: kind, scale?, seed?, contrast?, balance?, invert?, low?, high? (the same kind keeps what is not given), resolution?: auto|textureSet|uvTile|custom, customResolution?, resolutionFactor?: -3..3, tile?: {Tile Generator settings in camelCase, as project.inspect shows them}, tileDefaults?: true (alone, they edit the channel's pattern)|image?|alpha?: library alpha id or name (its picture becomes a project image, normally alpha_<id>.png), normalFormat?: openGl|directX (the image's normal map convention; alone, it changes the channel's image)|anchor?: anchor effect id, anchorChannel?, colors?: gradient map of a color channel's procedural or anchor, 1 to 16 colors dark to light ([r, g, b] linear or \"#rrggbb\" sRGB; [] removes it; absent keeps it; alone, it changes the channel's source)|gradientMap?: true (turns the color stops on from the channel's current procedural or anchor: a procedural's low, their midpoint and high; an anchor's black, gray and white; stops already there stay), enabled?, solo?: true (this channel on, every other one off)} | {effect: filter effect id, input: image input id (distanceMap, customNoise), value?|procedural?|image?|alpha?|anchor? as a mask fill's source, or clear: true (back to its default gray)}",
+            "{layer? | effect?: content fill effect id | mask fill effect id (one grayscale source: no channel, enabled, solo or normalFormat), channel, color?: ([r,g,b] linear or \"#rrggbb\" sRGB)|value?|procedural?: kind, scale?, seed?, contrast?, balance?, invert?, low?, high? (the same kind keeps what is not given), resolution?: auto|textureSet|uvTile|custom, customResolution?, resolutionFactor?: -3..3, tile?: {Tile Generator settings in camelCase, as project.inspect shows them}, tileDefaults?: true (alone, they edit the channel's pattern)|image?|alpha?: library alpha id or name (its picture becomes a project image, normally alpha_<id>.png), normalFormat?: openGl|directX (the image's normal map convention; alone, it changes the channel's image)|anchor?: anchor effect id, anchorChannel?, anchorLevels?: {inLow?, inHigh?, gamma?, outLow?, outHigh?, clamp?, rgb?}, anchorTransparent?: bool (weight the read by anchor coverage), colors?: gradient map of a color channel's procedural or anchor, 1 to 16 colors dark to light ([r, g, b] linear or \"#rrggbb\" sRGB; [] removes it; absent keeps it; alone, it changes the channel's source)|gradientMap?: true (turns the color stops on from the channel's current procedural or anchor: a procedural's low, their midpoint and high; an anchor's black, gray and white; stops already there stay), enabled?, solo?: true (this channel on, every other one off)} | {effect: filter effect id, input: image input id (distanceMap, customNoise), value?|procedural?|image?|alpha?|anchor? as a mask fill's source, or clear: true (back to its default gray)}",
             has_layer,
             fill_set
         ),
@@ -647,8 +647,13 @@ fn fill_set(session: &mut Session, params: &Value) -> Result<Value> {
     }
 
     let source = fill_source_from(session, params, (target, channel), normal_format)?;
-    let current = fill_mut(session, target)?.sources.get(&channel).cloned();
-    let source = anchor_options(params, current.as_ref(), source)?;
+    let changes_anchor = matches!(source, Some(Source::Anchor { .. })) || edits_anchor_options(params);
+    let source = if changes_anchor {
+        let current = fill_mut(session, target)?.sources.get(&channel);
+        anchor_options(params, current, source)?
+    } else {
+        source
+    };
 
     // A library alpha that became the source joins the project's images
     let library_alpha = match &source {
@@ -736,7 +741,7 @@ fn mask_fill_set(s: &mut Session, p: &Value, effect: LayerId) -> Result<Value> {
     refuse_gray_keys(p, "a mask fill")?;
 
     let current = mask_source_mut(s, effect)?.clone();
-    let settings = p.get("anchorLevels").is_some() || p.get("anchorTransparent").is_some();
+    let settings = edits_anchor_options(p);
     let has_source = ["anchor", "value", "color", "procedural", "image", "alpha"].iter().any(|key| p.get(key).is_some());
     let (source, library_alpha) = if settings && !has_source { (current.clone(), None) } else { gray_source(s, p, effect, &current)? };
     let mut source = anchor_options(p, Some(&current), Some(source))?.ok_or_else(|| bad(FILL_SET, "an anchor is required"))?;
@@ -757,9 +762,13 @@ fn mask_fill_set(s: &mut Session, p: &Value, effect: LayerId) -> Result<Value> {
     Ok(Value::Null)
 }
 
+fn edits_anchor_options(params: &Value) -> bool {
+    params.get("anchorLevels").is_some() || params.get("anchorTransparent").is_some()
+}
+
 /// Keep anchor settings when retargeting, and edit them through the normal fill undo path.
 fn anchor_options(params: &Value, current: Option<&Source>, source: Option<Source>) -> Result<Option<Source>> {
-    let edits = params.get("anchorLevels").is_some() || params.get("anchorTransparent").is_some();
+    let edits = edits_anchor_options(params);
     let mut source = source.or_else(|| if edits { current.cloned() } else { None });
     if let Some(Source::Anchor { levels, transparent, .. }) = &mut source {
         if let Some(Source::Anchor { levels: old_levels, transparent: old_transparent, .. }) = current {
@@ -767,6 +776,9 @@ fn anchor_options(params: &Value, current: Option<&Source>, source: Option<Sourc
             *transparent = *old_transparent;
         }
         if let Some(settings) = params.get("anchorLevels") {
+            if !settings.is_object() {
+                return Err(bad(FILL_SET, "`anchorLevels` must be an object"));
+            }
             crate::mask_cmds::levels_from(FILL_SET, settings, levels)?;
             levels.affects = None;
         }

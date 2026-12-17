@@ -163,6 +163,15 @@ fn a_mask_fill_reading_a_content_anchor_picks_its_channel() {
 
     let Source::Anchor { channel, .. } = mask_fill(&harness, effect).0 else { panic!("still an anchor source") };
     assert_eq!(channel, Channel::Roughness, "the pick reads the anchor's roughness");
+
+    harness.get_by_label("Anchor settings").scroll_to_me();
+    harness.run_steps(SETTLE_FRAMES);
+    harness.get_by_label("Anchor settings").click();
+    harness.run_steps(SETTLE_FRAMES);
+    harness.get_by_label("Source coverage").click();
+    harness.run_steps(SETTLE_FRAMES);
+    assert!(matches!(mask_fill(&harness, effect).0, Source::Anchor { channel: Channel::Roughness, transparent: true, .. }));
+    assert!(!harness.get_by_role_and_label(Role::CheckBox, "Clamp").accesskit_node().is_disabled());
 }
 
 /// An instance showing its source's mask fill lists only the anchor points below both: one between the source and the instance is refused by the source's mask

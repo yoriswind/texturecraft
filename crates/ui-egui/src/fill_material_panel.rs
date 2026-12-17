@@ -275,10 +275,10 @@ pub(crate) fn source_card(
                 }
             }
         }
-        Source::Anchor { anchor, channel, .. } if slot_of == SourceSlot::Grayscale && !crate::dock::anchor_in_mask(app, anchor) => {
-            anchor_channel_row(app, sheet, base, reader, channel);
-        }
-        Source::Anchor { levels, transparent, .. } => {
+        Source::Anchor { anchor, channel, levels, transparent, .. } => {
+            if slot_of == SourceSlot::Grayscale && !crate::dock::anchor_in_mask(app, anchor) {
+                anchor_channel_row(app, sheet, base, reader, channel);
+            }
             if sheet.fold(tr("Anchor settings"), None, false) {
                 let choices = [tr("Channel value"), tr("Source coverage")];
                 if let Some(choice) = sheet.switch(tr("Transparent regions"), &choices, usize::from(transparent)) {
