@@ -140,6 +140,9 @@ fn mask_apply(layer: Operation, texel: LayerTexel, count: u32, sampled: vec4<f32
         result = blend_scalar(u32(effect.balance.z), mask, compared);
     } else {
         result = scalar_filter(effect, mask);
+        if effect.ids.y != 20u && effect.ids.y != 39u {
+            result = blend_scalar(u32(effect.balance.z), mask, result);
+        }
     }
     mask = lerp(mask, result, weight);
     stack_value = vec4(mask, 0.0, 0.0, 0.0);

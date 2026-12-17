@@ -30,6 +30,7 @@ impl StageInputs {
             kind,
             radius: texels.round().clamp(1.0, self.longest_side.max(1) as f32) as u32,
             opacity: self.opacity.clamp(0.0, 1.0),
+            blend: 0,
             amount: 0.0,
             frequency: 0.0,
             middle: if self.signed() { 0.0 } else { 0.5 },

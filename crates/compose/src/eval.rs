@@ -350,6 +350,11 @@ struct EffectPlan<'a> {
 
 impl EffectPlan<'_> {
     fn point(&self, filter: &Filter, kind: ChannelKind, value: [f32; 3]) -> Option<[f32; 3]> {
+        // The scalar sampler falls back to its input, which must not be blended with itself
+        if matches!(filter, Filter::GradientMap { colors, .. } if colors.is_empty()) {
+            return None;
+        }
+
         match &self.gradient {
             Some(gradient) => gradient.point(kind, value),
             None => filter.point(kind, value),
@@ -490,7 +495,7 @@ enum Op {
 
 /// The last neighbourhood filter of an effect stack (see [`neighbourhood_filters`])
 fn neighbourhood(effects: &[Effect], res: u32) -> Option<(usize, f32, Op)> {
-    neighbourhood_filters(effects, res, None).last()
+    neighbourhood_stages(effects, res, None, true).last()
 }
 
 /// Below this squared length an unpacked baked normal is no direction (an unbaked texel)
@@ -506,12 +511,17 @@ const MIN_SHARPEN_RADIUS: f32 = 0.75;
 
 /// The neighbourhood filters of an effect stack, bottom → top: index among the visible effects, radius in texels (`res` texels per UV tile across) and what it does.
 fn neighbourhood_filters(effects: &[Effect], res: u32, channel: Option<Channel>) -> impl Iterator<Item = (usize, f32, Op)> + '_ {
+    neighbourhood_stages(effects, res, channel, false)
+}
+
+/// A reach probe must include per-channel overrides even when the shared mode is Disable.
+fn neighbourhood_stages(effects: &[Effect], res: u32, channel: Option<Channel>, probe: bool) -> impl Iterator<Item = (usize, f32, Op)> + '_ {
     let texels = move |size: f32| (size * res as f32 / FILTER_SIZE_RESOLUTION).max(MIN_FILTER_RADIUS);
     effects
         .iter()
         .filter(|effect| effect.visible)
         .enumerate()
-        .filter(move |(_, effect)| channel.is_none_or(|channel| effect.blend_of(Some(channel)).mode != BlendMode::Disable))
+        .filter(move |(_, effect)| probe || !matches!(effect.kind, EffectKind::Filter(_)) || effect.blend_of(channel).mode != BlendMode::Disable)
         .filter_map(move |(index, effect)| match &effect.kind {
             EffectKind::Filter(Filter::Blur { radius, .. }) if *radius > 0.0 => Some((index, texels(*radius), Op::Blur(None))),
             EffectKind::Filter(Filter::Sharpen { amount }) => {
@@ -587,7 +597,9 @@ fn neighbourhood_filters(effects: &[Effect], res: u32, channel: Option<Channel>)
                 let offset = [(-dx * reach).round() as i32, (-dy * reach).round() as i32];
                 Some((index, texels(size * Filter::HALO_REACH), Op::Shadow { offset }))
             }
-            EffectKind::Filter(Filter::GradientMap { input, debug: false, .. }) if input.blur > 0.0 => Some((index, texels(input.blur), Op::PreBlur)),
+            EffectKind::Filter(Filter::GradientMap { colors, input, debug: false, .. }) if !colors.is_empty() && input.blur > 0.0 => {
+                Some((index, texels(input.blur), Op::PreBlur))
+            }
             EffectKind::Filter(Filter::SlopeBlur { radius, scale, seed, divider }) if *radius > 0.0 => {
                 Some((index, texels(divided(*radius, *divider)), Op::Slope { scale: *scale, seed: *seed }))
             }
@@ -636,11 +648,11 @@ pub fn painted_tile_margin(project: &Project, ts: usize, target: PaintTarget) ->
             };
 
             // A local halo cannot include the opposite edge read by a wrapping filter
-            if neighbourhood_filters(effects, resolution, None).any(|(index, _, _)| wraps(effects, index)) {
+            if neighbourhood_stages(effects, resolution, None, true).any(|(index, _, _)| wraps(effects, index)) {
                 return None;
             }
 
-            max_reach = neighbourhood_filters(effects, resolution, None)
+            max_reach = neighbourhood_stages(effects, resolution, None, true)
                 .map(|(_, radius, op)| filter_reach(radius, op, width.max(height), width.max(height)).1)
                 .fold(0u32, u32::saturating_add);
         }
@@ -1871,6 +1883,14 @@ fn filter_region(
         bands.for_each(|(row, values)| sample_band(row, values, &mut []));
     }
 
+    // Modes other than Replace need the unfiltered stack and the full-strength result.
+    let blend = filter_effect
+        .filter(|_| filter.is_some() && opacity > 0.0)
+        .map(|effect| effect.applied_blend(channel).mode)
+        .filter(|mode| !matches!(mode, BlendMode::Normal | BlendMode::Replace | BlendMode::Passthrough));
+    let weight = opacity;
+    let opacity = if blend.is_some() { 1.0 } else { opacity };
+
     // Color Match is independent of UV tile scale and can transform its input in place
     if let Op::ColorMatch(mut matcher) = op {
         if let Some(effect) = filter_effect.filter(|_| opacity > 0.0) {
@@ -1888,7 +1908,11 @@ fn filter_region(
             };
             let sources = read(matcher.source_mode == SourceColorMode::Input, ImageInput::SOURCE_INPUT, &mut matcher.source_color);
             let targets = read(matcher.target_mode == TargetColorMode::ImageInput, ImageInput::TARGET_INPUT, &mut matcher.target_color);
+            let original = blend.map(|mode| (mode, stack_values.clone()));
             color_match(&mut stack_values, components, &matcher, (&sources, &targets), opacity);
+            if let Some((mode, original)) = original {
+                blend_field(&mut stack_values, &original, channel, mode, weight);
+            }
         }
 
         unpremultiply(&mut stack_values, components);
@@ -1908,7 +1932,7 @@ fn filter_region(
         }
         _ => (HighpassSpace::Working, false),
     };
-    let covered = highpass_alpha.then(|| stack_values.clone());
+    let covered = (highpass_alpha || (blend.is_some() && !matches!(space, HighpassSpace::Working))).then(|| stack_values.clone());
     recode(&mut stack_values, components, |rgb| space.encode(rgb));
 
     // A periodic box reads the original line directly on each pass
@@ -2038,10 +2062,13 @@ fn filter_region(
     }
 
     // Laid on the new coverage first, so the decode divides by the alpha the colours now carry
-    if let Some(before) = covered {
-        recover(&mut result, &before, middle);
+    if highpass_alpha && let Some(before) = &covered {
+        recover(&mut result, before, middle);
     }
     recode(&mut result, field_components, |rgb| space.decode(rgb));
+    if let Some(mode) = blend {
+        blend_field(&mut result, covered.as_deref().unwrap_or(&stack_values), channel, mode, weight);
+    }
     unpremultiply(&mut result, field_components);
     Some(Field { x0: region_x, y0: region_y, w: width, h: height, comps: field_components, data: result, anchor_stages: Vec::new() })
 }
@@ -2376,6 +2403,27 @@ fn map_blurred(data: &mut [f32], orig: &[f32], comps: usize, filter: &Filter, gr
             [*r, *g, *b, *cover] = [mixed[0] * cover0, mixed[1] * cover0, mixed[2] * cover0, *cover0];
         }
         _ => {}
+    });
+}
+
+/// Blend straight colours, then mix premultiplied samples so blur can extend coverage.
+fn blend_field(result: &mut [f32], original: &[f32], channel: Option<Channel>, mode: BlendMode, weight: f32) {
+    let components = if channel.is_some() { 4 } else { 1 };
+    result.par_chunks_mut(components).zip(original.par_chunks(components)).with_min_len(MIN_PARALLEL_TEXELS).for_each(|(out, old)| {
+        let Some(channel) = channel else {
+            out[0] = old[0] + (blend1(mode, old[0], out[0]) - old[0]) * weight;
+            return;
+        };
+        if old[3] > 1e-5 && out[3] > 1e-5 {
+            let straight = |pixel: &[f32]| [pixel[0] / pixel[3], pixel[1] / pixel[3], pixel[2] / pixel[3]];
+            let (a, b) = (straight(old), straight(out));
+            let mixed = if channel.components() == 3 { blend3(mode, a, b) } else { [blend1(mode, a[0], b[0]); 3] };
+            let alpha = out[3];
+            out[..3].copy_from_slice(&mixed.map(|x| x * alpha));
+        }
+        for (value, before) in out.iter_mut().zip(old) {
+            *value = before + (*value - before) * weight;
+        }
     });
 }
 
@@ -2859,7 +2907,7 @@ fn mask_plan<'a>(inp: &EvaluationInputs<'a>, id: LayerId, mask: &'a Mask, tx: u3
         effect.filtered_mask = filtered.and_then(|field| field.anchor_stages.iter().find(|(stage, _)| *stage == index).map(|(_, field)| field));
     }
 
-    let start = filtered.and_then(|field| neighbourhood(&mask.effects, inp.gbuf.width).map(|(index, _, _)| (index, field)));
+    let start = filtered.and_then(|field| neighbourhood_filters(&mask.effects, inp.gbuf.width, None).last().map(|(index, _, _)| (index, field)));
     let compared = compared_channels(mask.effects.iter().filter(|effect| effect.visible && effect.kind.reads_stack()), Vec::new());
 
     // A folder's own content is its children: its compare sides read the stack below it
@@ -4186,21 +4234,25 @@ impl<'a, 'b> Texel<'a, 'b> {
                     value += (blend1(effect.blend, value, generated) - value) * opacity;
                 }
                 EffectKind::Levels(levels) => value += (levels.apply(value) - value) * opacity,
+                EffectKind::Filter(Filter::InvertOff) => {}
+                EffectKind::Filter(_) if effect.blend == BlendMode::Disable => {}
                 EffectKind::Filter(filter @ Filter::GradientMap { debug: true, .. }) => {
-                    let ramp = effect.ramp_at(filter, self.coords().uv.x.rem_euclid(1.0)).map_or(value, lum);
-                    value += (ramp - value) * opacity;
+                    if let Some(color) = effect.ramp_at(filter, self.coords().uv.x.rem_euclid(1.0)) {
+                        value += (blend1(effect.blend, value, lum(color)) - value) * opacity;
+                    }
                 }
                 EffectKind::Filter(Filter::GrayscaleConversion(conversion)) => {
                     let read = match &effect.input {
                         Some(source) => self.source(source, &Projection::default(), Sampling::default(), ChannelKind::Color),
                         None => [value; 3],
                     };
-                    value += (conversion.gray(read, 1.0) - value) * opacity;
+                    value += (blend1(effect.blend, value, conversion.gray(read, 1.0)) - value) * opacity;
                 }
                 EffectKind::Filter(filter) => {
                     // A gray mask uses HSL lightness and reads neighbourhoods from the prepared mask plan
-                    let filtered = effect.point(filter, ChannelKind::Scalar, [value; 3]).map_or(value, |gray| gray[0]);
-                    value += (filtered - value) * opacity;
+                    if let Some(filtered) = effect.point(filter, ChannelKind::Scalar, [value; 3]) {
+                        value += (blend1(effect.blend, value, filtered[0]) - value) * opacity;
+                    }
                 }
                 EffectKind::ColorSelection(selection) => {
                     let (selected, cover) = selection.value(self.id_color(selection.id_map.as_deref()));
@@ -4582,6 +4634,7 @@ impl<'a, 'b> Texel<'a, 'b> {
         }
 
         let opacity = effect.opacity.clamp(0.0, 1.0);
+        let filtered = |result| mix3(value, blend_chan(chan_plan, effect.blend, value, result), opacity);
         match effect.kind {
             EffectKind::Paint | EffectKind::Path(_) => {
                 let (painted, painted_coverage) = self.painted(effect.data.as_deref(), chan_plan, effect.preview);
@@ -4622,7 +4675,7 @@ impl<'a, 'b> Texel<'a, 'b> {
                             value.map(|x| (x * factor).clamp(0.0, 1.0))
                         }
                     };
-                    (mix3(value, lit, opacity), coverage)
+                    (filtered(lit), coverage)
                 }
                 _ => (value, coverage),
             },
@@ -4636,7 +4689,7 @@ impl<'a, 'b> Texel<'a, 'b> {
                             * exposure.clamp(-Filter::ENVIRONMENT_EXPOSURE_STOPS, Filter::ENVIRONMENT_EXPOSURE_STOPS).exp2();
                         let material = self.lit.unwrap_or_else(|| Channel::ALL.map(Channel::default_value));
                         let lit = EnvironmentSh::shade(value, light, ao, [*ambient_occlusion, *specular_occlusion], &material);
-                        (mix3(value, lit, opacity), coverage)
+                        (filtered(lit), coverage)
                     }
                     _ => (value, coverage),
                 }
@@ -4646,7 +4699,7 @@ impl<'a, 'b> Texel<'a, 'b> {
             EffectKind::Filter(Filter::PbrValidate(validate)) => match Channel::ALL.get(chan_plan.ch) {
                 Some(Channel::BaseColor) => {
                     let metal = self.lit.and_then(|material| material.get(Channel::Metallic.index()).map(|metal| metal[0])).unwrap_or(0.0);
-                    (mix3(value, validate.check(value, metal), opacity), coverage)
+                    (filtered(validate.check(value, metal)), coverage)
                 }
                 _ => (value, coverage),
             },
@@ -4655,13 +4708,13 @@ impl<'a, 'b> Texel<'a, 'b> {
                 let ramp = effect
                     .ramp_at(filter, self.coords().uv.x.rem_euclid(1.0))
                     .map(|color| if chan_plan.kind == ChannelKind::Color { color } else { [lum(color); 3] });
-                (ramp.map_or(value, |ramp| mix3(value, ramp, opacity)), coverage)
+                (ramp.map_or(value, filtered), coverage)
             }
 
             // Posterize with Apply to Alpha steps the content's coverage too
             EffectKind::Filter(filter @ Filter::Posterize { levels, alpha: true }) => {
                 let stepped = coverage + (posterize(coverage, *levels) - coverage) * opacity;
-                (filter.point(chan_plan.kind, value).map_or(value, |out| mix3(value, out, opacity)), stepped)
+                (filter.point(chan_plan.kind, value).map_or(value, filtered), stepped)
             }
 
             // Grayscale Conversion weighs the coverage as Alpha, or reads its Custom Input
@@ -4670,11 +4723,12 @@ impl<'a, 'b> Texel<'a, 'b> {
                     Some(source) => (Some(self.source(source, &Projection::default(), Sampling::default(), ChannelKind::Color)), 1.0),
                     None => (None, coverage),
                 };
-                (mix3(value, conversion.channel_value(chan_plan.kind, value, custom_input, alpha), opacity), coverage)
+                (filtered(conversion.channel_value(chan_plan.kind, value, custom_input, alpha)), coverage)
             }
 
+            EffectKind::Filter(Filter::InvertOff) => (value, coverage),
             // Neighbourhood filters come precomputed through `ChanPlan::start`
-            EffectKind::Filter(filter) => (effect.point(filter, chan_plan.kind, value).map_or(value, |out| mix3(value, out, opacity)), coverage),
+            EffectKind::Filter(filter) => (effect.point(filter, chan_plan.kind, value).map_or(value, filtered), coverage),
             // Anchors are recorded by `eval`; mask-only effects leave content as it is
             EffectKind::Anchor | EffectKind::Fill { .. } | EffectKind::Generator(_) | EffectKind::ColorSelection(_) | EffectKind::Compare { .. } => {
                 (value, coverage)
@@ -7146,6 +7200,83 @@ mod tests {
         content_fx(&mut f, id, EffectKind::Filter(Filter::Mosaic { size: 8.0, alpha: true }));
 
         assert!(stack_reads_neighbours(&f.project, 0));
+    }
+
+    #[test]
+    fn filter_modes_blend_the_result_on_content_and_masks() {
+        for (filter, filtered) in [(Filter::Invert, 0.75), (Filter::Blur { radius: 64.0, wrap: false }, 0.25)] {
+            for mask in [false, true] {
+                let mut f = fixture();
+                fill_layer(&mut f.project, [0.0; 3], 0.0);
+                let id = fill_layer(&mut f.project, if mask { [1.0; 3] } else { [0.25; 3] }, 0.25);
+                let filter_id = f.project.alloc_id();
+                let mut effect = Effect::new(filter_id, EffectKind::Filter(filter.clone()));
+                effect.opacity = 0.5;
+                if mask {
+                    let mut stack = Mask::new(MaskBackground::Black);
+                    let source = EffectKind::Fill { source: Source::Uniform([0.25; 3]), projection: Projection::default(), sampling: Default::default() };
+                    stack.effects.push(Effect::new(f.project.alloc_id(), source));
+                    stack.effects.push(effect);
+                    f.project.layer_mut(id).unwrap().mask = Some(stack);
+                } else {
+                    effect.channel_blends.insert(Channel::Roughness, ChannelBlend { mode: BlendMode::Multiply, opacity: 1.0 });
+                    f.project.layer_mut(id).unwrap().content_effects.push(effect);
+                }
+
+                for (mode, result) in [
+                    (BlendMode::Multiply, 0.25 * filtered),
+                    (BlendMode::Screen, 0.25 + 0.75 * filtered),
+                    (BlendMode::Disable, 0.25),
+                    (BlendMode::Normal, filtered),
+                    (BlendMode::Replace, filtered),
+                ] {
+                    f.project.effect_mut(filter_id).unwrap().blend = mode;
+                    let out = run(&f, None);
+                    let expected = 0.25 + (result - 0.25) * 0.5;
+                    let actual = out.value(Channel::BaseColor, 32, 32);
+                    assert!(close(actual, [expected; 3]), "{filter:?}, {mode:?}, mask={mask}: {actual:?} expected {expected}");
+                    if !mask {
+                        assert!((out.value(Channel::Roughness, 32, 32)[0] - 0.25 * filtered).abs() < 2e-4);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gradient_blending_requires_a_sample_even_after_blur_or_in_mask_debug_view() {
+        for (mask, debug_view) in [(true, false), (true, true), (false, false)] {
+            for colors in [Vec::new(), vec![[0.25; 3]]] {
+                let mut gradient = Filter::even_gradient(colors.clone());
+                if let Filter::GradientMap { input, debug, .. } = &mut gradient {
+                    input.blur = 8.0;
+                    *debug = debug_view;
+                }
+
+                let mut f = fixture();
+                fill_layer(&mut f.project, [0.0; 3], 0.0);
+                let id = fill_layer(&mut f.project, if mask { [1.0; 3] } else { [0.25; 3] }, 0.25);
+                let mut effect = Effect::new(f.project.alloc_id(), EffectKind::Filter(gradient));
+                effect.blend = BlendMode::Multiply;
+                if mask {
+                    let mut stack = Mask::new(MaskBackground::Black);
+                    let source = EffectKind::Fill { source: Source::Uniform([0.25; 3]), projection: Projection::default(), sampling: Default::default() };
+                    stack.effects.push(Effect::new(f.project.alloc_id(), source));
+                    stack.effects.push(effect);
+                    f.project.layer_mut(id).unwrap().mask = Some(stack);
+                } else {
+                    f.project.layer_mut(id).unwrap().content_effects.push(effect);
+                }
+
+                let out = run(&f, None);
+                let actual = out.value(Channel::BaseColor, 32, 32);
+                let expected = if colors.is_empty() { 0.25 } else { 0.25 * 0.25 };
+                assert!(close(actual, [expected; 3]), "mask={mask}, debug={debug_view}, {colors:?}: {actual:?} expected {expected}");
+                if !mask {
+                    assert!((out.value(Channel::Roughness, 32, 32)[0] - expected).abs() < 2e-4);
+                }
+            }
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub(crate) struct NeighbourhoodGpu {
     pub(super) cell_average: wgpu::ComputePipeline,
     pub(super) cell_interpolate: wgpu::ComputePipeline,
     pub(super) copy: wgpu::ComputePipeline,
+    blend: wgpu::ComputePipeline,
     // The packages' own passes (distance transforms, structure tensors, reductions)
     pub(super) box_family: box_family::Pipelines,
     pub(super) gather: gather::Pipelines,
@@ -33,12 +34,19 @@ impl NeighbourhoodGpu {
 
     /// The neighbourhood shader with the packages' files.
     pub(crate) fn source() -> String {
-        [include_str!("../shaders/noise.wgsl"), include_str!("../shaders/neighbourhood.wgsl"), box_family::WGSL, gather::WGSL].join("\n")
+        [
+            include_str!("../shaders/noise.wgsl"),
+            include_str!("../shaders/blend.wgsl"),
+            include_str!("../shaders/neighbourhood.wgsl"),
+            box_family::WGSL,
+            gather::WGSL,
+        ]
+        .join("\n")
     }
 
     /// The entry points of the built-in passes (the packages add theirs in their `Pipelines`).
     #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub(crate) const ENTRY_POINTS: [&str; 5] = ["box_blur", "apply_neighbourhood", "average_cells", "interpolate_cells", "copy_field"];
+    pub(crate) const ENTRY_POINTS: [&str; 6] = ["blend_field", "box_blur", "apply_neighbourhood", "average_cells", "interpolate_cells", "copy_field"];
 
     pub(crate) fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         const SHADER_FAMILY: &str = "tc_neighbourhood";
@@ -63,6 +71,7 @@ impl NeighbourhoodGpu {
             cell_average: pipeline("average_cells"),
             cell_interpolate: pipeline("interpolate_cells"),
             copy: pipeline("copy_field"),
+            blend: pipeline("blend_field"),
             box_family: box_family::Pipelines::new(&pipeline),
             gather: gather::Pipelines::new(&pipeline),
         }
@@ -216,6 +225,22 @@ impl NeighbourhoodGpu {
     ) {
         let [_, _, width, height] = region.rect;
         if width == 0 || height == 0 {
+            return;
+        }
+
+        // Both fields are already resident. Only non-replacing modes need a second pass.
+        if filter.blend > 2 && filter.opacity > 0.0 {
+            self.encode(device, encoder, scratch, region, NeighbourhoodFilter { blend: 0, opacity: 1.0, ..filter });
+            let params = Params {
+                rect: region.rect,
+                buffers: [region.original, 0, region.output, 0],
+                mode: [filter.blend, 0, 0, 0],
+                weights: [filter.opacity, 0.0, 0.0, 0.0],
+                field_layout: region.field_layout(filter.words),
+                stage: [filter.context, 0, 0, 0],
+                ..Params::zeroed()
+            };
+            Self::run(&self.blend, device, encoder, scratch, &params, [width.div_ceil(APPLY_WORKGROUP), height.div_ceil(APPLY_WORKGROUP)]);
             return;
         }
 
