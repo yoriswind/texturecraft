@@ -67,6 +67,7 @@ fn set_material(session: &mut Session, params: &Value) -> Result<Value> {
                 layer.channels.entry(channel).or_default();
             }
         }
+        crate::physical_size::reapply(session, target);
         Ok(())
     })?;
     Ok(Value::Null)

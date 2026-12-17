@@ -171,9 +171,8 @@ pub(crate) fn auto_unwrap_row(ui: &mut Ui) {
     );
 }
 
-/// The Physical size section: the mesh file's own unit scale is what TextureCraft uses; a custom
-/// scale and physical-size fill layers are not available yet.
-pub(crate) fn physical_size(ui: &mut Ui, id: &str, default_open: bool) {
+/// Physical size settings. Mesh unit overrides remain unavailable.
+pub(crate) fn physical_size(ui: &mut Ui, id: &str, default_open: bool, physical_materials: &mut bool) {
     const UNIT_FIELD_WIDTH_POINTS: f32 = 60.0;
 
     collapsible(ui, id, tr("Physical size"), default_open, Some(tr("The real-world size of one unit of the mesh")), |ui| {
@@ -193,7 +192,7 @@ pub(crate) fn physical_size(ui: &mut Ui, id: &str, default_open: bool) {
         check_row(
             ui,
             Some(tr("Fill layers of applied materials are scaled in physical size instead of UV space")),
-            |ui| unavailable(ui.add_enabled(false, egui::Checkbox::new(&mut false, tr("Scale material fills in real-world units")))),
+            |ui| ui.checkbox(physical_materials, tr("Scale material fills in real-world units")),
             |_| {},
         );
     });

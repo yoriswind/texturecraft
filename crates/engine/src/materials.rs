@@ -786,7 +786,14 @@ pub(crate) fn brush_fill(id: LayerId, sources: Vec<(Channel, Source)>, scale: f3
     Layer::new(
         id,
         "Brush material",
-        LayerKind::Fill(Fill { sources: sources.into_iter().collect(), projection, sampling: Default::default(), link: None, material: None }),
+        LayerKind::Fill(Fill {
+            sources: sources.into_iter().collect(),
+            projection,
+            sampling: Default::default(),
+            physical_size_cm: None,
+            link: None,
+            material: None,
+        }),
         &channels,
     )
 }
@@ -854,6 +861,7 @@ pub fn apply_at(s: &mut Session, id: &str, place: Place) -> Result<LayerId> {
         };
 
         place.apply(s, top)?;
+        crate::physical_size::reapply_tree(s, top);
         Ok(top)
     })
 }

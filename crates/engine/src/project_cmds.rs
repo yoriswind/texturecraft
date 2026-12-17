@@ -20,9 +20,18 @@ pub fn specs() -> Vec<CommandSpec> {
             "New project from a built-in mesh",
             [],
             None,
-            "{mesh?: material_ball|sphere|cube|rounded_cube|cylinder|torus|plane|crate|udim_plane, resolution?: 1024 (or the template's), name?, uvTiles?: bool (UDIM; default: when the UVs leave tile 1001), template?: project template name (see project.templates)}",
+            "{mesh?: material_ball|sphere|cube|rounded_cube|cylinder|torus|plane|crate|udim_plane, resolution?: 1024 (or the template's), name?, physicalMaterials?: bool, uvTiles?: bool (UDIM; default: when the UVs leave tile 1001), template?: project template name (see project.templates)}",
             always,
             new
+        ),
+        cmd!(
+            "project.settings",
+            "Set project settings",
+            [],
+            None,
+            "{physicalMaterials?: bool} — scale newly assigned material fills using image dimensions when available",
+            always,
+            settings
         ),
         cmd!("project.sample", "Open sample project", ["File"], None, "{}", always, sample),
         cmd!("project.inspect", "Inspect project", [], None, "{}", always, |s, _| Ok(crate::inspect::session(s))),
@@ -50,6 +59,17 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+fn settings(s: &mut Session, p: &Value) -> Result<Value> {
+    let enabled = p.get("physicalMaterials").and_then(Value::as_bool).ok_or_else(|| bad("project.settings", "`physicalMaterials` must be a boolean"))?;
+    if s.doc.project.physical_materials != enabled {
+        s.edit("Set physical material scaling", |s| {
+            s.doc.project.physical_materials = enabled;
+            Ok(())
+        })?;
+    }
+    Ok(Value::Null)
+}
+
 fn new(s: &mut Session, p: &Value) -> Result<Value> {
     let mesh_id = strp(p, "mesh").unwrap_or("material_ball");
     let mesh = primitives::builtin(mesh_id).ok_or_else(|| bad("project.new", format!("unknown built-in mesh `{mesh_id}`")))?;
@@ -60,6 +80,7 @@ fn new(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(t) = &template {
         next.apply_template(t);
     }
+    next.doc.project.physical_materials = boolp(p, "physicalMaterials").unwrap_or(false);
     s.switch_to(next);
     Ok(crate::inspect::session(s))
 }

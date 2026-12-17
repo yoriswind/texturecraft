@@ -83,6 +83,7 @@ pub mod painting;
 mod path_draft;
 pub mod path_tool;
 pub mod pbr_cmds;
+pub mod physical_size;
 mod polygon_fill;
 mod polygon_fill_drag;
 mod polygon_fill_mirror;

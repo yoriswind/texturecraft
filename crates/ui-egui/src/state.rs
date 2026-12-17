@@ -363,6 +363,9 @@ pub struct NewProject {
     /// Normal map format of the project and its imported normal maps; None keeps the template's
     #[serde(default)]
     pub normal_format: Option<NormalFormat>,
+    /// Scale newly assigned material fills using their image dimensions.
+    #[serde(default)]
+    pub physical_materials: bool,
     /// Import settings > Import cameras: keep the cameras stored in the mesh file
     #[serde(default = "import_cameras_default")]
     pub import_cameras: bool,
@@ -405,6 +408,7 @@ impl Default for NewProject {
             uv_tiles: None,
             template: default_template(),
             normal_format: None,
+            physical_materials: false,
             import_cameras: true,
             rebuild_uvs: false,
             color_management: crate::project_form::ColorManagement::Legacy,

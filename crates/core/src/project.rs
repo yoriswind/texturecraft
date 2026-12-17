@@ -642,6 +642,9 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mesh_path: String,
     pub normal_format: NormalFormat,
+    /// Apply image physical dimensions when material fills are assigned.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub physical_materials: bool,
     pub texture_sets: Vec<TextureSet>,
     pub layers: BTreeMap<LayerId, Layer>,
     pub next_id: u64,
@@ -668,6 +671,7 @@ impl Project {
             mesh_rebuild_uvs: false,
             mesh_path: String::new(),
             normal_format: NormalFormat::OpenGl,
+            physical_materials: false,
             texture_sets: Vec::new(),
             layers: BTreeMap::new(),
             next_id: 1,

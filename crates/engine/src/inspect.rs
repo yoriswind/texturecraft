@@ -46,6 +46,7 @@ fn fill_json(fill: &Fill) -> Value {
     let sources = fill.sources.iter().map(|(channel, source)| (channel.id().to_string(), source_json(source)));
     let mut out = json!({ "sources": sources.collect::<serde_json::Map<_, _>>() });
     placement_json(&fill.projection, &fill.sampling, &mut out);
+    out["physicalSizeCm"] = json!(fill.physical_size_cm);
     if let Some(link) = &fill.link {
         out["link"] = json!(link);
     }
@@ -308,6 +309,7 @@ pub fn session(session: &Session) -> Value {
     json!({
         "projectOpen": session.project_open,
         "project": session.doc.project.name,
+        "physicalMaterials": session.doc.project.physical_materials,
         "mesh": { "source": session.doc.project.mesh, "triangles": session.mesh.triangle_count(), "vertices": session.mesh.vertex_count(), "materials": session.mesh.materials },
         "path": session.path,
         "modified": session.modified,

@@ -45,6 +45,7 @@ impl Session {
                     uv_tiles: boolp(params, "uvTiles"),
                     rebuild_uvs: boolp(params, "rebuildUvs").unwrap_or(false),
                     keep_cameras: boolp(params, "importCameras") != Some(false),
+                    physical_materials: boolp(params, "physicalMaterials").unwrap_or(false),
                     template,
                 }))
             }
@@ -91,6 +92,7 @@ impl LoadTask {
                     next.apply_template(template);
                 }
 
+                next.doc.project.physical_materials = settings.physical_materials;
                 Ok(next)
             }
         }
@@ -134,7 +136,7 @@ mod tests {
         let dir = temp_dir("new");
         let mesh = dir.join("quad.obj");
         std::fs::write(&mesh, QUAD).unwrap();
-        let params = json!({"mesh": mesh.display().to_string(), "resolution": 128, "name": "Wall", "importCameras": false});
+        let params = json!({"mesh": mesh.display().to_string(), "resolution": 128, "name": "Wall", "importCameras": false, "physicalMaterials": true});
 
         let mut in_place = empty_session();
         crate::execute(&mut in_place, "file.new", &params).unwrap();
@@ -147,6 +149,7 @@ mod tests {
         adopt_loaded(&mut by_task, next);
 
         assert_eq!(by_task.doc.project.name, "Wall");
+        assert!(by_task.doc.project.physical_materials && in_place.doc.project.physical_materials);
         assert_eq!(by_task.doc.project.name, in_place.doc.project.name);
         assert_eq!(by_task.doc.project.mesh_path, in_place.doc.project.mesh_path);
         assert_eq!(by_task.doc.project.texture_sets.len(), in_place.doc.project.texture_sets.len());

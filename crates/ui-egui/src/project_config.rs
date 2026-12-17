@@ -49,6 +49,7 @@ pub(crate) fn open(app: &mut TextureCraftApp) {
         preserve: true,
         draft_name: None,
         normal_format: None,
+        physical_materials: app.session.doc.project.physical_materials,
         color_management: crate::project_form::ColorManagement::Legacy,
         confirm: false,
         project: app.session.project_id,
@@ -308,7 +309,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
                     auto_unwrap_row(ui);
 
                     ui.add_space(4.0);
-                    physical_size(ui, "project_config_physical_size", false);
+                    physical_size(ui, "project_config_physical_size", false, &mut config.physical_materials);
                     color_management(ui, "project_config_color_management", &mut config.color_management);
                 });
             });
@@ -368,6 +369,8 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
                 Some(name) => app.run("project.rename", json!({"name": name})).is_some(),
                 None => true,
             }
+            && (config.physical_materials == app.session.doc.project.physical_materials
+                || app.run("project.settings", json!({"physicalMaterials": config.physical_materials})).is_some())
     };
 
     if !done && !cancel && open {

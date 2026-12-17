@@ -793,6 +793,9 @@ pub struct Fill {
     pub projection: Projection,
     #[serde(default = "Sampling::saved_before", skip_serializing_if = "Sampling::is_saved_before")]
     pub sampling: Sampling,
+    /// Explicit physical tile dimensions in centimetres, independent of image metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physical_size_cm: Option<[f32; 2]>,
     /// Set when the sources are maps cooked from a MaterialCraft material.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<Box<MaterialLink>>,

@@ -865,6 +865,7 @@ mod tests {
             sources: [(Channel::Roughness, Source::Uniform([0.25; 3]))].into(),
             projection: Default::default(),
             sampling: Default::default(),
+            physical_size_cm: None,
             link: None,
             material: None,
         };

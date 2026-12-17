@@ -188,7 +188,9 @@ impl Session {
             }
             s.doc.project.resource_sources.extend(sources);
             let id = s.doc.project.alloc_id();
-            crate::layer_cmds::insert_selected(s, Layer::new(id, layer_name, LayerKind::Fill(fill), &channels))
+            let id = crate::layer_cmds::insert_selected(s, Layer::new(id, layer_name, LayerKind::Fill(fill), &channels))?;
+            crate::physical_size::reapply(s, crate::layer_cmds::FillTarget::Layer(id));
+            Ok(id)
         })?;
         self.images.extend(decoded);
 

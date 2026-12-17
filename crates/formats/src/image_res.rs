@@ -18,6 +18,14 @@ pub struct DecodedImage {
     pub srgb: bool,
 }
 
+/// Physical dimensions of the original image in centimetres, when its header records a valid resolution.
+pub fn image_physical_size_cm(bytes: &[u8]) -> Option<[f32; 2]> {
+    let (x, y) = craft_image_codecs::resolution_probe::file_resolution(bytes)?;
+    let (width, height) = crate::image_dimensions(bytes).ok()?;
+    let size = [width as f32 * 2.54 / x, height as f32 * 2.54 / y];
+    size.iter().all(|v| v.is_finite() && *v > 0.0).then_some(size)
+}
+
 /// Decode PNG, JPEG, TGA, TIFF, BMP, WEBP, EXR or HDR bytes. Only [`MAX_IMAGE_SIZE`] per edge
 /// and the memory the decoded pixels need bound the image.
 pub fn decode_image(bytes: &[u8]) -> Result<DecodedImage> {
@@ -294,7 +302,13 @@ pub fn gray16_png(width: u32, height: u32, values: impl Iterator<Item = f32>) ->
 
 /// A single-channel PNG and its decoded pixels, quantized identically to a saved/reloaded image.
 pub fn gray16_resource(width: u32, height: u32, values: impl Iterator<Item = f32>) -> Result<(Vec<u8>, DecodedImage)> {
-    let image = gray16_image(width, height, values)?;
+    gray16_resource_with_resolution(width, height, values, &[])
+}
+
+/// Encode an extracted channel while retaining the original image's physical resolution.
+pub fn gray16_resource_with_resolution(width: u32, height: u32, values: impl Iterator<Item = f32>, original: &[u8]) -> Result<(Vec<u8>, DecodedImage)> {
+    let mut image = gray16_image(width, height, values)?;
+    image.meta.dpi = craft_image_codecs::resolution_probe::file_resolution(original);
     let png = encode_resource_png(&image)?;
     let mut rgba = Vec::new();
     rgba.try_reserve_exact(image.data().len() / 2).map_err(|error| FormatError::TooLarge(error.to_string()))?;

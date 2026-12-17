@@ -149,7 +149,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set fill projection",
             [],
             None,
-            "{layer? | effect?: content or mask fill effect id, projection?: uvTile (Fill (Match per UV Tile))|uv|triplanar|planar|spherical|cylindrical|warp (default: the current one; a new warp's frame sits around the mesh, seen from the front), tiling?: number | [u, v] (UV transformations except on uvTile; uv: same as scale), rotation?: degrees (UV transformations), uvOffset?: [u, v] (UV transformations of a 3D projection), scale?: number | [u, v] (uv: the tiling; 3D projections but warp: one number), offset?: [u, v] (uv) | [x, y, z] (3D projections but warp; a warp is placed by its frame with layer.decal.set, and refuses either), projectorRotation?: [x, y, z] degrees, projectorScale?: number | [x, y, z] (3D projection settings; a negative axis mirrors it), shapeCrop?: cropped|extendsOutside (3D projections), backfaceCulling?: bool, backfaceAngle?: degrees, backfaceHardness?: 0..1 (planar, cylindrical), depthCulling?: bool, depthCullingHardness?: 0..1 (planar, warp; surfaces hidden from the projector behind others get none of it; new planar and warp projections start with it on at 0.75), sharpness?: 1..64 (triplanar), warpCorners?: [[x, y] × 4] (warp: top left, top right, bottom right, bottom left, across and up in frame sizes from its centre; unpulled = ±0.5), projectionDepth?: lengths of the frame's longer side it reaches in front of and behind it when cropped (warp), angle?: 1..360 degrees one repeat spans (cylindrical), axis?: 0|1|2 (planar, cylindrical), filtering?: bilinearHq|bilinearSharp|nearest (how images are read), wrap?: repeat|repeatHorizontally|repeatVertically|none (past the 0..1 tile; not tri-planar), symmetry?: bool (copies of a 3D projection; UV projections have none), symmetryType?: mirror|radial, symmetryAxis?: 0|1|2 or x|y|z (the mirror plane's normal or the turning axis), flipCopy?: [u, v] (turn the copies' images over), axisPosition?: number | [x, y, z] (where the plane or axis passes, -1..1 mesh radii from the mesh's centre), symmetryCount?: 2..64 (radial copies, the original included), angleSpan?: 1..360 degrees (radial copies spread over it; 360 spaces them evenly)} — what is not given keeps its value",
+            "{layer? | effect?: content or mask fill effect id, projection?: uvTile (Fill (Match per UV Tile))|uv|triplanar|planar|spherical|cylindrical|warp (default: the current one; a new warp's frame sits around the mesh, seen from the front), physicalSizeCm?: null | [width, height] (set a custom material size or restore the image size; set separately), tiling?: number | [u, v] (UV transformations except on uvTile; uv: same as scale), rotation?: degrees (UV transformations), uvOffset?: [u, v] (UV transformations of a 3D projection), scale?: number | [u, v] (uv: the tiling; 3D projections but warp: one number), offset?: [u, v] (uv) | [x, y, z] (3D projections but warp; a warp is placed by its frame with layer.decal.set, and refuses either), projectorRotation?: [x, y, z] degrees, projectorScale?: number | [x, y, z] (3D projection settings; a negative axis mirrors it), shapeCrop?: cropped|extendsOutside (3D projections), backfaceCulling?: bool, backfaceAngle?: degrees, backfaceHardness?: 0..1 (planar, cylindrical), depthCulling?: bool, depthCullingHardness?: 0..1 (planar, warp; surfaces hidden from the projector behind others get none of it; new planar and warp projections start with it on at 0.75), sharpness?: 1..64 (triplanar), warpCorners?: [[x, y] × 4] (warp: top left, top right, bottom right, bottom left, across and up in frame sizes from its centre; unpulled = ±0.5), projectionDepth?: lengths of the frame's longer side it reaches in front of and behind it when cropped (warp), angle?: 1..360 degrees one repeat spans (cylindrical), axis?: 0|1|2 (planar, cylindrical), filtering?: bilinearHq|bilinearSharp|nearest (how images are read), wrap?: repeat|repeatHorizontally|repeatVertically|none (past the 0..1 tile; not tri-planar), symmetry?: bool (copies of a 3D projection; UV projections have none), symmetryType?: mirror|radial, symmetryAxis?: 0|1|2 or x|y|z (the mirror plane's normal or the turning axis), flipCopy?: [u, v] (turn the copies' images over), axisPosition?: number | [x, y, z] (where the plane or axis passes, -1..1 mesh radii from the mesh's centre), symmetryCount?: 2..64 (radial copies, the original included), angleSpan?: 1..360 degrees (radial copies spread over it; 360 spaces them evenly)} — what is not given keeps its value",
             has_layer,
             fill_projection
         ),
@@ -723,6 +723,9 @@ fn fill_set(session: &mut Session, params: &Value) -> Result<Value> {
                 }
             }
         }
+        if replaces_material && matches!(target, FillTarget::Layer(_) | FillTarget::Effect(_)) {
+            crate::physical_size::reapply(session, target);
+        }
         Ok(())
     })?;
 
@@ -1276,11 +1279,42 @@ fn fill_copy_channel(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn fill_projection(s: &mut Session, p: &Value) -> Result<Value> {
     let target = fill_target(s, p, "layer.fill.projection")?;
+    if let Some(value) = p.get("physicalSizeCm") {
+        if matches!(target, FillTarget::Mask(_)) {
+            return Err(bad("layer.fill.projection", "physical size needs a material fill"));
+        }
+        let size = if value.is_null() {
+            None
+        } else {
+            let values = value
+                .as_array()
+                .filter(|v| v.len() == 2)
+                .ok_or_else(|| bad("layer.fill.projection", "physicalSizeCm must be null or two positive centimetre lengths"))?;
+            let parse = |v: &Value| v.as_f64().map(|n| n as f32).filter(|n| n.is_finite() && *n > 0.0);
+            Some([
+                parse(&values[0]).ok_or_else(|| bad("layer.fill.projection", "invalid width"))?,
+                parse(&values[1]).ok_or_else(|| bad("layer.fill.projection", "invalid height"))?,
+            ])
+        };
+        if p.as_object().is_none_or(|obj| obj.keys().any(|k| !matches!(k.as_str(), "layer" | "effect" | "physicalSizeCm"))) {
+            return Err(bad("layer.fill.projection", "set physicalSizeCm separately from other placement settings"));
+        }
+        s.edit("Set physical fill size", |s| {
+            if !crate::physical_size::override_size(s, target, size) {
+                return Err(bad("layer.fill.projection", "physical size cannot be applied to this projection or mesh"));
+            }
+            Ok(())
+        })?;
+        return Ok(Value::Null);
+    }
     let mesh = s.mesh.clone();
     s.edit("Fill projection", |s| {
         let (projection, sampling) = placement_mut(s, target)?;
         *projection = projection_from(p, "layer.fill.projection", Some(projection), || crate::warp_cmds::fitted_frame(&mesh))?;
         *sampling = sampling_from(p, "layer.fill.projection", *sampling)?;
+        if !matches!(target, FillTarget::Mask(_)) {
+            crate::physical_size::placement_changed(s, target, p);
+        }
         Ok(())
     })?;
     Ok(Value::Null)

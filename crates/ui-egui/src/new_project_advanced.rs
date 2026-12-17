@@ -158,6 +158,7 @@ pub fn create_command(new_project: &NewProject) -> Option<Value> {
         "template": new_project.template,
         "importCameras": new_project.import_cameras,
         "rebuildUvs": new_project.rebuild_uvs,
+        "physicalMaterials": new_project.physical_materials,
     }))
 }
 
@@ -194,6 +195,7 @@ fn create_project(app: &mut TextureCraftApp) -> bool {
             if let Some(template) = &template {
                 next.apply_template(template);
             }
+            next.doc.project.physical_materials = new_project.physical_materials;
             app.session.switch_to(next);
             app.pbr_import = None;
             app.resize = None;
@@ -295,7 +297,7 @@ fn advanced_settings(app: &mut TextureCraftApp, ui: &mut Ui) {
                 ask_baked_map_files(app);
             }
         });
-        physical_size(ui, "np_physical_size", true);
+        physical_size(ui, "np_physical_size", true, &mut app.ui.new_project.physical_materials);
         color_management(ui, "np_color_management", &mut app.ui.new_project.color_management);
     });
 }

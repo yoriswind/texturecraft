@@ -54,8 +54,8 @@ pub use export::{
     SourceRef, VirtualMap, list_outputs, render_maps, skip_repeated_names,
 };
 pub use image_res::{
-    DecodedImage, coverage_png, decode_cooked_image, decode_image, decode_image_within, gray16_png, gray16_resource, image_dimensions, image_pixel_bytes,
-    rgba16_resource,
+    DecodedImage, coverage_png, decode_cooked_image, decode_image, decode_image_within, gray16_png, gray16_resource, gray16_resource_with_resolution,
+    image_dimensions, image_physical_size_cm, image_pixel_bytes, rgba16_resource,
 };
 pub use mesh_export::{
     GlbTextures, NamedFiles, UsdExport, UsdFormat, UsdTextureBinding, glb_bytes, glb_export_options, obj_bytes, obj_with_mtl, usd_bytes, usd_export_options,

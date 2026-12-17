@@ -271,7 +271,7 @@ impl Session {
                         (leaf, bytes, image)
                     }
                     Take::Channel(_) | Take::Inverted => {
-                        let Some(Some((_, image))) = sources.get(&file) else { continue };
+                        let Some(Some((original, image))) = sources.get(&file) else { continue };
                         let (c, suffix, invert) = match take {
                             Take::Channel(c) => (c, ["ao", "roughness", "metallic"].get(c).copied().unwrap_or("channel"), false),
                             _ => (0, "roughness", true),
@@ -280,8 +280,8 @@ impl Session {
                             let v = p.get(c).copied().unwrap_or(0.0);
                             if invert { 1.0 - v } else { v }
                         });
-                        let (png, generated_image) =
-                            texturecraft_formats::gray16_resource(image.width, image.height, values).map_err(|error| EngineError::Other(error.to_string()))?;
+                        let (png, generated_image) = texturecraft_formats::gray16_resource_with_resolution(image.width, image.height, values, original)
+                            .map_err(|error| EngineError::Other(error.to_string()))?;
 
                         if last_use {
                             sources.remove(&file);
@@ -326,7 +326,9 @@ impl Session {
             }
             s.doc.project.resource_sources.extend(resource_sources);
             let id = s.doc.project.alloc_id();
-            crate::layer_cmds::insert_selected(s, Layer::new(id, layer_name.clone(), LayerKind::Fill(fill), &channels))
+            let id = crate::layer_cmds::insert_selected(s, Layer::new(id, layer_name.clone(), LayerKind::Fill(fill), &channels))?;
+            crate::physical_size::reapply(s, crate::layer_cmds::FillTarget::Layer(id));
+            Ok(id)
         })?;
         self.images.extend(decoded);
 
