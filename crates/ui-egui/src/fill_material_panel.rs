@@ -280,9 +280,9 @@ pub(crate) fn source_card(
                 anchor_channel_row(app, sheet, base, reader, channel);
             }
             if sheet.fold(tr("Anchor settings"), None, false) {
-                let choices = [tr("Channel value"), tr("Source coverage")];
-                if let Some(choice) = sheet.switch(tr("Transparent regions"), &choices, usize::from(transparent)) {
-                    app.run("layer.fill.set", set(json!({"anchorTransparent": choice == 1})));
+                let mut use_coverage = transparent;
+                if sheet.check(tr("Source coverage"), &mut use_coverage) {
+                    app.run("layer.fill.set", set(json!({"anchorTransparent": use_coverage})));
                 }
                 let mut curve = levels.combined();
                 let (edit, _) = sheet.embed(|ui| crate::levels_editor::levels_editor(ui, ("anchor_levels", fill_key(base), slot_of.key()), &[], &mut curve));
