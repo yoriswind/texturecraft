@@ -2673,7 +2673,12 @@ fn prepare_generators(inp: &mut EvaluationInputs, requested_mask: Option<LayerId
 
         if visible {
             let mask_effects = layer_mask(inp.project, id).filter(|mask| mask.enabled).into_iter().flat_map(|mask| &mask.effects);
-            let content_effects = inp.project.content_layer(id).filter(|layer| !layer.is_group()).into_iter().flat_map(|layer| &layer.content_effects);
+            let content_effects = inp
+                .project
+                .content_layer(id)
+                .filter(|layer| !layer.is_group() || inp.private_folder.0 == Some(id))
+                .into_iter()
+                .flat_map(|layer| &layer.content_effects);
             for effect in content_effects.chain(mask_effects).filter(|effect| effect.visible && matches!(effect.kind, EffectKind::Anchor)) {
                 anchors_below.insert(effect.id, index);
             }
@@ -3007,7 +3012,7 @@ fn plan_node<'a>(
         return None;
     }
 
-    let has_content_effects = !layer.is_group() && layer.content_effects.iter().any(|e| e.visible);
+    let has_content_effects = (!layer.is_group() || inp.private_folder.0 == Some(id)) && layer.content_effects.iter().any(|e| e.visible);
     let anchors = if has_content_effects { anchor_cuts(&layer.content_effects) } else { Vec::new() };
     let has_anchor = !anchors.is_empty() || mask_anchor || matches!(&content, Content::Group(nodes) if nodes.iter().any(|n| n.has_anchor));
     let base = Channel::BaseColor.index();
@@ -4329,12 +4334,28 @@ impl<'a, 'b> Texel<'a, 'b> {
             }
             let mask = self.tape_mask(node);
             match &node.content {
-                Content::Group(children) if node.private_folder && mask > 0.0 => {
+                Content::Group(children) if node.private_folder => {
                     // Evaluate authored contributions independently of the surrounding stack.
                     // The folder mask and opacity are applied only after its effects.
                     let mut values = [[0.0; 3]; NCH];
                     let mut child_coverage = [0.0; NCH];
                     self.eval_isolated(children, &mut values, &mut child_coverage);
+                    // Each anchor sees the visible folder prefix over the real
+                    // outer stack, including the folder mask and channel opacity.
+                    let outer = *acc;
+                    for (anchor, cut) in &node.anchors {
+                        let mut visible = outer;
+                        for c in &node.chans {
+                            let ch = c.ch;
+                            let (mut value, mut alpha) = (values[ch], child_coverage[ch]);
+                            for effect in c.effects.iter().take(cut.unwrap_or(usize::MAX)) {
+                                (value, alpha) = self.content_effect(effect, c, value, alpha);
+                            }
+                            let mode = if c.blend == BlendMode::Passthrough { BlendMode::Normal } else { c.blend };
+                            visible[ch] = mix3(outer[ch], blend_chan(c, mode, outer[ch], value), alpha * c.opacity * mask);
+                        }
+                        self.anchors.push((*anchor, visible, false));
+                    }
                     for c in &node.chans {
                         let ch = c.ch;
                         for effect in &c.effects {
@@ -4350,6 +4371,7 @@ impl<'a, 'b> Texel<'a, 'b> {
                             tracked[c.ch] += (1.0 - tracked[c.ch]) * child_coverage[c.ch] * c.opacity * mask;
                         }
                     }
+                    continue;
                 }
                 // Masked-out groups still run when they record anchors or hold the stop layer
                 Content::Group(children) if mask > 0.0 || node.has_anchor || self.stop.is_some() => {
@@ -7349,11 +7371,13 @@ soft {soft:?}"
             if root {
                 if !layer.is_group()
                     || !layer.content_effects.iter().any(|e| e.visible)
-                    || layer.content_effects.iter().filter(|e| e.visible).any(|e| !matches!(e.kind, EffectKind::Filter(Filter::Invert)))
+                    || layer.content_effects.iter().filter(|e| e.visible).any(|e| !matches!(e.kind, EffectKind::Filter(Filter::Invert) | EffectKind::Anchor))
                 {
                     return Err("unsupported folder effect");
                 }
-            } else if layer.content_effects.iter().any(|e| e.visible) {
+            } else if layer.content_effects.iter().any(|e| e.visible)
+                || layer.mask.as_ref().is_some_and(|m| m.effects.iter().any(|e| e.visible && matches!(e.kind, EffectKind::Anchor)))
+            {
                 return Err("unsupported child content effects");
             }
             match &layer.kind {
