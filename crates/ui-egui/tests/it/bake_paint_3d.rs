@@ -293,10 +293,28 @@ fn cage_drag_crosses_the_model_without_painting_between_uv_islands() {
     assert!((map.sample(left) - 0.25).abs() < 0.01);
     assert!((map.sample(right) - 0.25).abs() < 0.01);
     assert_eq!(map.sample(left.lerp(right, 0.5)), 1.0);
-    let loaded = Session::from_project_bytes(&s.to_project_bytes().unwrap()).unwrap();
-    assert_eq!(loaded.doc.bake_paint[&key].values, map.values);
+    // Ask the archive's version planner independently of the save operation.
+    // Until the coverage format is allocated it must refuse this exact data.
+    match s.project_snapshot().save_format_version() {
+        Ok(_) => {
+            let loaded = Session::from_project_bytes(&s.to_project_bytes().unwrap()).unwrap();
+            let restored = &loaded.doc.bake_paint[&key];
+            assert!(restored.has_cage_overlay());
+            assert!((restored.sample(left) - 0.25).abs() < 0.01);
+            assert!((restored.sample(right) - 0.25).abs() < 0.01);
+            assert_eq!(restored.sample(left.lerp(right, 0.5)), 1.0);
+        }
+        Err(texturecraft_engine::formats::FormatError::Invalid(message)) => {
+            assert_eq!(message, "cage paint with authored coverage requires a newer project format");
+            let error = s.to_project_bytes().expect_err("unsupported authored coverage must not be silently discarded");
+            assert_eq!(error.to_string(), texturecraft_engine::formats::FormatError::Invalid(message).to_string());
+        }
+        Err(error) => panic!("unexpected archive capability error: {error}"),
+    }
     s.undo().unwrap();
     assert!(!s.doc.bake_paint.contains_key(&key));
+    let loaded = Session::from_project_bytes(&s.to_project_bytes().unwrap()).unwrap();
+    assert!(!loaded.doc.bake_paint.contains_key(&key));
 }
 
 #[test]
@@ -474,8 +492,11 @@ fn a_map_preview_paints_the_visible_low_poly_even_if_hidden_in_setup() {
 fn additive_cage_stroke_does_not_repeat_a_shared_frame_boundary() {
     fn stroke(split: bool) -> (f32, f32) {
         let mut h = harness(BakePaintTarget::Cage);
+        command(&mut h, "camera.orthographic", serde_json::json!({}));
+        h.run_steps(3);
         let center = h.state().viewport_rect.center();
-        let [a, b, c] = [-20.0, 0.0, 20.0].map(|x| center + vec2(x, 0.0));
+        // Stay on the left face and its single UV island.
+        let [a, b, c] = [-20.0, 0.0, 20.0].map(|x| center + vec2(x - 100.0, 0.0));
         let [ua, ub, uc] = [a, b, c].map(|p| picked(h.state(), p));
         let brush = &mut h.state_mut().ui.bake_paint_brush;
         brush.cage_blend = texturecraft_ui_egui::bake_mode::CagePaintBlend::Add;
