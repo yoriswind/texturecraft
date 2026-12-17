@@ -688,12 +688,7 @@ impl Project {
 
     /// The on-disk version needed for the project's authored features and loaded floor.
     pub fn save_format_version(&self) -> u32 {
-        // Preserve the loaded floor and require the current reader for authored parallax controls.
-        if self.mesh_rebuild_uvs || self.display.parallax_strength.is_some() || self.display.parallax_samples.is_some() {
-            self.format_version.max(REBUILT_MESH_UVS_VERSION)
-        } else {
-            self.format_version
-        }
+        if self.mesh_rebuild_uvs { self.format_version.max(REBUILT_MESH_UVS_VERSION) } else { self.format_version }
     }
 
     pub fn alloc_id(&mut self) -> LayerId {
