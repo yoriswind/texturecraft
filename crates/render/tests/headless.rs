@@ -3,7 +3,7 @@ use texturecraft_core::{DisplaySettings, HeightToNormalMethod};
 use texturecraft_geom::glam::{Quat, Vec3};
 use texturecraft_geom::{OrbitCamera, primitives};
 use texturecraft_render::headless::Headless;
-use texturecraft_render::renderer::{TAA_SAMPLES, ViewportHeight};
+use texturecraft_render::renderer::{TAA_SAMPLES, ViewportHeight, ViewportShader};
 use texturecraft_render::{BakeOverlay, BakeVisualization, CageGeometry, Frame, NeutralMaterial, Shade, ViewKind};
 
 /// The UI's key light (`viewport::shade`).
@@ -1387,6 +1387,42 @@ fn depth_of_field_blurs_away_from_the_focus_plane() {
     }
     assert!(!h.renderer.accumulating(1));
     assert_ne!(render(&mut h, &taa, "dof_taa_converged").px, far.px);
+}
+
+#[test]
+fn scattering_radii_are_per_visible_material() {
+    let Some(gpu) = Headless::for_required_tests() else { return };
+    let (mut h, frame) = setup_scene(gpu);
+    let frame = shaded(&frame, |s| {
+        s.light = LIGHT;
+        s.taa = false;
+        s.sss_blur = Some([0.0; 3]);
+    });
+    checker(&mut h);
+    fill(&mut h, &[0, 1], DisplayKind::Emissive, &[0, 0, 0, 255]);
+    let display = DisplaySettings::default();
+    let mut settings = texturecraft_core::project::ShaderSettings::from(&display);
+    settings.scatter_color = [1.0, 0.5, 0.25];
+    let shader = |radius| {
+        let mut settings = settings.clone();
+        settings.scatter_radius = radius;
+        ViewportShader::from_settings(&settings, &display)
+    };
+    let height = ViewportHeight { strength: 0.0, y_factor: 1.0, in_normal: false, method: HeightToNormalMethod::Smooth, shader: None };
+    let zero = ViewportHeight { shader: Some(shader(0.0)), ..height };
+    let narrow = ViewportHeight { shader: Some(shader(0.03)), ..height };
+    let wide = ViewportHeight { shader: Some(shader(0.2)), ..height };
+    let mut draw = |frame: &Frame, heights: [ViewportHeight; 2]| render_with_heights(&mut h, frame, &heights);
+    let plain = draw(&shaded(&frame, |s| s.sss_blur = None), [zero, zero]);
+    assert_same(&plain, &draw(&frame, [zero, zero]), "zero radius preserves ordinary scattering light");
+    let mixed = draw(&frame, [narrow, wide]);
+    let narrow_only = draw(&frame, [narrow, narrow]);
+    let wide_only = draw(&frame, [wide, wide]);
+    let differs = |a: &Img, b: &Img| a.px.iter().zip(&b.px).any(|(a, b)| a.abs_diff(*b) > 1);
+    assert!(differs(&mixed, &narrow_only), "the second material uses its wider radius");
+    assert!(differs(&mixed, &wide_only), "the first material keeps its narrower radius");
+    let legacy_frame = shaded(&frame, |s| s.sss_blur = None);
+    assert_same(&draw(&legacy_frame, [height, height]), &draw(&frame, [height, height]), "zero global blur preserves the legacy unblurred view");
 }
 
 #[test]
