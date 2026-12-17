@@ -497,9 +497,6 @@ fn additive_cage_stroke_does_not_repeat_a_shared_frame_boundary() {
 
     let (whole_middle, whole_end) = stroke(false);
     let (split_middle, split_end) = stroke(true);
-    assert!(whole_middle < 0.99 && whole_end < 0.99, "both middle and terminal coverage are required");
-    assert!((whole_middle - split_middle).abs() < 0.001, "shared boundary was stamped twice");
-    assert!((whole_end - split_end).abs() < 0.001, "terminal coverage changed");
 
     // Distinct overlapping dabs must still accumulate under Add.
     let mut h = harness(BakePaintTarget::Cage);
@@ -507,5 +504,11 @@ fn additive_cage_stroke_does_not_repeat_a_shared_frame_boundary() {
     let params = serde_json::json!({"points":[[0.5,0.5],[0.51,0.5]],"radius":0.05,"hardness":1.0,"signedStrength":-0.1,"blend":"add","dabsOnly":true});
     texturecraft_engine::execute(s, "bake.cage.paint", &params).unwrap();
     let sample = s.doc.bake_paint[&(s.ts(), BakePaintTarget::Cage)].sample(Vec2::new(0.505, 0.5));
-    assert!(sample < 0.85, "distinct overlapping dabs must accumulate");
+    assert!(sample < 0.85, "distinct overlapping dabs must accumulate, got {sample}");
+
+    assert!(whole_middle < 0.99 && whole_end < 0.99, "expected whole-stroke coverage at middle={whole_middle} and end={whole_end}");
+    assert!(
+        (whole_middle - split_middle).abs() < 0.001 && (whole_end - split_end).abs() < 0.001,
+        "stroke samples differ: whole middle={whole_middle}, split middle={split_middle}, whole end={whole_end}, split end={split_end}"
+    );
 }
