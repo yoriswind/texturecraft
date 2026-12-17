@@ -145,8 +145,7 @@ pub(crate) fn uv_tile_radios(ui: &mut Ui, enabled: bool, separate: &mut bool, di
             |ui| ui.add_enabled(enabled, egui::RadioButton::new(!*separate, tr("Keep UV tiles together per material"))),
             |_| {},
         );
-        together.on_disabled_hover_text(disabled_hint);
-        if together.clicked() {
+        if together.on_disabled_hover_text(disabled_hint).clicked() {
             *separate = false;
         }
         let split = check_row(
@@ -155,8 +154,7 @@ pub(crate) fn uv_tile_radios(ui: &mut Ui, enabled: bool, separate: &mut bool, di
             |ui| ui.add_enabled(enabled, egui::RadioButton::new(*separate, tr("Use a separate texture set for each tile"))),
             |_| {},
         );
-        split.on_disabled_hover_text(disabled_hint);
-        if split.clicked() {
+        if split.on_disabled_hover_text(disabled_hint).clicked() {
             *separate = true;
         }
     });
