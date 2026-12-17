@@ -185,6 +185,9 @@ impl Session {
 
     /// [`Session::mesh_obj_with_mtl`], optionally replacing normals on the exported copy only.
     pub fn mesh_obj_with_mtl_and_normals(&mut self, stem: &str, recompute_normals: bool) -> Result<(Vec<u8>, texturecraft_formats::NamedFiles)> {
+        if self.doc.project.texture_sets.iter().any(|set| set.source_tile.is_some()) {
+            return Err(EngineError::Other("OBJ material export for split source tiles is not supported yet".into()));
+        }
         // OBJ keeps UDIM UVs, while each MTL map can hold only one image
         // Export tiled textures separately with `$udim` names
         let mut mesh = self.source_mesh();
@@ -926,7 +929,11 @@ impl Session {
             },
         };
 
-        check_materials(&self.doc.project, &mesh)?;
+        // Split sets refer to generated slots. Session construction validates their source
+        // ownership against this replacement before any state or stored bytes are changed.
+        if self.doc.project.texture_sets.iter().all(|set| set.source_tile.is_none()) {
+            check_materials(&self.doc.project, &mesh)?;
+        }
         let mut doc = self.doc.clone();
         let extension = replacement_source.as_ref().map(|(extension, _)| extension).or_else(|| self.mesh_source.as_ref().map(|(extension, _)| extension));
         if let Some(ext) = extension {
@@ -1115,6 +1122,9 @@ fn write_usd_asset(session: &Session, dir: &std::path::Path, exports: &[UsdAsset
 
 #[cfg(not(target_arch = "wasm32"))]
 fn build_usd_asset(session: &Session, dir: &std::path::Path, exports: &[UsdAssetExport], warnings: &mut Vec<String>) -> Result<std::path::PathBuf> {
+    if session.doc.project.texture_sets.iter().any(|set| set.source_tile.is_some()) {
+        return Err(EngineError::Other("Source USD asset bindings for split tiles are not supported yet".into()));
+    }
     use texturecraft_formats::{list_outputs, usd_layer_with_textures, usd_texture_bindings};
     let project = &session.doc.project;
     let mesh_name = stem_of(project.mesh.trim_start_matches("builtin:"));
@@ -1564,6 +1574,33 @@ fn close(s: &mut Session, _: &Value) -> Result<Value> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_tile_reimport_keeps_distinct_paint_and_rejects_changed_owners() {
+        let obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 2 0 0\nv 3 0 0\nv 2 1 0\nvt 0.1 0.1\nvt 0.8 0.1\nvt 0.1 0.8\nvt 1.1 0.1\nvt 1.8 0.1\nvt 1.1 0.8\nusemtl shared\nf 1/1 2/2 3/3\nf 4/4 5/5 6/6\n";
+        let mesh = import_mesh_geometry("mesh.obj", obj, MeshUvSource::from_rebuild_setting(false)).unwrap();
+        let mut session = crate::tile_owners::new_tile_session("Tiles", mesh.clone(), "mesh.obj", 128, Some(("obj".into(), obj.to_vec()))).unwrap();
+        assert_eq!(session.doc.project.texture_sets.len(), 2);
+        let ids: Vec<_> = session.doc.project.texture_sets.iter().map(|set| set.stack[0]).collect();
+        let colors = [[65535, 0, 0, 65535], [0, 0, 65535, 65535]];
+        for (&id, color) in ids.iter().zip(colors) {
+            session.doc.pixels.layer_mut(id, texturecraft_core::Channel::BaseColor, (128, 128)).set(32, 32, &color);
+        }
+        session.reimport_mesh(None, false).unwrap();
+        assert_eq!(session.source_mesh(), mesh);
+        for (&id, color) in ids.iter().zip(colors) {
+            assert_eq!(session.doc.pixels.layer(id, texturecraft_core::Channel::BaseColor).unwrap().get(32, 32), color);
+        }
+        let changed = std::str::from_utf8(obj).unwrap().replace("vt 1.", "vt 2.");
+        let replacement = texturecraft_formats::MeshFile { name: "changed.obj".into(), bytes: changed.into_bytes(), warnings: Vec::new() };
+        let before = session.source_mesh();
+        assert!(session.reimport_mesh(Some(replacement), false).is_err());
+        assert_eq!(session.source_mesh(), before);
+        for (&id, color) in ids.iter().zip(colors) {
+            assert_eq!(session.doc.pixels.layer(id, texturecraft_core::Channel::BaseColor).unwrap().get(32, 32), color);
+        }
+        assert!(session.mesh_obj_with_mtl("tiles").is_err());
+    }
 
     #[test]
     fn reimporting_an_identical_mesh_keeps_world_strokes_for_resize() {

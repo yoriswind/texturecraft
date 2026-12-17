@@ -148,13 +148,33 @@ pub(crate) fn restore_working_mesh(source: &Mesh, project: &texturecraft_core::P
 
 /// Create a session from source geometry with one paint set per material and tile.
 /// This internal entry has no user-facing command until the archive floor is assigned.
-pub fn new_tile_session(name: &str, source: Mesh, mesh_ref: &str, resolution: u32) -> Result<crate::Session> {
-    let (working, owners) = working_mesh(&source)?;
-    let mut session = crate::Session::new_project_tiled(name, working, mesh_ref, None, resolution, Some(true))?;
-    for (set, owner) in session.doc.project.texture_sets.iter_mut().zip(owners) {
+pub fn new_tile_session(name: &str, source: Mesh, mesh_ref: &str, resolution: u32, mesh_source: Option<(String, Vec<u8>)>) -> Result<crate::Session> {
+    use texturecraft_core::{Layer, LayerKind, Project, TextureSet};
+
+    let resolution = crate::session::check_resolution(resolution)?;
+    let owners: Vec<_> = triangle_owners(&source)?.into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let mut project = Project::new(name, mesh_ref);
+    for (slot, owner) in owners.into_iter().enumerate() {
+        let name = format!("{} {}", source.materials.get(owner.material).map_or("Default", String::as_str), owner.udim);
+        let mut set = TextureSet::new(name, slot, resolution);
+        set.uv_tiles = vec![owner.udim];
         set.source_tile = Some(texturecraft_core::project::SourceTile { material: owner.material, udim: owner.udim });
+        let id = project.alloc_id();
+        project.layers.insert(id, Layer::new(id, "Layer 1", LayerKind::Paint, &set.channel_list()));
+        set.stack.push(id);
+        project.texture_sets.push(set);
     }
-    crate::Session::new(session.doc, source, None)
+    let doc = crate::session::Document {
+        project,
+        pixels: Default::default(),
+        stroke_replays: Default::default(),
+        baked: Default::default(),
+        bake_paint: Default::default(),
+        resources: Default::default(),
+        bake_meshes: Default::default(),
+        painted_regions: Default::default(),
+    };
+    crate::Session::new(doc, source, mesh_source)
 }
 
 /// Build the same packed geometry used by the session's set caches. The returned
@@ -246,7 +266,7 @@ mod session_tests {
         };
         let (working, owners) = working_mesh(&source).unwrap();
         assert_eq!(working.submeshes.iter().map(|part| part.name.as_str()).collect::<Vec<_>>(), vec!["left", "middle", "right"]);
-        let mut session = new_tile_session("Tiles", source.clone(), "fixture", 128).unwrap();
+        let mut session = new_tile_session("Tiles", source.clone(), "fixture", 128, None).unwrap();
         assert_eq!(session.source_mesh(), source);
         assert_eq!(owners.len(), 2);
         let serialized = serde_json::to_value(&session.doc.project).unwrap();
