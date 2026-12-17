@@ -19,7 +19,7 @@ use egui::{Color32, ColorImage, Rect, RichText, TextureHandle, TextureOptions, U
 use texturecraft_engine::compose::{Composite, ImageRes};
 use texturecraft_engine::core::Channel;
 use texturecraft_engine::geom::{Bvh, Mesh, OrbitCamera};
-use texturecraft_render::displace::trace_geometry;
+use texturecraft_render::displace::trace_geometry_for_project;
 use texturecraft_render::gpu_trace::GpuTracer;
 use texturecraft_render::ibl::EnvImage;
 use texturecraft_render::readback::Readback;
@@ -357,12 +357,14 @@ fn prepare_cpu_materials(session: &mut texturecraft_engine::Session, height_only
 fn trace_scene(app: &TextureCraftApp, cpu_materials: bool) -> TraceScene {
     let session = &app.session;
     let display = &session.doc.project.display;
-    let revisions = composite_revisions(session, display.displacement);
+    let displace = session.doc.project.uses_displacement();
+    let revisions = composite_revisions(session, displace);
     let strengths: Vec<f32> = session.doc.project.texture_sets.iter().map(|set| set.atlas_height_strength()).collect();
-    let key = format!("{}|{revisions:?}|{strengths:?}|{}", session.mesh_id, display.displacement);
+    let assignments: Vec<_> = session.doc.project.texture_sets.iter().map(|set| (set.material, &set.shader)).collect();
+    let key = format!("{}|{revisions:?}|{strengths:?}|{displace}|{assignments:?}|{:?}", session.mesh_id, session.doc.project.shaders);
     let mut cached = app.render.geometry.lock().unwrap_or_else(PoisonError::into_inner);
     let geometry = cached.as_ref().filter(|(cached_key, ..)| *cached_key == key);
-    let need_height = display.displacement && geometry.is_none();
+    let need_height = displace && geometry.is_none();
     let mut sets: Vec<TraceSet> = session
         .doc
         .project
@@ -391,7 +393,7 @@ fn trace_scene(app: &TextureCraftApp, cpu_materials: bool) -> TraceScene {
     let (mesh, bvh) = match geometry {
         Some((_, mesh, bvh)) => (mesh.clone(), bvh.clone()),
         _ => {
-            let (mesh, bvh) = trace_geometry(&session.mesh, &session.bvh, &sets, display);
+            let (mesh, bvh) = trace_geometry_for_project(&session.mesh, &session.bvh, &sets, &session.doc.project);
             *cached = Some((key, mesh.clone(), bvh.clone()));
             (mesh, bvh)
         }
@@ -474,7 +476,7 @@ fn scene_key(session: &texturecraft_engine::Session, composites: bool) -> String
 /// composites only count when they displace the geometry. Restarting on every composited chunk
 /// would rebuild the scene and reset the render every frame of a load.
 fn gpu_scene_key(session: &texturecraft_engine::Session) -> String {
-    scene_key(session, session.doc.project.display.displacement)
+    scene_key(session, session.doc.project.uses_displacement())
 }
 
 /// What the render of scene `scene_key` depends on; a change restarts it.
@@ -777,7 +779,7 @@ fn show_gpu(app: &mut TextureCraftApp, ui: &Ui, rect: Rect) -> bool {
         return true;
     }
 
-    if app.session.doc.project.display.displacement && !prepare_cpu_materials(&mut app.session, true) {
+    if app.session.doc.project.uses_displacement() && !prepare_cpu_materials(&mut app.session, true) {
         let shown = app.render.gpu.as_ref().filter(|view| view.has_image).map(|view| view.held.unwrap_or(view.texture));
         paint(ui, rect, shown);
         ui.ctx().request_repaint();

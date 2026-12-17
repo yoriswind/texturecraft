@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use texturecraft_core::Channel;
-use texturecraft_core::project::DisplaySettings;
+use texturecraft_core::project::{DisplaySettings, Project};
 use texturecraft_geom::glam::{Vec2, Vec3, Vec4};
 use texturecraft_geom::{Bvh, Mesh, SubMesh};
 
@@ -22,6 +22,28 @@ pub fn trace_geometry(mesh: &Arc<Mesh>, bvh: &Arc<Bvh>, sets: &[TraceSet], displ
         }
         None => (mesh.clone(), bvh.clone()),
     }
+}
+
+/// Trace the same per-material displacement enabled in the viewport.
+pub fn trace_geometry_for_project(mesh: &Arc<Mesh>, bvh: &Arc<Bvh>, sets: &[TraceSet], project: &Project) -> (Arc<Mesh>, Arc<Bvh>) {
+    if !project.uses_displacement() {
+        return (mesh.clone(), bvh.clone());
+    }
+    if !project.has_named_shaders() {
+        return trace_geometry(mesh, bvh, sets, &project.display);
+    }
+    let mut enabled = sets.to_vec();
+    for set in &mut enabled {
+        let displacement = project
+            .texture_sets
+            .iter()
+            .position(|texture_set| texture_set.material == set.material)
+            .map_or(project.display.displacement, |index| project.shader_settings(index).displacement);
+        if !displacement {
+            set.height_strength = 0.0;
+        }
+    }
+    trace_geometry(mesh, bvh, &enabled, &DisplaySettings { displacement: true, ..project.display.clone() })
 }
 
 /// `mesh` subdivided like the viewport's dense copy and displaced by the height of the set over
@@ -172,6 +194,26 @@ mod tests {
         assert_eq!(heights.sample(Vec2::new(f32::NAN, 0.5)), 0.0);
         // In range, bilinear is unchanged: the centre of the 2 x 2 is the mean.
         assert!((heights.sample(Vec2::new(0.5, 0.5)) - 2.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn named_displacement_controls_trace_geometry_independently_of_global() {
+        let plane = Arc::new(primitives::plane(2.0, 1));
+        let bvh = Arc::new(Bvh::new(&plane));
+        let mut project = Project::new("test", "builtin:plane");
+        let mut texture_set = texturecraft_core::TextureSet::new("Plane", 0, 128);
+        texture_set.shader = Some("Raised".into());
+        project.texture_sets.push(texture_set);
+        let mut shader = texturecraft_core::project::ShaderSettings::from(&project.display);
+        shader.displacement = true;
+        project.shaders.insert("Raised".into(), shader);
+        assert!(project.uses_displacement());
+        assert!(!Arc::ptr_eq(&trace_geometry_for_project(&plane, &bvh, &[set(0.5, 2.0)], &project).0, &plane));
+
+        project.display.displacement = true;
+        project.shaders.get_mut("Raised").unwrap().displacement = false;
+        assert!(!project.uses_displacement());
+        assert!(Arc::ptr_eq(&trace_geometry_for_project(&plane, &bvh, &[set(0.5, 2.0)], &project).0, &plane));
     }
 
     #[test]

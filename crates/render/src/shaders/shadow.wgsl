@@ -14,7 +14,8 @@ struct ShadowPass {
 @vertex
 fn vs_shadow(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(3) uv: vec2<f32>) -> @builtin(position) vec4<f32> {
     var p = pos;
-    if (sp.disp.x > 0.5) {
+    let enabled = select(sp.disp.x, set_height.flags.y, set_height.optics.w > 0.5);
+    if (sp.disp.x > 0.5 && enabled > 0.5) {
         p = displace_by_height(pos, nrm, uv, t_height, samp, set_height.strength * sp.disp.y, sp.disp.z);
     }
     return sp.light_vp * vec4<f32>(p, 1.0);

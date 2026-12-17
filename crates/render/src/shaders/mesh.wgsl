@@ -77,7 +77,8 @@ struct VOut {
 
 // The vertex moves along its normal by the height channel
 fn displaced(v: VIn) -> vec3<f32> {
-    if (g.disp.x < 0.5) {
+    let enabled = select(g.disp.x, set_height.flags.y, set_height.optics.w > 0.5);
+    if (g.disp.x < 0.5 || enabled < 0.5) {
         return v.pos;
     }
 

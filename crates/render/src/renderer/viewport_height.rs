@@ -20,6 +20,7 @@ pub struct ViewportHeight {
 pub struct ViewportShader {
     pub spec_gloss: bool,
     pub parallax: bool,
+    pub displacement: bool,
     pub ior: f32,
     pub dielectric_f0_scale: f32,
     pub ao_intensity: f32,
@@ -41,6 +42,7 @@ impl ViewportShader {
         Self {
             spec_gloss: display.spec_gloss,
             parallax: display.parallax,
+            displacement: settings.displacement,
             ior: display.ior,
             dielectric_f0_scale: display.dielectric_f0_scale(),
             ao_intensity: display.ao_intensity,
@@ -78,7 +80,7 @@ impl ViewportHeight {
             (
                 [f32::from(u8::from(shader.spec_gloss)), shader.ior, shader.dielectric_f0_scale, 1.0],
                 [shader.scatter[0], shader.scatter[1], shader.scatter[2], shader.ao_intensity],
-                [f32::from(u8::from(shader.parallax)), 0.0, 0.0, 0.0],
+                [f32::from(u8::from(shader.parallax)), f32::from(u8::from(shader.displacement)), 0.0, 0.0],
             )
         });
         let raw = [height, optics, scatter, flags];

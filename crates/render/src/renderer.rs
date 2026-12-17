@@ -309,6 +309,7 @@ impl Shade {
         let has = |c: Channel| p.texture_sets.iter().any(|t| t.has_channel(c));
         let scatters = d.scatter_radius > 0.0 && has(Channel::ScatterWeight);
         Shade {
+            displacement: p.uses_displacement(),
             sss_blur: scatters.then(|| d.scatter_color.map(|c| c.max(0.0) * d.scatter_radius)),
             refraction: has(Channel::Transmission),
             ..Shade::from_display(d)
@@ -3884,7 +3885,7 @@ impl Renderer {
                 continue;
             }
 
-            if cached_shadow_displaces && set.height.strength != height.strength {
+            if cached_shadow_displaces && (set.height.strength != height.strength || set.height.shader != height.shader) {
                 self.shadow.key = None;
             }
 

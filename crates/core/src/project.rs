@@ -704,6 +704,14 @@ impl Project {
             .unwrap_or_else(|| ShaderSettings::from(&self.display))
     }
 
+    /// Whether any texture set needs displaced geometry.
+    pub fn uses_displacement(&self) -> bool {
+        if self.texture_sets.is_empty() {
+            return self.display.displacement;
+        }
+        (0..self.texture_sets.len()).any(|index| self.shader_settings(index).displacement)
+    }
+
     /// Older readers discard named shaders and their assignments when saving.
     pub fn has_named_shaders(&self) -> bool {
         !self.shaders.is_empty() || self.texture_sets.iter().any(|set| set.shader.is_some())

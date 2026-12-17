@@ -686,12 +686,11 @@ fn add_callback(app: &mut TextureCraftApp, ui: &Ui, rect: Rect, mut frame: Frame
             .project
             .texture_sets
             .iter()
-            .map(|set| {
-                let shader = set.shader.as_ref().and_then(|name| app.session.doc.project.shaders.get(name));
-                ViewportHeight {
-                    shader: shader.map(|settings| ViewportShader::from_settings(settings, &app.session.doc.project.display)),
-                    ..ViewportHeight::from(set)
-                }
+            .enumerate()
+            .map(|(index, set)| {
+                let project = &app.session.doc.project;
+                let shader = project.has_named_shaders().then(|| ViewportShader::from_settings(&project.shader_settings(index), &project.display));
+                ViewportHeight { shader, ..ViewportHeight::from(set) }
             })
             .collect()
     } else {
