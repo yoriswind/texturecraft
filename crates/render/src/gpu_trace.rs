@@ -345,6 +345,8 @@ fn select_ground_pipeline(ground: &[[f32; 4]; 3], previous: &mut Option<bool>) -
     (active, restart)
 }
 
+const TRACE_BODY: &str = concat!(include_str!("shaders/coverage.wgsl"), include_str!("shaders/trace.wgsl"));
+
 fn trace_source(set_capacity: u32, body: &str) -> String {
     format!("const SET_ENTRIES: u32 = {set_capacity}u;\n{}\n{}", include_str!("shaders/rays.wgsl"), body)
 }
@@ -486,7 +488,7 @@ impl GpuTracer {
     }
 
     fn ground_disabled_body() -> Result<String, String> {
-        let source = concat!(include_str!("shaders/coverage.wgsl"), include_str!("shaders/trace.wgsl"));
+        let source = TRACE_BODY;
         let (prefix, rest) = source.split_once("struct GroundSample {").ok_or("missing GroundSample declaration")?;
         let (_, main) = rest.split_once("@compute @workgroup_size(8, 8)\nfn trace_main(").ok_or("missing trace_main declaration")?;
         let (main_prefix, rest) = main.split_once("        var s: Sample;").ok_or("missing trace sample initialization")?;
@@ -585,7 +587,7 @@ impl GpuTracer {
         let ground = scene.ground.map_or([[0.0; 4]; 3], crate::trace::ground::Ground::uniform);
         if needs_ground_pipeline(ground[0][3] > 0.0, self.trace_pipe.is_some()) {
             let pipeline = scoped(device, "GPU path tracing: Ground pipeline", || {
-                let source = trace_source(self.set_capacity, concat!(include_str!("shaders/coverage.wgsl"), include_str!("shaders/trace.wgsl")));
+                let source = trace_source(self.set_capacity, TRACE_BODY);
                 let module =
                     device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("tc_trace"), source: wgpu::ShaderSource::Wgsl(source.into()) });
                 make_pipeline(device, &self.trace_bgl, &module, "trace_main", Some(self.set_capacity))
@@ -1167,6 +1169,20 @@ pub(crate) fn append_bvh_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_trace_variants_validate_without_an_adapter() -> Result<(), String> {
+        let capacity = uniform_set_capacity(&wgpu::Limits::default());
+        let ground_off = GpuTracer::ground_disabled_body()?;
+        for (label, body) in [("ground enabled", TRACE_BODY), ("ground disabled", ground_off.as_str())] {
+            let source = trace_source(capacity, body);
+            let module = naga::front::wgsl::parse_str(&source).map_err(|error| format!("{label}: {}", error.emit_to_string(&source)))?;
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default())
+                .validate(&module)
+                .map_err(|error| format!("{label}: {error:?}"))?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn disabled_scenes_never_prepare_ground_pipeline() {
