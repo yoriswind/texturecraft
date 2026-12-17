@@ -5,6 +5,9 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(test)]
+mod tile_clipping;
+
 use texturecraft_geom::Mesh;
 
 use crate::{EngineError, Result};
