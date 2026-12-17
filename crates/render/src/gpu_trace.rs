@@ -153,7 +153,7 @@ struct SceneConst {
 pub struct GpuTracer {
     trace_bgl: wgpu::BindGroupLayout,
     post_bgl: wgpu::BindGroupLayout,
-    trace_pipe: wgpu::ComputePipeline,
+    trace_pipe: Option<wgpu::ComputePipeline>,
     ground_off_pipe: wgpu::ComputePipeline,
     active_ground: Option<bool>,
     init_pipe: wgpu::ComputePipeline,
@@ -333,12 +333,43 @@ fn bits(v: Vec3, w: u32) -> [u32; 4] {
     [v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), w]
 }
 
+fn needs_ground_pipeline(ground_active: bool, pipeline_ready: bool) -> bool {
+    ground_active && !pipeline_ready
+}
+
 /// Select from the current scene and restart accumulation whenever the shader changes.
 fn select_ground_pipeline(ground: &[[f32; 4]; 3], previous: &mut Option<bool>) -> (bool, bool) {
     let active = ground[0][3] > 0.0;
     let restart = previous.is_some_and(|old| old != active);
     *previous = Some(active);
     (active, restart)
+}
+
+fn trace_source(set_capacity: u32, body: &str) -> String {
+    format!("const SET_ENTRIES: u32 = {set_capacity}u;\n{}\n{}", include_str!("shaders/rays.wgsl"), body)
+}
+
+fn make_pipeline(
+    device: &wgpu::Device,
+    bgl: &wgpu::BindGroupLayout,
+    m: &wgpu::ShaderModule,
+    entry_point: &str,
+    set_entries: Option<u32>,
+) -> wgpu::ComputePipeline {
+    let layout =
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(entry_point), bind_group_layouts: &[Some(bgl)], immediate_size: 0 });
+    let desc = wgpu::ComputePipelineDescriptor {
+        label: Some(entry_point),
+        layout: Some(&layout),
+        module: m,
+        entry_point: Some(entry_point),
+        compilation_options: Default::default(),
+        cache: None,
+    };
+    match set_entries {
+        Some(capacity) => device.cached_compute_variant(desc, capacity),
+        None => device.cached_compute_pipeline(desc),
+    }
 }
 
 impl GpuTracer {
@@ -489,31 +520,8 @@ impl GpuTracer {
             |label, src: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) });
         let set_capacity = uniform_set_capacity(&device.limits());
         let original_body = concat!(include_str!("shaders/coverage.wgsl"), include_str!("shaders/trace.wgsl"));
-        let trace_source = |body: &str| format!("const SET_ENTRIES: u32 = {set_capacity}u;\n{}\n{}", include_str!("shaders/rays.wgsl"), body);
-        let trace_module = module("tc_trace", &trace_source(original_body));
-        let ground_off_module = module("tc_trace_ground_off", &trace_source(ground_off_body));
+        let ground_off_module = module("tc_trace_ground_off", &trace_source(set_capacity, ground_off_body));
         let post_module = module("tc_trace_post", include_str!("shaders/trace_post.wgsl"));
-
-        // `set_entries`: the set capacity a generated shader embeds, so each capacity has its own cache entry
-        let pipe = |bgl: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule, entry_point: &str, set_entries: Option<u32>| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(entry_point),
-                bind_group_layouts: &[Some(bgl)],
-                immediate_size: 0,
-            });
-            let desc = wgpu::ComputePipelineDescriptor {
-                label: Some(entry_point),
-                layout: Some(&layout),
-                module: m,
-                entry_point: Some(entry_point),
-                compilation_options: Default::default(),
-                cache: None,
-            };
-            match set_entries {
-                Some(capacity) => device.cached_compute_variant(desc, capacity),
-                None => device.cached_compute_pipeline(desc),
-            }
-        };
         let post_stride = (size_of::<PostRaw>() as u32).next_multiple_of(device.limits().min_uniform_buffer_offset_alignment.max(1));
         let uniform_buffer = |label, size| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -524,14 +532,14 @@ impl GpuTracer {
             })
         };
         GpuTracer {
-            trace_pipe: pipe(&trace_bgl, &trace_module, "trace_main", Some(set_capacity)),
-            ground_off_pipe: pipe(&trace_bgl, &ground_off_module, "trace_main", Some(set_capacity | (1 << 31))),
+            trace_pipe: None,
+            ground_off_pipe: make_pipeline(device, &trace_bgl, &ground_off_module, "trace_main", Some(set_capacity | (1 << 31))),
             active_ground: None,
-            init_pipe: pipe(&post_bgl, &post_module, "denoise_init", None),
-            step_pipe: pipe(&post_bgl, &post_module, "denoise_step", None),
-            resolve_pipe: pipe(&post_bgl, &post_module, "resolve", None),
-            bloom_down_pipe: pipe(&post_bgl, &post_module, "bloom_down", None),
-            bloom_up_pipe: pipe(&post_bgl, &post_module, "bloom_up", None),
+            init_pipe: make_pipeline(device, &post_bgl, &post_module, "denoise_init", None),
+            step_pipe: make_pipeline(device, &post_bgl, &post_module, "denoise_step", None),
+            resolve_pipe: make_pipeline(device, &post_bgl, &post_module, "resolve", None),
+            bloom_down_pipe: make_pipeline(device, &post_bgl, &post_module, "bloom_down", None),
+            bloom_up_pipe: make_pipeline(device, &post_bgl, &post_module, "bloom_up", None),
             trace_bgl,
             post_bgl,
             params: uniform_buffer("tc_trace_params", size_of::<Head>() as u64 + u64::from(set_capacity) * SET_BYTES),
@@ -571,6 +579,17 @@ impl GpuTracer {
     /// Upload what changed of `scene`: the mesh and BVH (when the mesh or its texture-set
     /// mapping changed), the environment and the shading constants.
     pub fn set_scene(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &TraceScene) -> Result<(), String> {
+        // Compile the enabled shader only when a scene actually needs it. A failed
+        // compilation leaves the previous scene and accumulation untouched.
+        if needs_ground_pipeline(scene.ground.is_some(), self.trace_pipe.is_some()) {
+            let pipeline = scoped(device, "GPU path tracing: Ground pipeline", || {
+                let source = trace_source(self.set_capacity, concat!(include_str!("shaders/coverage.wgsl"), include_str!("shaders/trace.wgsl")));
+                let module =
+                    device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("tc_trace"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+                make_pipeline(device, &self.trace_bgl, &module, "trace_main", Some(self.set_capacity))
+            })?;
+            self.trace_pipe = Some(pipeline);
+        }
         let limits = device.limits();
         let max_buf = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
         let fits = |what: &str, bytes: usize| {
@@ -850,7 +869,15 @@ impl GpuTracer {
         spp: u32,
     ) -> bool {
         let (Some(acc), Some(geo), Some(env), Some(mat), Some(sc)) = (&self.acc, &self.geometry, &self.env, &self.materials, &self.scene) else { return false };
-        let (ground_is_active, restart) = select_ground_pipeline(&sc.ground, &mut self.active_ground);
+        let mut selected_ground = self.active_ground;
+        let (ground_is_active, restart) = select_ground_pipeline(&sc.ground, &mut selected_ground);
+        let pipeline = if ground_is_active {
+            let Some(pipeline) = self.trace_pipe.as_ref() else { return false };
+            pipeline
+        } else {
+            &self.ground_off_pipe
+        };
+        self.active_ground = selected_ground;
         if restart {
             for buffer in &acc.acc {
                 encoder.clear_buffer(buffer, 0, None);
@@ -906,7 +933,7 @@ impl GpuTracer {
         }
 
         let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("tc_trace"), timestamp_writes: None });
-        cpass.set_pipeline(if ground_is_active { &self.trace_pipe } else { &self.ground_off_pipe });
+        cpass.set_pipeline(pipeline);
         cpass.set_bind_group(0, &*bind, &[]);
         cpass.dispatch_workgroups(w.div_ceil(WORKGROUP), h.div_ceil(WORKGROUP), 1);
         drop(cpass);
@@ -1138,6 +1165,14 @@ pub(crate) fn append_bvh_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_scenes_never_prepare_ground_pipeline() {
+        assert!(!needs_ground_pipeline(false, false));
+        assert!(!needs_ground_pipeline(false, true));
+        assert!(needs_ground_pipeline(true, false));
+        assert!(!needs_ground_pipeline(true, true));
+    }
 
     #[test]
     fn ground_pipeline_changes_restart_accumulation() {
