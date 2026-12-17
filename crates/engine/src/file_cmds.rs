@@ -177,6 +177,15 @@ impl Session {
         texturecraft_formats::obj_bytes(&mesh, &self.doc.project.name).map_err(fe)
     }
 
+    /// Source UVs and geometry with export-only material slots for split texture sets.
+    fn source_mesh_with_set_slots(&self) -> Result<Mesh> {
+        if self.doc.project.texture_sets.iter().any(|set| set.source_tile.is_some()) {
+            crate::tile_owners::restore_working_mesh(&self.source, &self.doc.project)
+        } else {
+            Ok(self.source_mesh())
+        }
+    }
+
     /// [`Session::mesh_obj_bytes`] with an MTL material library and each material's maps (like
     /// [`Session::mesh_usd`]'s), to write next to it, named after `stem` (the OBJ file's).
     pub fn mesh_obj_with_mtl(&mut self, stem: &str) -> Result<(Vec<u8>, texturecraft_formats::NamedFiles)> {
@@ -185,12 +194,9 @@ impl Session {
 
     /// [`Session::mesh_obj_with_mtl`], optionally replacing normals on the exported copy only.
     pub fn mesh_obj_with_mtl_and_normals(&mut self, stem: &str, recompute_normals: bool) -> Result<(Vec<u8>, texturecraft_formats::NamedFiles)> {
-        if self.doc.project.texture_sets.iter().any(|set| set.source_tile.is_some()) {
-            return Err(EngineError::Other("OBJ material export for split source tiles is not supported yet".into()));
-        }
         // OBJ keeps UDIM UVs, while each MTL map can hold only one image
         // Export tiled textures separately with `$udim` names
-        let mut mesh = self.source_mesh();
+        let mut mesh = self.source_mesh_with_set_slots()?;
         if recompute_normals {
             mesh.compute_smooth_normals();
         }
@@ -200,7 +206,8 @@ impl Session {
             mesh.materials.push("default".into());
         }
 
-        let files = self.material_files(texturecraft_formats::usd_export_options(), false, mesh.materials.len())?;
+        let split = self.doc.project.texture_sets.iter().any(|set| set.source_tile.is_some());
+        let files = self.material_files(texturecraft_formats::usd_export_options(), split, mesh.materials.len())?;
         texturecraft_formats::obj_with_mtl(&mesh, &self.doc.project.name, stem, &files).map_err(fe)
     }
 
@@ -1122,9 +1129,6 @@ fn write_usd_asset(session: &Session, dir: &std::path::Path, exports: &[UsdAsset
 
 #[cfg(not(target_arch = "wasm32"))]
 fn build_usd_asset(session: &Session, dir: &std::path::Path, exports: &[UsdAssetExport], warnings: &mut Vec<String>) -> Result<std::path::PathBuf> {
-    if session.doc.project.texture_sets.iter().any(|set| set.source_tile.is_some()) {
-        return Err(EngineError::Other("Source USD asset bindings for split tiles are not supported yet".into()));
-    }
     use texturecraft_formats::{list_outputs, usd_layer_with_textures, usd_texture_bindings};
     let project = &session.doc.project;
     let mesh_name = stem_of(project.mesh.trim_start_matches("builtin:"));
@@ -1159,7 +1163,7 @@ fn build_usd_asset(session: &Session, dir: &std::path::Path, exports: &[UsdAsset
     }
 
     // A mesh without materials has one implicit material (and texture set)
-    let mut mesh = session.source_mesh();
+    let mut mesh = session.source_mesh_with_set_slots()?;
     if mesh.materials.is_empty() {
         mesh.materials.push("default".into());
     }
@@ -1599,7 +1603,39 @@ mod tests {
         for (&id, color) in ids.iter().zip(colors) {
             assert_eq!(session.doc.pixels.layer(id, texturecraft_core::Channel::BaseColor).unwrap().get(32, 32), color);
         }
-        assert!(session.mesh_obj_with_mtl("tiles").is_err());
+        let original = session.source_mesh();
+        let export_mesh = session.source_mesh_with_set_slots().unwrap();
+        assert_eq!(export_mesh.uvs, original.uvs);
+        assert_eq!(export_mesh.positions, original.positions);
+        assert_eq!(export_mesh.material_of(0), Some(0));
+        assert_eq!(export_mesh.material_of(1), Some(1));
+        let (obj, files) = session.mesh_obj_with_mtl("tiles").unwrap();
+        let obj = String::from_utf8(obj).unwrap();
+        let mtl = String::from_utf8(files[0].1.clone()).unwrap();
+        let materials: Vec<_> = obj.lines().filter_map(|line| line.strip_prefix("usemtl ")).collect();
+        assert_eq!(materials.len(), 2);
+        assert_ne!(materials[0], materials[1]);
+        for material in &materials {
+            assert!(mtl.lines().any(|line| line == format!("newmtl {material}")));
+        }
+        let maps: Vec<_> = mtl.lines().filter_map(|line| line.strip_prefix("map_Kd ")).collect();
+        assert_eq!(maps.len(), 2);
+        assert_ne!(maps[0], maps[1]);
+        for map in maps {
+            assert!(files.iter().any(|(name, _)| name == map));
+        }
+        assert_eq!(session.source_mesh(), original);
+
+        // The common OBJ exporter disambiguates material IDs and map paths after sanitization.
+        let mut collision = export_mesh;
+        collision.materials = vec!["Mat A".into(), "mat_a".into()];
+        let map = || texturecraft_formats::ExportedFile { name: "BaseColor.png".into(), bytes: vec![1, 2, 3], width: 1, height: 1, warnings: Vec::new() };
+        let (obj, files) = texturecraft_formats::obj_with_mtl(&collision, "Tiles", "m", &[vec![map()], vec![map()]]).unwrap();
+        let obj = String::from_utf8(obj).unwrap();
+        let mtl = String::from_utf8(files[0].1.clone()).unwrap();
+        assert!(obj.contains("usemtl Mat_A\n") && obj.contains("usemtl mat_a_2\n"));
+        assert!(mtl.contains("newmtl Mat_A\nKd 1 1 1\nmap_Kd m_Mat_A_BaseColor.png"));
+        assert!(mtl.contains("newmtl mat_a_2\nKd 1 1 1\nmap_Kd m_mat_a_2_BaseColor.png"));
     }
 
     #[test]
