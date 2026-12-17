@@ -62,7 +62,7 @@ fn lighting_content_effect(effect: Operation, content: vec4<f32>, channel: u32, 
             lit = lighting_environment(effect, content.rgb, normal, ao, material.x);
         }
     }
-    return vec4(lighting_mix3(content.rgb, lit, effect.low.w), content.a);
+    return vec4(filter_mix(effect, channel, content.rgb, lit), content.a);
 }
 
 // Mask compilation skips lighting and PBR validation just as the CPU does

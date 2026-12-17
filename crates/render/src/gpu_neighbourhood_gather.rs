@@ -901,8 +901,8 @@ mod tests {
     }
 
     /// FXAA matches the CPU in Base Color, Roughness, Height and the mask: the library's (alpha
-    /// kept), smoothing the alpha too, below full opacity under a Multiply layer, set to Disable
-    /// (the mask applies it anyway), after a blur and before one, and in a partial update.
+    /// kept), smoothing the alpha too, below full opacity under a Multiply layer, set to Disable,
+    /// after a blur and before one, and in a partial update.
     #[test]
     fn fxaa_matches_the_cpu() {
         let Some(mut gpu) = headless() else { return };
@@ -1334,6 +1334,7 @@ mod tests {
                 true,
             ),
             ("without a Height".to_string(), vec![(laid_over, 1.0, normal, None)], false),
+            ("Multiply without a Height".to_string(), vec![(library.clone(), 1.0, BlendMode::Multiply, None)], false),
             ("without a Height, overwriting".to_string(), vec![(library, 1.0, normal, None)], false),
         ]);
         for (label, stack, with_height) in &cases {

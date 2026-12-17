@@ -13,7 +13,10 @@ pub use crate::env_alignment::EnvAlignment;
 pub use crate::shadow_mode::ShadowMode;
 
 /// Latest project file format that TextureCraft can read.
-pub const FORMAT_VERSION: u32 = REBUILT_MESH_UVS_VERSION;
+pub const FORMAT_VERSION: u32 = FILTER_BLEND_VERSION;
+
+/// First format that blends filter results on content and masks
+pub const FILTER_BLEND_VERSION: u32 = 5;
 
 /// First format whose baked bent normal maps are in tangent space
 pub const TANGENT_BENT_NORMAL_VERSION: u32 = 3;
@@ -680,7 +683,18 @@ impl Project {
 
     /// The on-disk version that preserves the project's UV layout when read back.
     pub fn save_format_version(&self) -> u32 {
-        if self.mesh_rebuild_uvs { self.format_version.max(REBUILT_MESH_UVS_VERSION) } else { self.format_version }
+        let uses_filter_blends = self.layers.values().any(|layer| {
+            layer.content_effects.iter().chain(layer.mask.iter().flat_map(|mask| &mask.effects)).any(|effect| {
+                matches!(effect.kind, crate::EffectKind::Filter(_)) && (effect.blend != crate::BlendMode::Replace || !effect.channel_blends.is_empty())
+            })
+        });
+        if uses_filter_blends {
+            self.format_version.max(FILTER_BLEND_VERSION)
+        } else if self.mesh_rebuild_uvs {
+            self.format_version.max(REBUILT_MESH_UVS_VERSION)
+        } else {
+            self.format_version
+        }
     }
 
     pub fn alloc_id(&mut self) -> LayerId {

@@ -530,8 +530,34 @@ fn load_archive_on<R: Read + Seek, O: Read + Seek>(
         return Err(FormatError::NewerVersion { found: version, supported: FORMAT_VERSION });
     }
 
-    let (project, mut recovered) = recovery::read_project(&json).map_err(|e| malformed(KIND, format!("project.json: {e}")))?;
+    let (mut project, mut recovered) = recovery::read_project(&json).map_err(|e| malformed(KIND, format!("project.json: {e}")))?;
     drop(json);
+
+    if version < texturecraft_core::project::FILTER_BLEND_VERSION {
+        // Old filters always replaced their input, except Disable on content.
+        use texturecraft_core::{BlendMode, EffectKind};
+        for layer in project.layers.values_mut() {
+            for effect in &mut layer.content_effects {
+                if matches!(effect.kind, EffectKind::Filter(_)) {
+                    if effect.blend != BlendMode::Disable {
+                        effect.blend = BlendMode::Replace;
+                    }
+                    for blend in effect.channel_blends.values_mut() {
+                        if blend.mode != BlendMode::Disable {
+                            blend.mode = BlendMode::Replace;
+                        }
+                    }
+                }
+            }
+            if let Some(mask) = &mut layer.mask {
+                for effect in &mut mask.effects {
+                    if matches!(effect.kind, EffectKind::Filter(_)) {
+                        effect.blend = BlendMode::Replace;
+                    }
+                }
+            }
+        }
+    }
 
     project.validate()?;
     if let Some(set) = project.texture_sets.iter().find(|set| set.resolution == 0 || set.resolution > MAX_IMAGE_SIZE) {

@@ -171,6 +171,12 @@ browser, estimates of a PSD's working buffers and of a batch's encoded PSD outpu
 they don't bound the tab's total memory, as raster outputs and ZIP packaging use memory outside
 them. MaterialX uses compatible companion maps for this format. USD omits their texture bindings and returns a warning.
 
+`effect.add.filter` starts filters in Replace mode. Set `blend` on a filter with `effect.set`
+to blend the filtered result over its input before applying opacity. Disable bypasses the
+filter on both content and masks. Content supports per-channel overrides. Masks use the
+shared mode. Older projects keep their previous appearance when opened. Saving a filter
+with a non-default blend or a channel override requires project format 5.
+
 `effect.set {effect, filter: "blur", radius: 5}` replaces a filter in place, preserving its
 stack position, blend, opacity and visibility. Replacement filters start from defaults plus
 the supplied parameters; naming the current filter instead edits it without resetting omitted

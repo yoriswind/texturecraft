@@ -373,6 +373,31 @@ fn apply_neighbourhood(@builtin(global_invocation_id) id: vec3<u32>) {
     write_at(params.buffers.z, point, Texel(filtered, original.coverage));
 }
 
+const enable_extended_blend_modes: bool = true;
+
+// Keep geometric coverage separate. Filter inputs and results carry premultiplied material colour.
+@compute @workgroup_size(8, 8)
+fn blend_field(@builtin(global_invocation_id) id: vec3<u32>) {
+    let point = vec2(id.x, id.y + params.stage.z);
+    if any(point >= params.rect.zw) { return; }
+    let before = read_at(params.buffers.x, point).value;
+    let result = read_at(params.buffers.z, point);
+    var after = result.value;
+    let mode = params.mode.x;
+    if stage_context() == STAGE_MASK {
+        after.x = blend_scalar(mode, before.x, after.x);
+    } else if before.w > 1e-5 && after.w > 1e-5 {
+        let a = before.rgb / before.w;
+        let b = after.rgb / after.w;
+        var color = vec3(blend_scalar(mode, a.x, b.x));
+        if stage_context() == STAGE_COLOR || stage_context() == STAGE_NORMAL_MAP {
+            color = blend_rgb(mode, a, b);
+        }
+        after = vec4(color * after.w, after.w);
+    }
+    write_at(params.buffers.z, point, Texel(before + (after - before) * params.weights.x, result.coverage));
+}
+
 // Floor division (WGSL's rounds towards zero), for cells of a field whose origin lies below zero
 fn floor_div_cells(value: vec2<i32>, cell: i32) -> vec2<i32> {
     let quotient = value / cell;
