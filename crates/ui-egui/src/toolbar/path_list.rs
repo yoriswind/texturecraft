@@ -55,7 +55,12 @@ pub(crate) fn stored_path_rows(app: &mut TextureCraftApp, ui: &mut Ui, effect: O
                     ui.small(tr("Mask"));
                 }
                 let visibility = if row.visible { tr("Hide path") } else { tr("Show path") };
-                if ui.add_enabled(can_change, egui::Button::new(visibility)).clicked() {
+                let button = ui.add_enabled(can_change, egui::Button::new(visibility));
+                if effect.is_none() {
+                    let name = if row.visible { tr("Hide path in Paths menu") } else { tr("Show path in Paths menu") };
+                    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_change, name));
+                }
+                if button.clicked() {
                     app.run("path.visible", json!({"effect": row.effect, "id": row.id, "visible": !row.visible}));
                 }
                 ui.menu_button(tr("Path actions"), |ui| {
