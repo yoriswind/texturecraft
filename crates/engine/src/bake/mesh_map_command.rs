@@ -36,7 +36,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Bake mesh maps",
             ["Mode"],
             None,
-            "{ts?: index|[indices]|\"all\"|\"selected\", cpu?: true (skip the GPU), ...bake.settings parameters except exactTargets} → {baked, tracer: [where each set's rays ran]}; settings reach sync partners, only the requested sets bake",
+            "{ts?: index|[indices]|\"all\"|\"selected\", cpu?: true (skip the GPU), ...bake.settings parameters except exactTargets} â†’ {baked, tracer: [where each set's rays ran]}; settings reach sync partners, only the requested sets bake",
             always,
             bake_run
         ),
@@ -54,13 +54,13 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Add high definition mesh",
             [],
             None,
-            "{path} — a mesh file (glb, gltf, fbx, dae, usd, usda, usdc, usdz, abc, obj, ply, stl; base color textures from glTF, embedded FBX media, usdz packages and image files next to a .gltf or USD layer supply opacity)",
+            "{path} â€” a mesh file (glb, gltf, fbx, dae, usd, usda, usdc, usdz, abc, obj, ply, stl; base color textures from glTF, embedded FBX media, usdz packages and image files next to a .gltf or USD layer supply opacity)",
             always,
             high_add
         ),
         cmd!("bake.highPoly.remove", "Remove high definition mesh", [], None, "{index? | name? | all?: true}", always, high_remove),
         cmd!("bake.highPoly.list", "List high definition meshes", [], None, "{}", always, |s, _| Ok(meshes_json(s))),
-        cmd!("bake.cage.set", "Load cage mesh", [], None, "{path} — a mesh with the low poly's triangles", always, cage_set),
+        cmd!("bake.cage.set", "Load cage mesh", [], None, "{path} â€” a mesh with the low poly's triangles", always, cage_set),
         cmd!("bake.cage.clear", "Remove cage mesh", [], None, "{}", always, |s, _| {
             if s.doc.bake_meshes.cage.is_some() {
                 let before = s.doc.clone();
@@ -165,6 +165,18 @@ impl Session {
             settings.maps.select(maps.iter().copied());
         }
 
+        let split = self.doc.project.texture_sets.iter().any(|set| set.source_tile.is_some());
+        if split && settings.maps.id.is_enabled && settings.maps.id.parameters.source == texturecraft_core::IdColorSource::Submesh {
+            return Err(EngineError::Other("Submesh ID baking for split tiles requires original part identity".into()));
+        }
+        if split
+            && !self.doc.bake_meshes.high.is_empty()
+            && !settings.high_poly.use_low_as_high
+            && settings.high_poly.match_mode == texturecraft_core::MeshMatchMode::ByMeshName
+        {
+            return Err(EngineError::Other("Named high-poly matching for split tiles requires original part pairing".into()));
+        }
+
         // Read from the maps that bake, so a map baked alone while unchecked still gets the colours
         let needs_low_color = settings.maps.enabled().any(|map| settings.maps.reads_material_colors(map));
         let low_base_color = if needs_low_color && (settings.high_poly.use_low_as_high || self.doc.bake_meshes.high.is_empty()) {
@@ -183,6 +195,7 @@ impl Session {
             Arc::new(Vec::new())
         };
 
+        let low_base_color = self.working_low_colors(low_base_color)?;
         let high = self.bake_high(texture_set)?;
         let cage = self.bake_cage(texture_set, high.is_some())?;
         let skew = self.bake_paint(texture_set, high.is_some(), BakePaintTarget::Skew)?;
@@ -218,10 +231,28 @@ impl Session {
         })
     }
 
+    /// Bake samples index the working mesh's material slots. Expand the source
+    /// color table through the persisted owner mapping without changing the cache.
+    fn working_low_colors(&self, colors: super::MaterialColors) -> Result<super::MaterialColors> {
+        if !self.doc.project.texture_sets.iter().any(|set| set.source_tile.is_some()) {
+            return Ok(colors);
+        }
+        let mut working = vec![None; self.mesh.materials.len()];
+        for set in &self.doc.project.texture_sets {
+            let owner = set.source_tile.ok_or_else(|| EngineError::Other("Missing source material for split tile".into()))?;
+            let slot = working.get_mut(set.material).ok_or_else(|| EngineError::Other("Invalid working material slot".into()))?;
+            *slot = colors.get(owner.material).cloned().flatten();
+        }
+        Ok(Arc::new(working))
+    }
+
     /// What texture set `texture_set`'s bake reads to place its transfer rays; `None` when the set bakes without a high poly or misses its cage file
     pub fn bake_cage_inputs(&self, texture_set: usize) -> Result<Option<BakeCageInputs>> {
         let set = self.doc.project.texture_set(texture_set)?;
         let Some(high) = self.bake_high(texture_set)? else { return Ok(None) };
+        if set.source_tile.is_some() && set.bake.cage.kind == texturecraft_core::CageType::CustomFile {
+            return Err(EngineError::Other("Custom cages for split tiles require source-triangle correspondence".into()));
+        }
         let Ok(cage) = self.bake_cage(texture_set, true) else { return Ok(None) };
 
         Ok(Some(BakeCageInputs {
@@ -255,6 +286,9 @@ impl Session {
     /// Texture set `texture_set`'s cage mesh when it bakes from a high poly with a Custom File cage
     fn bake_cage(&self, texture_set: usize, has_high: bool) -> Result<Option<Arc<Mesh>>> {
         let set = self.doc.project.texture_set(texture_set)?;
+        if has_high && set.bake.cage.kind == texturecraft_core::CageType::CustomFile && set.source_tile.is_some() {
+            return Err(EngineError::Other("Custom cages for split tiles require source-triangle correspondence".into()));
+        }
         if !has_high || set.bake.cage.kind != texturecraft_core::CageType::CustomFile {
             return Ok(None);
         }
@@ -273,10 +307,12 @@ impl Session {
 
     /// The low poly texture set `texture_set` bakes: UV tiles of mixed resolutions move into its atlas
     pub(super) fn bake_mesh(&self, texture_set: usize) -> Result<Arc<Mesh>> {
-        if self.doc.project.texture_sets.iter().any(|set| set.source_tile.is_some()) {
-            return Err(EngineError::Other("Baking split per-tile sets requires source material correspondence".into()));
-        }
         let set = self.doc.project.texture_set(texture_set)?;
+        // A split set owns exactly one tile. The session mesh already has its
+        // source-preserving packed UVs and uses the same BVH triangle indices.
+        if set.source_tile.is_some() {
+            return Ok(self.mesh.clone());
+        }
         Ok(match set.tile_grid().filter(|_| !set.tile_resolutions.is_empty()) {
             Some(grid) => {
                 let mut mesh = (*self.source).clone();
@@ -1461,5 +1497,48 @@ mod bake_task_tests {
         let task = session.bake_task_only(0, BakedMap::Opacity).unwrap();
         assert!(Arc::ptr_eq(&task.low_base_color, &colours), "Opacity reads them");
         assert!(task.settings.maps.opacity.is_enabled);
+    }
+}
+
+#[cfg(test)]
+mod split_bake_tests {
+    use super::*;
+    use texturecraft_geom::glam::{Vec2, Vec3, Vec4};
+    use texturecraft_geom::{BaseColor, SubMesh};
+
+    #[test]
+    fn tasks_use_working_slots_and_source_colors() {
+        let mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, Vec3::X + Vec3::Z, Vec3::Y + Vec3::Z],
+            normals: vec![Vec3::Z; 6],
+            tangents: vec![Vec4::new(1.0, 0.0, 0.0, 1.0); 6],
+            uvs: vec![Vec2::new(0.5, 0.1), Vec2::new(1.5, 0.1), Vec2::new(0.5, 0.9), Vec2::new(0.1, 0.1), Vec2::new(0.8, 0.1), Vec2::new(0.1, 0.8)],
+            indices: vec![0, 1, 2, 3, 4, 5],
+            materials: vec!["first".into(), "second".into()],
+            submeshes: vec![
+                SubMesh { name: "first".into(), material: 0, start: 0, count: 3 },
+                SubMesh { name: "second".into(), material: 1, start: 3, count: 3 },
+            ],
+            ..Mesh::default()
+        };
+        let session = crate::tile_owners::new_tile_session("Tiles", mesh, "fixture", 128, None).unwrap();
+        let color = |factor| Some(Arc::new(BaseColor { factor, width: 0, height: 0, texels: Vec::new() }));
+        let red = Vec4::new(1.0, 0.0, 0.0, 1.0);
+        let blue = Vec4::new(0.0, 0.0, 1.0, 1.0);
+        let source_colors = Arc::new(vec![color(red), color(blue)]);
+        session.doc.bake_meshes.low_base_color.set(Ok(source_colors.clone())).unwrap();
+        let colors = session.working_low_colors(source_colors).unwrap();
+        assert_eq!(colors.len(), 3);
+        assert_eq!(colors[0].as_ref().unwrap().factor, red);
+        assert_eq!(colors[1].as_ref().unwrap().factor, red);
+        assert_eq!(colors[2].as_ref().unwrap().factor, blue);
+        for slot in 0..3 {
+            let task = session.bake_task_only(slot, BakedMap::Id).unwrap();
+            assert_eq!(task.material, slot);
+            assert!(Arc::ptr_eq(&task.mesh, &session.mesh));
+            assert!(task.mesh.triangles_of(slot).next().is_some());
+            assert!(Arc::ptr_eq(&task.bvh, &session.bvh));
+            assert_eq!(task.low_base_color[slot].as_ref().unwrap().factor, if slot < 2 { red } else { blue });
+        }
     }
 }
