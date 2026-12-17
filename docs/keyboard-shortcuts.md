@@ -46,7 +46,7 @@ on Mac. Use Fn if the keyboard sends media keys instead of function keys.
 | Warp | +, −, T | Increase or decrease handle size, switch between object and world coordinates |
 | Warp | W, E, R, Shift+W | Move, rotate, resize, place on the surface |
 | Painting | P, X, [ and ] | Pick material, invert the brush mask value, decrease or increase brush size |
-| Painting | L, D | Toggle symmetry or lazy mouse. Symmetry keeps the chosen axes |
+| Painting | L, D | Toggle symmetry or lazy mouse. L controls the selected 3D fill's symmetry, or the brush's symmetry when painting |
 | Quick mask | U, Y, I | Start or exit editing, disable and clear, invert |
 | View | F1, F2, F3, F4 | Split, 3D, 2D, swap |
 | Camera | F5, F6, F | Perspective, orthographic, frame |

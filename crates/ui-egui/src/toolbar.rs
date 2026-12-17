@@ -61,6 +61,10 @@ pub(crate) fn paint_bar(app: &mut TextureCraftApp, ui: &mut Ui) {
             tool_controls(app, ui);
         }
 
+        if crate::symmetry::fill_selected(app) {
+            Divider::vertical().show(ui);
+            crate::symmetry::toolbar_controls(app, ui);
+        }
         if warp_target.is_some() || tool_usable {
             Divider::vertical().show(ui);
         }
@@ -242,7 +246,7 @@ pub(crate) fn tool_controls(app: &mut TextureCraftApp, ui: &mut Ui) {
                 app.run("tool.brush", json!({"lazy": distance}));
             }
 
-            if crate::symmetry::applies_to(tool) {
+            if crate::symmetry::applies_to(tool) && !crate::symmetry::fill_selected(app) {
                 Divider::vertical().show(ui);
                 crate::symmetry::toolbar_controls(app, ui);
             }
@@ -268,7 +272,9 @@ pub(crate) fn tool_controls(app: &mut TextureCraftApp, ui: &mut Ui) {
         Tool::PolygonFill => {
             fill_modes(app, ui);
             Divider::vertical().show(ui);
-            crate::symmetry::toolbar_controls(app, ui);
+            if !crate::symmetry::fill_selected(app) {
+                crate::symmetry::toolbar_controls(app, ui);
+            }
         }
         Tool::ColorPicker => {
             Text::new(tr("Click the mesh to pick its material into the brush")).shade(Shade::Muted).show(ui);

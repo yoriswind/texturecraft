@@ -49,13 +49,13 @@ pub(crate) struct SymmetryManipulator {
 impl SymmetryManipulator {
     /// Handles along the axes the plane or axis can move on, or None when the manipulator is hidden
     pub(crate) fn of(app: &TextureCraftApp, rect: Rect) -> Option<SymmetryManipulator> {
-        let symmetry = app.session.tool.brush.symmetry;
-        if !app.ui.symmetry.show_manipulator || !super::shown(app) {
+        let (symmetry, target) = super::fill_target::active(app)?;
+        if !app.ui.symmetry.show_manipulator && target.is_none() {
             return None;
         }
 
         let project = |point: Vec3| crate::viewport::project(app, rect, point);
-        let (lo, hi) = app.session.mesh.bounds();
+        let (lo, hi) = app.viewport_mesh_bounds.get(&app.session.mesh);
         let origin = symmetry.origin((lo + hi) * 0.5);
         let center = project(origin)?;
         let step = ((hi - lo).length() * PROBE_FRACTION).max(MIN_PROBE);

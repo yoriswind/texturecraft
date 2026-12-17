@@ -1,5 +1,8 @@
 //! Symmetry: the toolbar toggle and settings popup, and what the 3D view draws for it
 
+mod fill_target;
+mod symmetry_intersection;
+pub(crate) use fill_target::toggle;
 pub(crate) mod plane_pick;
 mod ribbons;
 pub(crate) mod settings_popup;
@@ -30,6 +33,10 @@ const ICON: &str = "flip_horizontal";
 
 /// Radial copies a brush gets when radial symmetry is enabled
 const DEFAULT_RADIAL_COUNT: u8 = 6;
+
+pub(crate) fn fill_selected(app: &TextureCraftApp) -> bool {
+    fill_target::selected(app).is_some()
+}
 
 /// Whether `tool` paints or fills symmetry copies
 pub(crate) fn applies_to(tool: Tool) -> bool {
@@ -86,10 +93,11 @@ fn apply(app: &mut TextureCraftApp, symmetry: Symmetry) {
 
 /// The Symmetry toggle and the settings button with its popover
 pub(crate) fn toolbar_controls(app: &mut TextureCraftApp, ui: &mut Ui) {
-    let on = app.session.tool.brush.symmetry.any();
+    let selected = fill_target::selected(app);
+    let on = selected.map_or_else(|| app.session.tool.brush.symmetry.any(), |(_, fill, supported)| supported && fill.on);
     let toggled = ToggleButton::new(tr("Symmetry"), Bind::given(on)).icon(IconId::new(ICON)).icon_only().show(ui);
     if toggled.edit.value().is_some() {
-        toggle_brush(app);
+        toggle(app);
     }
 
     // No tooltip on the settings button; its label names it for screen readers
@@ -102,7 +110,24 @@ pub(crate) fn toolbar_controls(app: &mut TextureCraftApp, ui: &mut Ui) {
     // Pick point waits ends the pick and keeps the popover, as the colour bar does with its eyedropper; the next closes it
     let mut open = app.symmetry_settings_open;
     let picking = app.picking_symmetry_plane;
-    let shown = Popover::new(tr("Symmetry settings"), Bind::bound(&mut open)).opened_by(&settings.response).show(ui, |ui, _| settings_popup::show(app, ui));
+    let shown = Popover::new(tr("Symmetry settings"), Bind::bound(&mut open)).opened_by(&settings.response).show(ui, |ui, _| {
+        if let Some((target, fill, _)) = fill_target::selected(app) {
+            crate::property_sheet::PropertySheet::show(ui, ("fill_symmetry_popup", target.layer.0, target.effect.map(|id| id.0)), |sheet| {
+                if let Some((projection, _)) = target.projection_editor(app) {
+                    let projection = projection.clone();
+                    crate::fill_symmetry_panel::symmetry_section(
+                        app,
+                        sheet,
+                        &projection,
+                        texturecraft_engine::core::Sampling { symmetry: fill, ..Default::default() },
+                        &target.target(),
+                    );
+                }
+            });
+        } else {
+            settings_popup::show(app, ui);
+        }
+    });
     if picking && shown.closed == Some(CloseReason::Escape) {
         app.picking_symmetry_plane = false;
         open = true;

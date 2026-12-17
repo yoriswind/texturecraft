@@ -2,6 +2,10 @@
 
 Everything TextureCraft does today, by area. What's still missing is in [`ROADMAP.md`](../ROADMAP.md).
 
+## Fill symmetry
+
+A selected 3D fill has its own mirror or radial symmetry. Use the top-bar Symmetry button or L to toggle it, and Symmetry settings to change its axis and copies. Drag the viewport handle to move the mirror plane or radial axis. The intersection shows where it meets the model. UV fills do not support symmetry. Brush symmetry remains separate when painting layers or masks.
+
 ## Paint in 3D
 
 - **Brushes** with size, flow, stroke opacity, spacing, hardness, angle and follow path; size,

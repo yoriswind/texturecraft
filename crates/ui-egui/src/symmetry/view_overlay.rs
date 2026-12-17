@@ -7,7 +7,7 @@ use texturecraft_engine::geom::glam::Vec3;
 use texturecraft_render::OverlayQuad;
 
 use super::ribbons::Ribbons;
-use super::shown;
+
 use super::symmetry_drag::SymmetryHandles;
 use super::symmetry_manipulator::SymmetryManipulator;
 use super::symmetry_manipulator_arrow::SymmetryManipulatorArrow;
@@ -65,11 +65,7 @@ pub(super) fn color(linear: [f32; 3], alpha: u8) -> Color32 {
 
 /// The planes, the axis and where the planes cut the mesh, drawn by the renderer: the mesh hides them pixel by pixel where it is in front
 pub(crate) fn scene_overlay(app: &TextureCraftApp, rect: Rect) -> Vec<OverlayQuad> {
-    if !shown(app) {
-        return Vec::new();
-    }
-
-    let symmetry = app.session.tool.brush.symmetry;
+    let Some((symmetry, target)) = super::fill_target::active(app) else { return Vec::new() };
     let display = app.ui.symmetry;
     let (lo, hi) = app.viewport_mesh_bounds.get(&app.session.mesh);
     let origin = symmetry.origin((lo + hi) * 0.5);
@@ -81,7 +77,7 @@ pub(crate) fn scene_overlay(app: &TextureCraftApp, rect: Rect) -> Vec<OverlayQua
             continue;
         }
 
-        if display.show_plane {
+        if target.is_none() && display.show_plane {
             let margin = (hi - lo) * PLANE_MARGIN;
             let (lo, hi) = (lo - margin, hi + margin);
             let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
@@ -93,20 +89,26 @@ pub(crate) fn scene_overlay(app: &TextureCraftApp, rect: Rect) -> Vec<OverlayQua
             let corners = [corner(lo[u], lo[v]), corner(hi[u], lo[v]), corner(hi[u], hi[v]), corner(lo[u], hi[v])];
             quads.push(OverlayQuad { corners, color: display.color, opacity: PLANE_OPACITY });
         }
-        if display.show_intersection {
-            // The session keeps the cut at the plane's own offset, refreshed when the mesh or the offset changes
-            let segments = app.session.symmetry_cut_lines(axis);
-            quads.extend(segments.iter().map(|[from, to]| ribbon.quad(*from, *to, INTERSECTION_WIDTH, display.color, LINE_OPACITY)));
+        if target.is_some() || display.show_intersection {
+            let segments =
+                if target.is_some() { super::symmetry_intersection::fill_cut(app, axis, origin[axis]) } else { app.session.symmetry_cut_lines(axis) };
+            let tint = if target.is_some() { axis_tint(axis) } else { display.color };
+            quads.extend(segments.iter().map(|[from, to]| ribbon.quad(*from, *to, INTERSECTION_WIDTH, tint, LINE_OPACITY)));
         }
     }
 
-    if display.show_axis && symmetry.radial_mode() {
+    if target.is_none() && display.show_axis && symmetry.radial_mode() {
         let direction = symmetry.radial_axis();
         let reach = (hi - lo).length() * 0.5;
         quads.push(ribbon.quad(origin - direction * reach, origin + direction * reach, AXIS_WIDTH, display.color, AXIS_OPACITY));
     }
 
     quads
+}
+
+fn axis_tint(axis: usize) -> [f32; 3] {
+    let c = crate::theme::AXIS_COLORS[axis];
+    [c.r(), c.g(), c.b()].map(|v| texturecraft_engine::texel::srgb_to_linear(f32::from(v) / 255.0))
 }
 
 /// Whether `point` is on the mesh's surface where the camera sees it: in the air (a copy that missed the mesh) or hidden behind the mesh, it is not
@@ -123,21 +125,17 @@ pub(crate) fn on_visible_surface(app: &TextureCraftApp, rect: Rect, point: Vec3,
 /// Over the 3D view `rect`: where the radial axis enters the mesh and the manipulator, the dragged handle in the accent.
 /// The brush cursor's copies are the brush cursor's own
 pub(crate) fn overlay(app: &TextureCraftApp, draw: &Draw, rect: Rect, handles: &SymmetryHandles) {
-    if !shown(app) {
-        return;
-    }
-
-    let symmetry = app.session.tool.brush.symmetry;
+    let Some((symmetry, target)) = super::fill_target::active(app) else { return };
     let display = app.ui.symmetry;
     let (lo, hi) = app.viewport_mesh_bounds.get(&app.session.mesh);
     let origin = symmetry.origin((lo + hi) * 0.5);
     let diagonal = (hi - lo).length();
     let tolerance = diagonal * VISIBILITY_TOLERANCE;
-    let line = DataColor::new(color(display.color, u8::MAX));
+    let line = DataColor::new(target.map_or_else(|| color(display.color, u8::MAX), |_| crate::theme::AXIS_COLORS[symmetry.axis_index()]));
 
     draw.clipped(rect, |draw| {
         // The scene draws plane lines; show where either end of the radial axis enters the mesh
-        if display.show_intersection && symmetry.radial_mode() {
+        if (target.is_some() || display.show_intersection) && symmetry.radial_mode() {
             let axis = symmetry.radial_axis();
             let reach = diagonal;
             for (start, direction) in [(origin - axis * reach, axis), (origin + axis * reach, -axis)] {
@@ -161,7 +159,7 @@ pub(crate) fn overlay(app: &TextureCraftApp, draw: &Draw, rect: Rect, handles: &
 fn draw_manipulator(app: &TextureCraftApp, draw: &Draw, rect: Rect, manipulator: &SymmetryManipulator, handles: &SymmetryHandles) {
     // The framework theme has no view-scope accent (production used the accent's dark variant), so the theme accent lights the handle
     let accent = draw.role(|colors| colors.accent.solid).egui();
-    let highlighted = handles.drag.map(|drag| drag.axes).or(handles.hover).unwrap_or_default();
+    let highlighted = handles.drag.as_ref().map(|drag| drag.axes).or(handles.hover).unwrap_or_default();
     let all_highlighted = manipulator.arrows.iter().all(|arrow| highlighted[arrow.axis]);
     let axis_color = |axis: usize| draw.data_channel(AXIS_CHANNELS[axis]);
     let tint = |axis: usize| if highlighted[axis] { accent } else { axis_color(axis) };

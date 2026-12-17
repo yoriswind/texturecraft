@@ -372,7 +372,7 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
         // The viewport reads the resolved key for the duration of the hold.
         "ui.pickLayer" | "ui.hold.stencil" | "ui.hold.clone" | "ui.hold.ignoreStencil" | "ui.hold.resume" => {}
         key if key.starts_with("ui.manipulator.") => app.ui.warp_toolbar.shortcut(key),
-        "ui.toggleSymmetry" => crate::symmetry::toggle_brush(app),
+        "ui.toggleSymmetry" => crate::symmetry::toggle(app),
         "ui.toggleLazy" => {
             let lazy = crate::toolbar::toggled_lazy_distance(app.session.tool.brush.lazy);
             app.run("tool.brush", serde_json::json!({ "lazy": lazy }));
