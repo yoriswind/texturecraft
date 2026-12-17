@@ -70,8 +70,11 @@ fn reopen(h: &mut Harness<'_, TextureCraftApp>, file: &Path) {
     let path = file.to_path_buf();
     h.state_mut().file_dialogs.set_override(Some(Box::new(move |_| Answer::Paths(vec![path.clone()]))));
     let ctx = h.ctx.clone();
+
     texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "file.open");
     h.run_steps(3);
+    super::project_loading::settle(h);
+
     assert_eq!(h.state().session.path.as_deref(), Some(file.display().to_string().as_str()), "the saved project is open");
 }
 
@@ -413,6 +416,9 @@ fn deleted_anchor_warns_on_each_reader_row_until_restored() {
     check_rows(&h, true);
     let warned_description = format!("{instance_description}\n{WARNING}");
     assert_eq!(inherited_description(&h).as_deref(), Some(warned_description.as_str()));
+    let link = h.get_by_role_and_label(Role::Button, "Show linked layers for Inherited mask reader");
+    let warning = h.get_by_label("Missing anchor point in Inherited mask reader");
+    assert!(link.rect().right() <= warning.rect().left(), "the warning leaves the instance link accessible");
     assert_eq!(h.state().session.history_labels().len(), history + 1);
 
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);

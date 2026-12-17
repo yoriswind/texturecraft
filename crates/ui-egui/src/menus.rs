@@ -162,6 +162,12 @@ pub fn enabled(app: &TextureCraftApp, id: &str) -> bool {
         return false;
     }
 
+    // The open project waits for the one being read
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.loading() {
+        return false;
+    }
+
     if UNAVAILABLE.contains(&id) {
         return false;
     }
@@ -170,7 +176,11 @@ pub fn enabled(app: &TextureCraftApp, id: &str) -> bool {
         return app.session.project_open && app.ui.mode == Mode::Painting;
     }
     if id.starts_with("ui.manipulator.") {
-        return crate::frame_gizmo::warp_toolbar::WarpTarget::of(app).is_some();
+        use crate::frame_gizmo::warp_toolbar::{GizmoMode, TransformTarget};
+        return TransformTarget::of(app).is_some_and(|target| id != "ui.manipulator.surface" || target.supports(GizmoMode::PlaceOnSurface));
+    }
+    if id == "layer.instantiateAll" && app.session.set_count() < 2 {
+        return false;
     }
     if id == "ui.soloTextureSet" {
         return app.session.project_open && app.session.doc.project.texture_sets.len() > 1;
@@ -239,7 +249,9 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
         return;
     }
 
-    if matches!(id, "file.open" | "file.close") && crate::windows::ask_to_save(app, crate::state::Unsaved::Command(id.into())) {
+    if (id == "file.close" || (cfg!(target_arch = "wasm32") && id == "file.open"))
+        && crate::windows::ask_to_save(app, crate::state::Unsaved::Command(id.into()))
+    {
         return;
     }
 
@@ -255,6 +267,11 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
     match id {
         "ui.recent.clear" => app.ui.recent.clear(),
         "ui.newProject" => crate::new_project_advanced::open(app),
+        "layer.instantiateAll" => {
+            if let Some(layer) = app.session.selected_layer() {
+                crate::instance_targets::open(app, layer);
+            }
+        }
         "ui.export" => app.ui.windows.export = true,
 
         // The mesh export options come first; their Export leads to the file choice
@@ -276,9 +293,13 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
             app.run("display.set", serde_json::json!({"projectionGizmos": show}));
         }
         "ui.selectAllLayers" => crate::dock::request_select_all(app, ctx),
-        // The viewport reads the resolved key for the duration of the hold.
+        // The viewport reads the resolved key for the duration of the hold
         "ui.pickLayer" | "ui.hold.stencil" | "ui.hold.clone" | "ui.hold.ignoreStencil" | "ui.hold.resume" => {}
-        key if key.starts_with("ui.manipulator.") => app.ui.warp_toolbar.shortcut(key),
+        key if key.starts_with("ui.manipulator.") => {
+            if let Some(target) = crate::frame_gizmo::warp_toolbar::TransformTarget::of(app) {
+                target.settings(app).shortcut(key);
+            }
+        }
         "ui.toggleSymmetry" => crate::symmetry::toggle_brush(app),
         "ui.toggleLazy" => {
             let lazy = crate::toolbar::toggled_lazy_distance(app.session.tool.brush.lazy);
@@ -535,6 +556,11 @@ fn recovery_takes_escape(app: &TextureCraftApp, ctx: &egui::Context) -> bool {
 
 /// Runs the commands bound to the keys pressed this frame, with no widget but the viewport focused, outside key capture
 pub fn shortcuts(app: &mut TextureCraftApp, ctx: &egui::Context) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.loading() {
+        return;
+    }
+
     let modal = crate::held_dialogs::HeldDialogs::input_layer(ctx, &app.ui.windows);
     let settings_layer = crate::held_dialogs::HeldDialogs::layer(crate::settings_window::SETTINGS_WINDOW_ID);
     if modal.is_none_or(|layer| layer == settings_layer) && (app.ui.windows.editing_shortcuts() || crate::keymap::capturing(ctx)) {
@@ -645,6 +671,10 @@ pub fn shortcuts(app: &mut TextureCraftApp, ctx: &egui::Context) {
         let export_input_active = app.ui.windows.export && (export.field_had_keyboard || export.pending_drop.is_some() || export.renaming.is_some());
         if confirming_reset {
             // Its keys were handled before the shortcuts ran
+        } else if app.ui.windows.instance_targets.is_some() && on_top(crate::instance_targets::DIALOG_ID) && escape_is_free {
+            if input.consume_key(Modifiers::NONE, Key::Escape) {
+                app.ui.windows.instance_targets = None;
+            }
         } else if escape_is_free && export.ask.is_some() && on_top(crate::export_templates::ASK_DIALOG_ID) && input.consume_key(Modifiers::NONE, Key::Escape) {
             // The Output templates question: Escape answers it with the safe choice
             app.ui.export.ask = None;
@@ -696,15 +726,44 @@ pub fn shortcuts(app: &mut TextureCraftApp, ctx: &egui::Context) {
     }
     crate::texture_set_list::take_keys(ctx, set_list_keys.0, set_list_keys.1);
 
-    for id in &commands_to_invoke {
-        run_shortcut(app, ctx, id);
+    for (id, view) in commands_to_invoke {
+        run_local_shortcut(app, ctx, &id, view);
+    }
+}
+
+/// A click frames the pressed canvas. A local key uses the hovered canvas
+fn run_local_shortcut(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str, clicked: Option<egui::Id>) {
+    if id != "viewport.frame" {
+        return run_shortcut(app, ctx, id);
+    }
+
+    // An earlier shortcut may have changed the mode or layout since these views were drawn
+    let uv_visible = app.ui.layout != ViewLayout::Only3D && (app.ui.mode == Mode::Painting || crate::viewport::bake_painting(app));
+    let targets = |id| match clicked {
+        Some(view) => view == id,
+        None => ctx.read_response(id).is_some_and(|view| view.enabled() && view.contains_pointer()),
+    };
+    let target_uv = targets(crate::viewport::view_2d_id());
+    let target_model = targets(crate::viewport::view_3d_id());
+    if uv_visible && (target_uv || (target_model && app.ui.layout == ViewLayout::Only2D)) {
+        if enabled(app, id) {
+            app.uv_view_reset = true;
+        }
+    } else {
+        // Preserve earlier UV requests over 3D. A shortcut outside the canvases still frames both
+        let camera_only = target_uv || target_model;
+        let pending = app.uv_view_reset;
+        invoke(app, ctx, id);
+        if camera_only {
+            app.uv_view_reset = pending;
+        }
     }
 }
 
 /// A viewport click that ended a text edit should run without dispatching any keys typed into the field
 pub(crate) fn after_edit(app: &mut TextureCraftApp, ctx: &egui::Context) {
-    for id in app.bindings.take_editing_clicks() {
-        run_shortcut(app, ctx, id);
+    for (id, view) in app.bindings.take_editing_clicks() {
+        run_local_shortcut(app, ctx, id, Some(view));
         ctx.request_repaint();
     }
 }
