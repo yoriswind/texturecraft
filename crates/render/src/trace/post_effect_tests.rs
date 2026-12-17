@@ -110,7 +110,7 @@ pub(crate) fn assert_each_effect(mut output: impl FnMut(TraceEffects) -> Vec<u8>
     let wide_sharp = output(TraceEffects { sharpen: 1.0, controls, ..disabled });
     assert_ne!(wide_sharp, sharp, "sharpen size changes the neighborhood");
     let colored_grain = output(TraceEffects { grain: 1.0, controls, ..disabled });
-    assert!(colored_grain.chunks_exact(4).any(|p| p[0] != p[1] || p[1] != p[2]), "colored grain changes channels");
+    assert!(colored_grain.as_chunks::<4>().0.iter().any(|p| p[0] != p[1] || p[1] != p[2]), "colored grain changes channels");
     let mono_grain = output(TraceEffects { grain: 1.0, controls: EffectControls { grain_colored: false, ..controls }, ..disabled });
     assert_ne!(mono_grain, colored_grain);
     assert_ne!(mono_grain, grain, "grain size changes the pixel pattern");
