@@ -4820,6 +4820,10 @@ impl<'a, 'b> Texel<'a, 'b> {
 
         let opacity = effect.opacity.clamp(0.0, 1.0);
         match effect.kind {
+            EffectKind::Generator(generator) if effect.authored_content_generator => {
+                let generated = self.generator(generator, &effect.maps);
+                over(chan_plan, effect.blend, value, coverage, [generated; 3], opacity)
+            }
             EffectKind::Paint | EffectKind::Path(_) => {
                 let (painted, painted_coverage) = self.painted(effect.data.as_deref(), chan_plan, effect.preview);
                 over(chan_plan, effect.blend, value, coverage, painted, painted_coverage * opacity)
@@ -4912,14 +4916,10 @@ impl<'a, 'b> Texel<'a, 'b> {
 
             // Neighbourhood filters come precomputed through `ChanPlan::start`
             EffectKind::Filter(filter) => (effect.point(filter, chan_plan.kind, value).map_or(value, |out| mix3(value, out, opacity)), coverage),
-            // A generator lays its scalar signal over the covered content of each enabled channel.
-            EffectKind::Generator(_) if !effect.authored_content_generator => (value, coverage),
-            EffectKind::Generator(generator) => {
-                let generated = self.generator(generator, &effect.maps);
-                over(chan_plan, effect.blend, value, coverage, [generated; 3], opacity)
-            }
             // Anchors are recorded by `eval`; mask-only effects leave content as it is
-            EffectKind::Anchor | EffectKind::Fill { .. } | EffectKind::ColorSelection(_) | EffectKind::Compare { .. } => (value, coverage),
+            EffectKind::Anchor | EffectKind::Fill { .. } | EffectKind::Generator(_) | EffectKind::ColorSelection(_) | EffectKind::Compare { .. } => {
+                (value, coverage)
+            }
         }
     }
 }
@@ -5004,9 +5004,11 @@ fn validate_folder_content_scope(project: &Project, ts: usize, folder: LayerId) 
             return Err("unsupported folder geometry or height mask");
         }
         if let Some(mask) = &layer.mask
-            && mask.effects.iter().filter(|e| e.visible).any(|e| {
-                !matches!(e.kind, EffectKind::Fill { source: Source::Uniform(_) | Source::Procedural { .. }, .. })
-                    && (root || !matches!(e.kind, EffectKind::Paint | EffectKind::Anchor))
+            && mask.effects.iter().filter(|e| e.visible).any(|e| match &e.kind {
+                EffectKind::Fill { source, .. } => matches!(source, Source::Anchor { .. }),
+                EffectKind::Paint => false,
+                EffectKind::Anchor => root,
+                _ => true,
             })
         {
             return Err("unsupported folder mask");
@@ -7957,6 +7959,42 @@ soft {soft:?}"
                 samples.iter().any(|&(before, after)| near(before, [0.2; 3]) && near(after, [0.2; 3])),
                 "neither transparent image texels nor an absent UDIM tile should cover the backdrop: {samples:?}, tiled: {tiled}"
             );
+        }
+    }
+
+    #[test]
+    fn folder_image_and_paint_masks_apply_after_the_content_effects() {
+        let mut f = fixture();
+        fill_layer(&mut f.project, [0.1; 3], 0.5);
+
+        let folder = f.project.alloc_id();
+        let mut group = Layer::new(folder, "Folder", LayerKind::folder(), &[Channel::BaseColor]);
+        group.authored_folder_content = true;
+        group.content_effects.push(Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Invert)));
+        let gray = Effect::new(
+            f.project.alloc_id(),
+            EffectKind::Fill { source: Source::image("gray"), projection: Projection::default(), sampling: Default::default() },
+        );
+        let paint = f.project.alloc_id();
+        let mut mask = Mask::new(MaskBackground::Black);
+        mask.effects = vec![gray, Effect::new(paint, EffectKind::Paint)];
+        group.mask = Some(mask);
+        f.project.insert_layer(0, group, None, false).unwrap();
+
+        let child = f.project.alloc_id();
+        let mut fill = Fill::default();
+        fill.sources.insert(Channel::BaseColor, Source::Uniform([0.25; 3]));
+        f.project.insert_layer(0, Layer::new(child, "Child", LayerKind::Fill(fill), &[Channel::BaseColor]), Some(folder), true).unwrap();
+
+        f.pixels.mask_mut(paint, (64, 64)).set(24, 24, &[to_u16(0.75), u16::MAX]);
+        let images = ImageStore::from([("gray".to_owned(), Arc::new(ImageRes::new(1, 1, vec![[0.25, 0.25, 0.25, 1.0]], false)))]);
+        validate_authored_folder_contents(&f.project).unwrap();
+
+        let out = run_with_images(&f, None, &images);
+        for (point, weight) in [((16, 16), 0.25), ((24, 24), 0.75)] {
+            let expected = 0.1 * (1.0 - weight) + 0.75 * weight;
+            let actual = out.value(Channel::BaseColor, point.0, point.1);
+            assert!(actual.into_iter().all(|component| (component - expected).abs() < 0.006), "{point:?}: {actual:?}, expected {expected}");
         }
     }
 
