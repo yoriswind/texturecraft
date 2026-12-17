@@ -799,6 +799,70 @@ mod tests {
     }
 
     #[test]
+    fn path_traced_ground_affects_pixels_on_the_cli_adapter() {
+        use std::io::Write as _;
+        use texturecraft_engine::core::project::GroundSettings;
+
+        let mesh = texturecraft_engine::geom::primitives::sphere(1.0, 32, 16);
+        let mut session = Session::new_project("Ground", mesh, "builtin:sphere", None, 128).unwrap();
+        execute(&mut session, "layer.add.fill", &json!({"color": [0.6, 0.6, 0.6], "roughness": 0.35})).unwrap();
+        session.doc.project.display.env_opacity = 0.0;
+        let mut camera = session.camera;
+        camera.distance = 4.0;
+        camera.target.y = -0.4;
+        camera.set_angles(0.0, 0.35);
+        let background = [[0.5; 3]; 2];
+        let settings = TraceSettings::default();
+        let size = [48, 36];
+        let samples = 48;
+        let _turn = TestGpuTurn::take();
+        let mut gpu = match Gpu::new() {
+            Ok(gpu) if GpuTracer::supported(&gpu.h.device) => gpu,
+            Ok(gpu) => {
+                let _ = writeln!(std::io::stderr().lock(), "Ground CLI skipped: unsupported adapter {:?}", gpu.h.device.adapter_info());
+                return;
+            }
+            Err(error) => {
+                let _ = writeln!(std::io::stderr().lock(), "Ground CLI skipped: {error}");
+                return;
+            }
+        };
+        let mut render = |ground| {
+            session.doc.project.display.ground = ground;
+            let on_gpu = gpu.path_trace(&mut session, size, camera, samples, &settings, background).unwrap().2;
+            let on_cpu = path_trace(&mut session, size, camera, samples, &settings, background).unwrap().2;
+            (on_cpu, on_gpu)
+        };
+        let (cpu_off, gpu_off) = render(GroundSettings { enabled: false, ..Default::default() });
+        let (cpu_shadow, gpu_shadow) = render(GroundSettings { enabled: true, shadow_strength: 1.0, reflectivity: [0.0; 3], ..Default::default() });
+        let (cpu_reflection, gpu_reflection) =
+            render(GroundSettings { enabled: true, shadow_strength: 0.0, reflectivity: [1.0, 0.0, 0.0], ..Default::default() });
+        let pixels_changed = |before: &[u8], after: &[u8], difference: fn(&[u8; 4], &[u8; 4]) -> bool| {
+            before.as_chunks::<4>().0.iter().zip(after.as_chunks::<4>().0).filter(|(old, new)| difference(old, new)).count()
+        };
+        let darker = |old: &[u8; 4], new: &[u8; 4]| i16::from(old[0]) - i16::from(new[0]) > 10;
+        let redder = |old: &[u8; 4], new: &[u8; 4]| {
+            let tint = |pixel: &[u8; 4]| i16::from(pixel[0]) - i16::from(pixel[1]);
+            tint(new) - tint(old) > 24
+        };
+        let cpu_dark = pixels_changed(&cpu_off, &cpu_shadow, darker);
+        let gpu_dark = pixels_changed(&gpu_off, &gpu_shadow, darker);
+        let cpu_red = pixels_changed(&cpu_off, &cpu_reflection, redder);
+        let gpu_red = pixels_changed(&gpu_off, &gpu_reflection, redder);
+        assert!(cpu_dark > 12 && gpu_dark > 12, "visible ground shadow: CPU {cpu_dark}, GPU {gpu_dark}");
+        assert!(cpu_dark.abs_diff(gpu_dark) < cpu_dark / 2, "comparable shadow area: CPU {cpu_dark}, GPU {gpu_dark}");
+        assert!(cpu_red > 0 && gpu_red > 0, "visible red ground reflection: CPU {cpu_red}, GPU {gpu_red}");
+        let info = gpu.h.device.adapter_info();
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "Ground CLI passed on adapter={:?} backend={:?} driver={:?} shadows CPU={cpu_dark} GPU={gpu_dark} reflections CPU={cpu_red} GPU={gpu_red}",
+            info.name,
+            info.backend,
+            info.driver
+        );
+    }
+
+    #[test]
     fn uv_tile_atlas_renders_tiles_side_by_side() {
         let mesh = texturecraft_engine::geom::primitives::udim_plane();
         let mut s = Session::new_project("t", mesh, "builtin:udim_plane", None, 128).unwrap();
