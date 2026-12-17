@@ -88,6 +88,42 @@ fn authored_folder_uses_normal_cpu_evaluation_but_refuses_the_current_archive() 
 }
 
 #[test]
+fn folder_effect_paste_uses_the_compositor_scope_and_rolls_back_as_one_edit() {
+    let mut s = session();
+    let source = id(execute(&mut s, "layer.add.fill", &json!({"roughness": 0.4})).unwrap(), "layer");
+    let supported = id(execute(&mut s, "effect.add.filter", &json!({"layer": source, "target": "content", "filter": "invert"})).unwrap(), "effect");
+    let unsupported = id(execute(&mut s, "effect.add.filter", &json!({"layer": source, "target": "content", "filter": "hsl"})).unwrap(), "effect");
+    let folder = LayerId(id(execute(&mut s, "layer.add.group", &Value::Null).unwrap(), "layer"));
+    execute(&mut s, "layer.add.fill", &json!({"roughness": 0.2})).unwrap();
+    assert!(close(center(&mut s, Channel::Roughness), [0.2; 3]));
+
+    let paste = json!({"layer": folder.0, "target": "content"});
+    let target = s.target;
+    let selected = s.selected_layer();
+    let history = s.history_labels();
+    execute(&mut s, "effect.copy", &json!({"effect": unsupported})).unwrap();
+    assert!(!texturecraft_engine::effect_clipboard::can_paste_content_effect(&s, folder));
+    assert!(execute(&mut s, "effect.paste", &paste).is_err());
+    assert_eq!(s.target, target);
+    assert_eq!(s.selected_layer(), selected);
+    assert_eq!(s.history_labels(), history);
+    assert!(!s.doc.project.layer(folder).unwrap().authored_folder_content);
+
+    execute(&mut s, "effect.copy", &json!({"effect": supported})).unwrap();
+    assert!(texturecraft_engine::effect_clipboard::can_paste_content_effect(&s, folder));
+    let pasted = id(execute(&mut s, "effect.paste", &paste).unwrap(), "effect");
+    assert_ne!(pasted, supported);
+    assert_eq!(s.target, StackTarget::Effect(LayerId(pasted)));
+    assert_eq!(s.selected_layer(), Some(folder));
+    assert_eq!(s.history_labels().len(), history.len() + 1);
+    assert!(close(center(&mut s, Channel::Roughness), [0.8; 3]));
+    assert!(s.doc.project.layer(folder).unwrap().authored_folder_content);
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    assert!(close(center(&mut s, Channel::Roughness), [0.2; 3]));
+    assert!(!s.doc.project.layer(folder).unwrap().authored_folder_content);
+}
+
+#[test]
 fn content_effects_commands_inspect_and_round_trip() {
     let mut s = session();
     let layer = id(execute(&mut s, "layer.add.fill", &json!({"color": [1.0, 0.0, 0.0], "roughness": 0.2})).unwrap(), "layer");

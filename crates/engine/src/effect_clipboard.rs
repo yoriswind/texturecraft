@@ -2,13 +2,14 @@
 //! clipboard: it holds a layer or an effect.
 
 use serde_json::{Value, json};
-use texturecraft_core::{EffectKind, LayerId, Mask, MaskBackground};
+use texturecraft_compose::eval::{can_add_folder_content_effect, is_folder_content_effect};
+use texturecraft_core::{EffectKind, LayerId, Mask, MaskBackground, Project};
 
 use crate::commands::{CommandSpec, bad, has_layer, layer_param, strp};
 use crate::layer_ops::{empty_texel, fit};
 use crate::mask_cmds::{anchor_source, content_target, effect_id};
 use crate::session::StackTarget;
-use crate::{EngineError, Result, Session, cmd};
+use crate::{Result, Session, cmd};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -29,6 +30,19 @@ pub fn specs() -> Vec<CommandSpec> {
 /// The copied effect, if the clipboard holds one.
 pub fn clipboard_effect(s: &Session) -> Option<LayerId> {
     s.clipboard.as_ref().and_then(|(doc, id)| doc.project.effect(*id).map(|_| *id))
+}
+
+/// Whether the copied kind and current target permit Paste on the content thumbnail.
+pub fn can_paste_content_effect(session: &Session, layer: LayerId) -> bool {
+    let Some((doc, copied)) = &session.clipboard else { return false };
+    let Some((_, effect)) = doc.project.effect(*copied) else { return false };
+    let project = &session.doc.project;
+    effect.kind.content_only() != Some(false)
+        && project.content_layer(layer).is_some_and(|owner| !owner.is_group() || supports_folder_paste(project, layer, &effect.kind))
+}
+
+fn supports_folder_paste(project: &Project, layer: LayerId, effect: &EffectKind) -> bool {
+    is_folder_content_effect(effect) && can_add_folder_content_effect(project, layer)
 }
 
 fn can_paste(s: &Session) -> std::result::Result<(), String> {
@@ -91,8 +105,9 @@ fn paste(session: &mut Session, params: &Value) -> Result<Value> {
     // An instance's content and (unless it has its own) mask belong to its source
     let owner = if content { session.doc.project.content_layer(layer).map_or(layer, |source| source.id) } else { session.doc.project.mask_owner(layer) };
     let owner_layer = session.doc.project.layer(owner)?;
-    if content && owner_layer.is_group() {
-        return Err(EngineError::Other(format!("\"{}\" is a folder: content effects go on paint and fill layers", owner_layer.name)));
+    let folder = content && owner_layer.is_group();
+    if folder && !supports_folder_paste(&session.doc.project, layer, &effect.kind) {
+        return Err(bad(CMD, format!("{} cannot be pasted onto this folder's content", effect.kind.name())));
     }
 
     // Each anchor point the effect reads must be below its new layer
@@ -107,6 +122,9 @@ fn paste(session: &mut Session, params: &Value) -> Result<Value> {
         let pasted = session.doc.project.alloc_id();
         let owner_layer = session.doc.project.layer_mut(owner)?;
         let stack = if content {
+            if folder {
+                owner_layer.authored_folder_content = true;
+            }
             &mut owner_layer.content_effects
         } else {
             let background =
@@ -128,15 +146,16 @@ fn paste(session: &mut Session, params: &Value) -> Result<Value> {
             }
         }
 
-        // The target belongs to the active set's selection: a paste into another set leaves it
-        if let Some((layer_set, _, _)) = session.doc.project.locate(layer) {
-            session.select_one(layer_set, layer);
-            if layer_set == session.ts() {
-                session.target = StackTarget::Effect(pasted);
-            }
-        }
         Ok(pasted)
     })?;
 
+    // Only select the pasted effect once the edit has been accepted. A paste into another set
+    // keeps the current stack target.
+    if let Some((layer_set, _, _)) = session.doc.project.locate(layer) {
+        session.select_one(layer_set, layer);
+        if layer_set == session.ts() {
+            session.target = StackTarget::Effect(pasted);
+        }
+    }
     Ok(json!({ "effect": pasted.0 }))
 }

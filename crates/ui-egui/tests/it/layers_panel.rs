@@ -533,6 +533,16 @@ fn folder_content_menus_add_a_filter_and_anchor_to_the_folder() {
         if matches!(filter.kind, EffectKind::Filter(Filter::Invert)) && matches!(anchor.kind, EffectKind::Anchor)));
     assert!(owner.mask.is_none());
     assert!(project.layers[&child].content_effects.is_empty());
+
+    let filter = owner.content_effects[0].id.0;
+    execute(&mut h.state_mut().session, "effect.copy", &json!({"effect": filter})).unwrap();
+    let at = h.get_by_label("Select the layer content (Folder effects)").rect().center();
+    right_click(&mut h, at);
+    h.get_by_label("Paste effect").click();
+    h.run_steps(3);
+    let pasted = h.state().session.doc.project.layers[&folder].content_effects.last().unwrap();
+    assert!(matches!(pasted.kind, EffectKind::Filter(Filter::Invert)));
+    assert_ne!(pasted.id.0, filter);
 }
 
 /// The mask thumbnail keeps the keyboard route from #771: Shift+F10 opens its menu, the arrow

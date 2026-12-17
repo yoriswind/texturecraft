@@ -1400,13 +1400,9 @@ fn layer_context_menu(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, con
     run(app, ui, tr("Copy layer(s)"), "layer.copy", json!({"layer": layer_id}), true);
     let paste_layer = crate::menus::enabled(app, "layer.paste");
     run(app, ui, tr("Paste layer(s)"), "layer.paste", json!({}), paste_layer);
-    let content_owner = app.session.doc.project.content_layer(layer.id);
-    let has_content_stack = content_owner.is_some_and(|owner| !owner.is_group());
-    let has_content_owner = content_owner.is_some();
+    let has_content_owner = app.session.doc.project.content_layer(layer.id).is_some();
     let (params, paste_effect) = if content_thumbnail {
-        let compatible =
-            app.session.clipboard.as_ref().and_then(|(doc, id)| doc.project.effect(*id)).is_some_and(|(_, effect)| effect.kind.content_only() != Some(false));
-        (json!({"layer": layer_id, "target": "content"}), has_content_stack && compatible)
+        (json!({"layer": layer_id, "target": "content"}), texturecraft_engine::effect_clipboard::can_paste_content_effect(&app.session, layer.id))
     } else {
         (json!({}), texturecraft_engine::effect_clipboard::clipboard_effect(&app.session).is_some())
     };
