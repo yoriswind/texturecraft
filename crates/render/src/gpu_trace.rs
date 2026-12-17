@@ -489,9 +489,11 @@ impl GpuTracer {
         let source = concat!(include_str!("shaders/coverage.wgsl"), include_str!("shaders/trace.wgsl"));
         let (prefix, rest) = source.split_once("struct GroundSample {").ok_or("missing GroundSample declaration")?;
         let (_, main) = rest.split_once("@compute @workgroup_size(8, 8)\nfn trace_main(").ok_or("missing trace_main declaration")?;
-        let (main_prefix, rest) = main.split_once("        var shadow = 0.0;").ok_or("missing shadow initialization")?;
-        let (_, main_suffix) = rest.split_once("        if (s.hit) {").ok_or("missing sample accumulation")?;
-        let body = format!("{prefix}@compute @workgroup_size(8, 8)\nfn trace_main({main_prefix}        let shadow = 0.0;\n        if (s.hit) {{{main_suffix}");
+        let (main_prefix, rest) = main.split_once("        var s: Sample;").ok_or("missing trace sample initialization")?;
+        let (_, main_suffix) = rest.split_once("\n        if (s.hit) {").ok_or("missing sample accumulation")?;
+        let body = format!(
+            "{prefix}@compute @workgroup_size(8, 8)\nfn trace_main({main_prefix}        let s = trace(origin, dir);\n        let shadow = 0.0;\n        if (s.hit) {{{main_suffix}"
+        );
         Ok(body)
     }
 
