@@ -240,12 +240,16 @@ fn custom_unit_scale_requires_positive_input_before_creation() {
     h.get_by_role_and_label(Role::TextInput, "1 unit =").type_text("0");
     h.run_steps(2);
     assert!(disabled(&h, Role::Button, "Create"));
+    assert_eq!(h.state().session.doc.project.name, "Open");
 
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.get_by_role_and_label(Role::TextInput, "1 unit =").type_text("2.5");
     h.run_steps(2);
+    assert!(!disabled(&h, Role::Button, "Create"));
     h.get_by_role_and_label(Role::Button, "Create").click();
-    h.run_steps(4);
+    super::project_loading::step_until_submitted(&mut h);
+    super::project_loading::settle(&mut h);
+    assert_eq!(h.state().session.doc.project.name, "tiles");
     assert_eq!(h.state().session.doc.project.mesh_unit_centimeters, Some(2.5));
 }
 
