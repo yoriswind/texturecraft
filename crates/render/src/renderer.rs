@@ -142,6 +142,9 @@ struct PostRaw {
     c: [f32; 4],
     d: [f32; 4],
     e: [f32; 4],
+    effect_a: [f32; 4],
+    effect_b: [f32; 4],
+    effect_c: [f32; 4],
     back_top: [f32; 4],
     back_bottom: [f32; 4],
 }
@@ -219,6 +222,7 @@ pub struct Shade {
     pub vignette: f32,
     pub sharpen: f32,
     pub grain: f32,
+    pub effect_controls: texturecraft_core::effect_controls::EffectControls,
     /// Draw the mesh edges over the shaded 3D view (depth tested).
     pub wireframe_3d: bool,
     /// Opacity of the 3D wireframe and the UV wireframe, 0..1.
@@ -289,6 +293,7 @@ impl Shade {
             vignette: d.vignette,
             sharpen: d.sharpen,
             grain: d.grain,
+            effect_controls: d.effect_controls,
             spec_gloss: d.spec_gloss,
             parallax: d.parallax,
             taa: d.taa,
@@ -345,6 +350,7 @@ impl Default for Shade {
             vignette: 0.0,
             sharpen: 0.0,
             grain: 0.0,
+            effect_controls: Default::default(),
             wireframe_3d: false,
             wireframe_opacity: 0.4,
             highlight: None,
@@ -4046,9 +4052,20 @@ impl Renderer {
             ..bake_globals(s.bake)
         };
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
+        let material_post = s.view_mode == 0 && uv_view < 0.5;
+        let controls = if material_post { s.effect_controls.bounded() } else { Default::default() };
+        let [effect_a, effect_b, effect_c] = controls.vectors();
         let post = PostRaw {
             a: [2f32.powf(s.exposure_ev), flag(s.aces), flag(data), fx(s.bloom) * BLOOM_GAIN],
-            b: [fx(s.vignette), fx(s.sharpen), fx(s.grain), BLOOM_THRESHOLD],
+            b: [
+                fx(if controls.vignette_enabled { s.vignette } else { 0.0 }),
+                fx(if controls.sharpen_enabled { s.sharpen } else { 0.0 }),
+                fx(if controls.grain_enabled { s.grain } else { 0.0 }),
+                BLOOM_THRESHOLD,
+            ],
+            effect_a,
+            effect_b,
+            effect_c,
             c: dof_c,
             d: sss_d,
             e: [flag(cam.ortho), sample as f32, raw.set_hover[3], 0.0],

@@ -475,6 +475,8 @@ pub struct DisplaySettings {
     pub vignette: f32,
     pub sharpen: f32,
     pub grain: f32,
+    #[serde(default, skip_serializing_if = "crate::effect_controls::EffectControls::is_default")]
+    pub effect_controls: crate::effect_controls::EffectControls,
     pub ao_intensity: f32,
     /// Accumulate jittered frames while the view is still (temporal anti-aliasing).
     pub taa: bool,
@@ -610,6 +612,7 @@ impl Default for DisplaySettings {
             vignette: 0.0,
             sharpen: 0.0,
             grain: 0.0,
+            effect_controls: Default::default(),
             ao_intensity: 0.75,
             taa: true,
             spec_gloss: false,

@@ -70,7 +70,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Display settings",
             [],
             None,
-            "{environment?: <built-in>|resource:<image resource>, exposure?, blur?, rotation?, opacity?, toneMapping?: linear|aces, fov?, shadows?, shadowMode? (intensive|average|lightweight: the shadow map resolution), shadowOpacity? (0..1: how dark the shadows are), alignment? (world|camera: what the environment turns with), soloUnlit? (single-channel views flat; off: lit), aoIntensity?, bloom?, vignette?, sharpen?, grain?, postEffects?, taa?, specGloss?, parallax?, displacement? (the viewport moves the surface by the height channel), scatterColor?: [r,g,b] linear or \"#rrggbb\" sRGB, scatterRadius? (0..1 of the mesh radius), ior? (1..3, transmission), iorSpecular? (use IOR for dielectric reflectance at normal incidence in Metallic Roughness), dof?: {enabled?, focusDistance? (view depth, world units; 0 = the orbit target), aperture? (lens radius, 0..1 of the mesh radius)}, projectionGizmos? (the selected fill's projection gizmos show in the 3D view)}",
+            "{environment?: <built-in>|resource:<image resource>, exposure?, blur?, rotation?, opacity?, toneMapping?: linear|aces, fov?, shadows?, shadowMode? (intensive|average|lightweight: the shadow map resolution), shadowOpacity? (0..1: how dark the shadows are), alignment? (world|camera: what the environment turns with), soloUnlit? (single-channel views flat; off: lit), aoIntensity?, bloom?, vignette?, sharpen?, grain?, effectControls? (enabled switches, vignette radius/softness/shape/color/center, sharpen and grain pixel sizes, colored grain), postEffects?, taa?, specGloss?, parallax?, displacement? (the viewport moves the surface by the height channel), scatterColor?: [r,g,b] linear or \"#rrggbb\" sRGB, scatterRadius? (0..1 of the mesh radius), ior? (1..3, transmission), iorSpecular? (use IOR for dielectric reflectance at normal incidence in Metallic Roughness), dof?: {enabled?, focusDistance? (view depth, world units; 0 = the orbit target), aperture? (lens radius, 0..1 of the mesh radius)}, projectionGizmos? (the selected fill's projection gizmos show in the 3D view)}",
             always,
             display
         ),
@@ -318,11 +318,31 @@ fn display(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("display.set", format!("unknown environment `{unknown}`: one of {}, or resource:<image>", ENVIRONMENTS.join(", "))));
     }
 
+    // Parse the complete patch before changing any display fields.
+    let effect_controls = if let Some(patch) = p.get("effectControls") {
+        let fields = patch.as_object().ok_or_else(|| bad("display.set", "effectControls must be an object"))?;
+        let mut value = serde_json::to_value(s.doc.project.display.effect_controls).unwrap_or(Value::Null);
+        let object = value.as_object_mut().ok_or_else(|| bad("display.set", "invalid effect controls"))?;
+        for (key, entry) in fields {
+            object.insert(key.clone(), entry.clone());
+        }
+        Some(
+            serde_json::from_value::<texturecraft_core::effect_controls::EffectControls>(value)
+                .map_err(|e| bad("display.set", format!("invalid effectControls: {e}")))?
+                .bounded(),
+        )
+    } else {
+        None
+    };
     let scatter_color = color_param("display.set", p, "scatterColor")?;
     let (environment_before, rotation_before_degrees) = (s.doc.project.display.environment.clone(), s.doc.project.display.env_rotation);
     let settings = &mut s.doc.project.display;
+    let post_before = (settings.post_effects, settings.bloom, settings.vignette, settings.sharpen, settings.grain, settings.effect_controls);
     let (ior_before, ior_specular_before, spec_gloss_before) = (settings.ior, settings.ior_specular, settings.spec_gloss);
 
+    if let Some(controls) = effect_controls {
+        settings.effect_controls = controls;
+    }
     if let Some(picked) = environment {
         settings.environment = picked;
     }
@@ -386,8 +406,10 @@ fn display(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
 
-    let saved_settings_changed =
-        settings.ior_specular != ior_specular_before || (settings.ior_specular && (settings.ior != ior_before || settings.spec_gloss != spec_gloss_before));
+    let saved_settings_changed = post_before
+        != (settings.post_effects, settings.bloom, settings.vignette, settings.sharpen, settings.grain, settings.effect_controls)
+        || settings.ior_specular != ior_specular_before
+        || (settings.ior_specular && (settings.ior != ior_before || settings.spec_gloss != spec_gloss_before));
 
     // The field of view applies to the view only when set (a saved camera keeps its own)
     if f32p(p, "fov").is_some() {
@@ -428,6 +450,29 @@ pub fn relight_environment(s: &mut Session, environment_before: &str, rotation_b
 mod tests {
     use super::*;
     use crate::execute;
+
+    #[test]
+    fn effect_controls_are_atomic_saved_and_do_not_invalidate_materials() {
+        let mut session = sphere_session();
+        let before = session.doc.project.display.clone();
+        let material: Vec<_> = session.caches.iter().map(|cache| cache.material_revision).collect();
+        let save = session.save_revision;
+        assert!(execute(&mut session, "display.set", &json!({"vignette": 0.9, "effectControls": {"grainSize": "bad"}})).is_err());
+        assert_eq!(session.doc.project.display, before);
+        execute(
+            &mut session,
+            "display.set",
+            &json!({
+                "postEffects": true, "vignette": 0.7,
+                "effectControls": {"vignetteEnabled": false, "vignetteShape": "rectangle", "grainSize": 99, "grainColored": true}
+            }),
+        )
+        .unwrap();
+        assert_eq!(session.doc.project.display.effect_controls.grain_size, 8);
+        assert!(!session.doc.project.display.effect_controls.vignette_enabled);
+        assert_ne!(session.save_revision, save);
+        assert_eq!(session.caches.iter().map(|cache| cache.material_revision).collect::<Vec<_>>(), material);
+    }
 
     fn sphere_session() -> Session {
         Session::new_project("t", texturecraft_geom::primitives::sphere(1.0, 16, 8), "builtin:sphere", None, 128).unwrap()

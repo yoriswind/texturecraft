@@ -7,6 +7,9 @@ struct Post {
     back_top: vec4<f32>, // rgb background color at the top (linear), a bloom threshold
     back_bottom: vec4<f32>, // rgb background color at the bottom (linear), a -
     effects: vec4<f32>, // glow gain, vignette, sharpen, grain
+    effect_a: vec4<f32>,
+    effect_b: vec4<f32>,
+    effect_c: vec4<f32>,
     bloom_from: vec4<u32>, // width, height, buffer offset, 1 to sample scene radiance
     bloom_to: vec4<u32>, // width, height, buffer offset, -
 };
@@ -255,22 +258,28 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     if (Q.effects.z > 0.0) {
         const SHARPEN_GAIN: f32 = 2.0;
         let xy = vec2<i32>(id.xy);
-        let blurred = (shade_px(xy - vec2<i32>(1, 0)) + shade_px(xy + vec2<i32>(1, 0))
-            + shade_px(xy - vec2<i32>(0, 1)) + shade_px(xy + vec2<i32>(0, 1))) * 0.25;
+        let step = i32(Q.effect_c.x);
+        let blurred = (shade_px(xy - vec2<i32>(step, 0)) + shade_px(xy + vec2<i32>(step, 0))
+            + shade_px(xy - vec2<i32>(0, step)) + shade_px(xy + vec2<i32>(0, step))) * 0.25;
         color = max(color + (base - blurred) * Q.effects.z * SHARPEN_GAIN, vec3<f32>(0.0));
     }
 
     if (Q.effects.y > 0.0) {
-        const VIGNETTE_CORNER_SCALE: f32 = 0.70710678;
-        let radius = length(uv * 2.0 - 1.0) * VIGNETTE_CORNER_SCALE;
-        color *= 1.0 - Q.effects.y * radius * radius * radius;
+        let delta = abs((uv - Q.effect_a.xy) * 2.0);
+        let distance = select(length(delta) * 0.70710678, max(delta.x, delta.y), Q.effect_b.w > 0.5);
+        let q = pow(clamp(distance / Q.effect_a.z, 0.0, 1.0), 3.0 / max(Q.effect_a.w, 0.01));
+        color = mix(color, Q.effect_b.xyz, Q.effects.y * q);
     }
 
     var encoded = to_srgb(color);
     if (Q.effects.w > 0.0) {
         const GRAIN_GAIN: f32 = 0.12;
         const GRAIN_FALLOFF: f32 = 0.6;
-        encoded += (hash12(center) - 0.5) * Q.effects.w * GRAIN_GAIN * (1.0 - abs(luminance(encoded) * 2.0 - 1.0) * GRAIN_FALLOFF);
+        let p = floor((center - 0.5) / Q.effect_c.y) * Q.effect_c.y + 0.5;
+        let mono = hash12(p) - 0.5;
+        let noise = select(vec3<f32>(mono), vec3<f32>(mono, hash12(p + vec2<f32>(19.0, 7.0)) - 0.5,
+            hash12(p + vec2<f32>(5.0, 31.0)) - 0.5), Q.effect_c.z > 0.5);
+        encoded += noise * Q.effects.w * GRAIN_GAIN * (1.0 - abs(luminance(encoded) * 2.0 - 1.0) * GRAIN_FALLOFF);
     }
 
     textureStore(out, vec2<i32>(id.xy), vec4<f32>(encoded, 1.0));

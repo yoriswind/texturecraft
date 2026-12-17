@@ -27,13 +27,21 @@ pub struct TraceEffects {
     pub vignette: f32,
     pub sharpen: f32,
     pub grain: f32,
+    pub controls: texturecraft_core::effect_controls::EffectControls,
 }
 
 impl TraceEffects {
     pub(super) fn from_display(display: &DisplaySettings) -> Self {
         let amount = |value: f32| if display.post_effects { value.clamp(0.0, 1.0) } else { 0.0 };
 
-        Self { bloom: amount(display.bloom), vignette: amount(display.vignette), sharpen: amount(display.sharpen), grain: amount(display.grain) }
+        let controls = display.effect_controls.bounded();
+        Self {
+            bloom: amount(display.bloom),
+            vignette: amount(if controls.vignette_enabled { display.vignette } else { 0.0 }),
+            sharpen: amount(if controls.sharpen_enabled { display.sharpen } else { 0.0 }),
+            grain: amount(if controls.grain_enabled { display.grain } else { 0.0 }),
+            controls,
+        }
     }
 }
 
@@ -127,14 +135,21 @@ fn bloom(size: [u32; 2], display: &TraceDisplay, pixel: &(impl Fn(usize) -> Trac
     Ok(std::mem::take(&mut levels[0]))
 }
 
-fn grain(encoded: Vec3, xy: Vec2, amount: f32) -> Vec3 {
+fn hash_noise(xy: Vec2) -> f32 {
     let mut hash = Vec3::new(xy.x, xy.y, xy.x) * HASH_SCALE;
     hash = hash.fract();
     hash += Vec3::splat(hash.dot(Vec3::new(hash.y, hash.z, hash.x) + HASH_OFFSET));
-    let noise = ((hash.x + hash.y) * hash.z).fract() - 0.5;
-    let luminance = encoded.dot(GRAIN_LUMINANCE);
+    ((hash.x + hash.y) * hash.z).fract() - 0.5
+}
 
-    encoded + Vec3::splat(noise * amount * GRAIN_GAIN * (1.0 - (luminance * 2.0 - 1.0).abs() * GRAIN_FALLOFF))
+fn grain(encoded: Vec3, xy: Vec2, amount: f32, controls: texturecraft_core::effect_controls::EffectControls) -> Vec3 {
+    let size = controls.grain_size as f32;
+    let p = ((xy - Vec2::splat(0.5)) / size).floor() * size + Vec2::splat(0.5);
+    let mono = hash_noise(p);
+    let noise =
+        if controls.grain_colored { Vec3::new(mono, hash_noise(p + Vec2::new(19.0, 7.0)), hash_noise(p + Vec2::new(5.0, 31.0))) } else { Vec3::splat(mono) };
+    let luminance = encoded.dot(GRAIN_LUMINANCE);
+    encoded + noise * amount * GRAIN_GAIN * (1.0 - (luminance * 2.0 - 1.0).abs() * GRAIN_FALLOFF)
 }
 
 pub(super) fn encode(size: [u32; 2], display: &TraceDisplay, pixel: impl Fn(usize) -> TracePixel + Sync) -> Result<Vec<u8>, TryReserveError> {
@@ -160,10 +175,13 @@ pub(super) fn encode(size: [u32; 2], display: &TraceDisplay, pixel: impl Fn(usiz
         };
 
         if effects.sharpen > 0.0 {
-            let left = if i % width == 0 { i } else { i - 1 };
-            let right = if i % width == width - 1 { i } else { i + 1 };
-            let below = if i < count - width { i + width } else { i };
-            let above = if i >= width { i - width } else { i };
+            let radius = effects.controls.sharpen_size as usize;
+            let (x, y) = (i % width, i / width);
+            let height = count / width;
+            let left = y * width + x.saturating_sub(radius);
+            let right = y * width + (x + radius).min(width - 1);
+            let above = y.saturating_sub(radius) * width + x;
+            let below = (y + radius).min(height - 1) * width + x;
 
             let base = if glow.is_empty() { color } else { shade(Vec3::ZERO) };
             let shade_neighbor = |index| pixel(index).shade(display, backdrop(pixel_uv(index, size), display), Vec3::ZERO);
@@ -172,13 +190,19 @@ pub(super) fn encode(size: [u32; 2], display: &TraceDisplay, pixel: impl Fn(usiz
         }
 
         if effects.vignette > 0.0 {
-            let radius = (uv * 2.0 - Vec2::ONE).length() * VIGNETTE_CORNER_SCALE;
-            color *= 1.0 - effects.vignette * radius * radius * radius;
+            let c = effects.controls;
+            let delta = ((uv - Vec2::from_array(c.vignette_center)) * 2.0).abs();
+            let distance = match c.vignette_shape {
+                texturecraft_core::effect_controls::VignetteShape::Ellipse => delta.length() * VIGNETTE_CORNER_SCALE,
+                texturecraft_core::effect_controls::VignetteShape::Rectangle => delta.x.max(delta.y),
+            };
+            let q = (distance / c.vignette_radius).clamp(0.0, 1.0).powf(3.0 / c.vignette_softness.max(0.01));
+            color = color.lerp(Vec3::from_array(c.vignette_color), effects.vignette * q);
         }
 
         let mut encoded = Vec3::from_array(color.clamp(Vec3::ZERO, Vec3::ONE).to_array().map(texturecraft_texel::linear_to_srgb));
         if effects.grain > 0.0 {
-            encoded = grain(encoded, pixel_center(i, width), effects.grain);
+            encoded = grain(encoded, pixel_center(i, width), effects.grain, effects.controls);
         }
 
         let [r, g, b] = (encoded.clamp(Vec3::ZERO, Vec3::ONE) * 255.0 + 0.5).to_array();

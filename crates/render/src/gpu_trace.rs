@@ -81,6 +81,9 @@ struct PostRaw {
     back_top: [f32; 4],
     back_bottom: [f32; 4],
     effects: [f32; 4],
+    effect_a: [f32; 4],
+    effect_b: [f32; 4],
+    effect_c: [f32; 4],
     bloom_from: [u32; 4],
     bloom_to: [u32; 4],
 }
@@ -785,7 +788,11 @@ impl GpuTracer {
         let [top, bottom] = display.background;
         let effects = display.effects;
         let levels = (effects.bloom > 0.0).then(|| bloom_layout(dims));
+        let [effect_a, effect_b, effect_c] = effects.controls.vectors();
         let raw = PostRaw {
+            effect_a,
+            effect_b,
+            effect_c,
             size: [acc.width, acc.height, self.samples, 0],
             display: [display.exposure, flag(display.aces), display.env_opacity, flag(display.denoise)],
             back_top: [top[0], top[1], top[2], BLOOM_THRESHOLD],

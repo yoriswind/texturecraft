@@ -173,8 +173,19 @@ fn post_effect_edits_update_the_finished_cpu_render_and_saved_pixels() {
 
     assert!(Arc::ptr_eq(&job, &app.render.job.as_ref().unwrap().latest), "an effect edit preserves the job and its samples");
     assert_eq!(app.render.elapsed, elapsed);
-    let shown = &app.render.shown.as_ref().unwrap().2;
-    assert!(shown[0] < baseline[0], "the completed render's corners get darker");
+    let vignette = app.render.shown.as_ref().unwrap().2.clone();
+    assert!(vignette[0] < baseline[0], "the completed render's corners get darker");
+    texturecraft_engine::execute(
+        &mut app.session,
+        "display.set",
+        &serde_json::json!({"effectControls": {"vignetteColor": [0.8, 0.1, 0.2], "vignetteCenter": [0.3, 0.6]}}),
+    )
+    .unwrap();
+    frame(&mut app);
+    assert_ne!(app.render.shown.as_ref().unwrap().2, vignette, "changing only the controls re-resolves the shown frame");
+    assert!(Arc::ptr_eq(&job, &app.render.job.as_ref().unwrap().latest), "the control edit reuses the finished samples");
+    assert_eq!(app.render.elapsed, elapsed);
+
     let png = app.render.encode_shown_png().unwrap();
     assert_eq!(craft_image_codecs::decode(&png).unwrap().to_rgba8(), app.render.shown.as_ref().unwrap().2);
 
@@ -379,6 +390,20 @@ fn post_effect_edits_update_the_finished_gpu_render_and_readback() {
     readback.map();
     render.device.poll(texturecraft_render::wgpu::PollType::Wait { submission_index: None, timeout: None }).unwrap();
     assert_eq!(readback.take().flatten().unwrap().2, shown);
+    drop(read);
+
+    texturecraft_engine::execute(
+        &mut app.session,
+        "display.set",
+        &serde_json::json!({"effectControls": {"vignetteColor": [0.8, 0.1, 0.2], "vignetteCenter": [0.3, 0.6]}}),
+    )
+    .unwrap();
+    draw(&mut app, MOTION_SETTLE_S + 0.3);
+    let view = app.render.gpu.as_ref().unwrap();
+    assert_eq!(view.key, key);
+    assert_eq!(trace_work(), before_edit, "changing a control does not discard the accumulation");
+    let (_, _, shifted) = super::Readback::blocking(&render.device, &render.queue, &view.out).unwrap();
+    assert_ne!(shifted, shown, "the finished image resolves again when only a control changes");
 }
 
 #[cfg(not(target_arch = "wasm32"))]

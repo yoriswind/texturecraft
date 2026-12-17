@@ -29,6 +29,7 @@ pub mod curve_preset;
 pub mod depth_culling;
 pub mod directional_distance;
 pub mod directional_light;
+pub mod effect_controls;
 mod env_alignment;
 pub mod fill_symmetry;
 pub mod gradient_input;

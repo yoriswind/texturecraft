@@ -8,6 +8,9 @@ struct Post {
     c: vec4<f32>, // depth of field (fx.wgsl): x circle of confusion at infinity (pixels), y focus depth, z largest circle radius (pixels), w accumulation sample
     d: vec4<f32>, // subsurface blur (fx.wgsl): xyz mean free path per channel (world units), w pixels per world unit at depth 1
     e: vec4<f32>, // x orthographic camera, y accumulation sample, z hover tint opacity for the scattering composite, w -
+    effect_a: vec4<f32>, // vignette center, radius, softness
+    effect_b: vec4<f32>, // vignette color, rectangular shape
+    effect_c: vec4<f32>, // sharpen size, grain size, colored grain
     back_top: vec4<f32>, // rgb background color at the top of the view (linear), a -
     back_bottom: vec4<f32>, // rgb background color at the bottom of the view (linear), a -
 };
@@ -74,19 +77,25 @@ fn fs_post(i: FsOut) -> @location(0) vec4<f32> {
     }
     if (post.b.y > 0.0) {
         // Unsharp mask on the display image (no HDR halos around highlights).
-        let t = 1.0 / vec2<f32>(textureDimensions(src));
+        let t = post.effect_c.x / vec2<f32>(textureDimensions(src));
         let blur = (shade_px(i.uv + vec2<f32>(t.x, 0.0)) + shade_px(i.uv - vec2<f32>(t.x, 0.0)) + shade_px(i.uv + vec2<f32>(0.0, t.y)) + shade_px(i.uv - vec2<f32>(0.0, t.y))) * 0.25;
         col = max(col + (shade_px(i.uv) - blur) * post.b.y * 2.0, vec3<f32>(0.0));
     }
     if (post.b.x > 0.0) {
-        let q = length(i.uv * 2.0 - 1.0) * 0.70710678;
-        col *= 1.0 - post.b.x * q * q * q;
+        let delta = abs((i.uv - post.effect_a.xy) * 2.0);
+        let distance = select(length(delta) * 0.70710678, max(delta.x, delta.y), post.effect_b.w > 0.5);
+        let q = pow(clamp(distance / post.effect_a.z, 0.0, 1.0), 3.0 / max(post.effect_a.w, 0.01));
+        col = mix(col, post.effect_b.xyz, post.b.x * q);
     }
     var out = to_srgb(col);
     if (post.b.z > 0.0) {
         // Stable film grain, strongest in the mid tones.
         let l = dot(out, vec3<f32>(0.2126, 0.7152, 0.0722));
-        out += (hash12(i.pos.xy) - 0.5) * post.b.z * 0.12 * (1.0 - abs(l * 2.0 - 1.0) * 0.6);
+        let p = floor((i.pos.xy - 0.5) / post.effect_c.y) * post.effect_c.y + 0.5;
+        let mono = hash12(p) - 0.5;
+        let noise = select(vec3<f32>(mono), vec3<f32>(mono, hash12(p + vec2<f32>(19.0, 7.0)) - 0.5,
+            hash12(p + vec2<f32>(5.0, 31.0)) - 0.5), post.effect_c.z > 0.5);
+        out += noise * post.b.z * 0.12 * (1.0 - abs(l * 2.0 - 1.0) * 0.6);
     }
     return vec4<f32>(out, 1.0);
 }

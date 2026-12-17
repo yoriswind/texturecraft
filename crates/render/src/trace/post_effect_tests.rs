@@ -92,6 +92,28 @@ pub(crate) fn assert_each_effect(mut output: impl FnMut(TraceEffects) -> Vec<u8>
     assert!((0..width).any(|x| pixel(&grain, x, 2) < pixel(&plain, x, 2)), "grain darkens other midtone pixels");
     assert_eq!(output(grain_effect), grain, "film grain is stable on the same frame");
     assert_eq!(output(disabled), plain, "disabling effects restores the original output");
+
+    use texturecraft_core::effect_controls::{EffectControls, VignetteShape};
+    let controls = EffectControls {
+        vignette_shape: VignetteShape::Rectangle,
+        vignette_center: [0.2, 0.7],
+        vignette_radius: 0.6,
+        vignette_softness: 0.5,
+        vignette_color: [0.8, 0.1, 0.2],
+        sharpen_size: 4,
+        grain_size: 3,
+        grain_colored: true,
+        ..EffectControls::default()
+    };
+    let colored_vignette = output(TraceEffects { vignette: 1.0, controls, ..disabled });
+    assert_ne!(colored_vignette, vignette, "shape, center and color change the vignette");
+    let wide_sharp = output(TraceEffects { sharpen: 1.0, controls, ..disabled });
+    assert_ne!(wide_sharp, sharp, "sharpen size changes the neighborhood");
+    let colored_grain = output(TraceEffects { grain: 1.0, controls, ..disabled });
+    assert!(colored_grain.chunks_exact(4).any(|p| p[0] != p[1] || p[1] != p[2]), "colored grain changes channels");
+    let mono_grain = output(TraceEffects { grain: 1.0, controls: EffectControls { grain_colored: false, ..controls }, ..disabled });
+    assert_ne!(mono_grain, colored_grain);
+    assert_ne!(mono_grain, grain, "grain size changes the pixel pattern");
 }
 
 fn cpu_fixture(rows: impl Iterator<Item = [[f32; 4]; 4]>) -> Tracer {

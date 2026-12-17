@@ -146,6 +146,43 @@ fn the_values_agree_with_the_view_command_and_survive_save_and_open() {
 }
 
 #[test]
+fn one_effect_can_be_toggled_and_reset_without_editing_its_neighbors() {
+    let mut harness = app();
+    let settings = json!({
+        "postEffects": true, "vignette": 0.6, "sharpen": 0.3, "grain": 0.7,
+        "effectControls": {"vignetteRadius": 0.5, "grainSize": 4, "grainColored": true}
+    });
+    harness.state_mut().run("display.set", settings).unwrap();
+    harness.run_steps(SETTLE_FRAMES);
+
+    harness.get_by_label("Vignette settings").scroll_to_me();
+    harness.run_steps(SETTLE_FRAMES);
+    harness.get_by_label("Vignette settings").click();
+    harness.run_steps(SETTLE_FRAMES);
+    harness.get_by_label("Enable vignette").scroll_to_me();
+    harness.run_steps(SETTLE_FRAMES);
+    harness.get_by_label("Enable vignette").click();
+    harness.run_steps(SETTLE_FRAMES);
+
+    let disabled = display(&harness);
+    assert!(!disabled.effect_controls.vignette_enabled);
+    assert_eq!(disabled.vignette, 0.6, "turning off the effect keeps its amount");
+    assert_eq!(disabled.effect_controls.vignette_radius, 0.5);
+
+    let reset = "Vignette settings: Reset to defaults";
+    harness.get_by_role_and_label(Role::Button, reset).scroll_to_me();
+    harness.run_steps(SETTLE_FRAMES);
+    harness.get_by_role_and_label(Role::Button, reset).click();
+    harness.run_steps(SETTLE_FRAMES);
+    let after = display(&harness);
+    assert_eq!(after.vignette, DisplaySettings::default().vignette);
+    assert_eq!(after.effect_controls.vignette_radius, DisplaySettings::default().effect_controls.vignette_radius);
+    assert_eq!((after.sharpen, after.grain), (0.3, 0.7));
+    assert_eq!(after.effect_controls.grain_size, 4);
+    assert!(after.effect_controls.grain_colored && after.post_effects);
+}
+
+#[test]
 fn reset_puts_back_only_the_post_effects() {
     let mut harness = app();
     harness.state_mut().session.doc.project.display =
