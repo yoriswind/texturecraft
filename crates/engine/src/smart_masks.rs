@@ -8,17 +8,26 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use texturecraft_core::{
-    BlendMode, Effect, EffectKind, Filter, Generator, GeneratorKind, Layer, LayerId, LayerKind, Mask, MaskBackground, Procedural, ProceduralKind, Project,
-    Projection, Source,
+    BlendMode, Effect, EffectKind, Fill, Filter, Generator, GeneratorKind, Layer, LayerId, LayerKind, Mask, MaskBackground, Procedural, ProceduralKind,
+    Project, Projection, Source,
 };
 
-use crate::commands::{CommandSpec, always, bad, has_layer, layer_param, strp};
+use crate::commands::{CommandSpec, always, bad, has_layer, layer_param, strp, u64p};
 use crate::session::StackTarget;
 use crate::{EngineError, Result, Session, cmd};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!("mask.smart.apply", "Apply smart mask", [], None, "{name: smart mask id or label, layer?} or {path: .tcmask file, layer?}", has_layer, apply_cmd),
+        cmd!(
+            "mask.smart.fill",
+            "Add masked fill",
+            [],
+            None,
+            "{ts: texture set, name: smart mask id} or {ts: texture set, path: .tcmask file}",
+            always,
+            fill_cmd
+        ),
         cmd!(
             "mask.smart.create",
             "Create smart mask",
@@ -252,29 +261,7 @@ impl Session {
             let (ts, _, _) = s.doc.project.locate(layer).ok_or_else(|| EngineError::Other("layer not in a stack".into()))?;
             let size = s.doc.project.texture_set(ts)?.size();
 
-            // An image whose name the project already uses for other bytes comes in under a new name
-            let mut renames = BTreeMap::new();
-            for (name, bytes) in &resources {
-                let mut taken = name.clone();
-                let mut number = 2;
-                while s.doc.resources.get(&taken).is_some_and(|have| have != bytes) {
-                    let (stem, ext) = name.rsplit_once('.').map_or((name.as_str(), String::new()), |(stem, ext)| (stem, format!(".{ext}")));
-                    taken = format!("{stem}_{number}{ext}");
-                    number += 1;
-                }
-                s.doc.resources.entry(taken.clone()).or_insert_with(|| bytes.clone());
-                if taken != *name {
-                    renames.insert(name.clone(), taken);
-                }
-            }
-            let mut new = copy_mask(&src, &mask, &mut s.doc, size)?;
-            for source in new.effects.iter_mut().flat_map(|effect| sources_mut(&mut effect.kind)) {
-                if let Source::Image { name, .. } = source
-                    && let Some(renamed) = renames.get(name.as_str())
-                {
-                    *name = renamed.clone();
-                }
-            }
+            let new = import_mask(&src, &mask, &resources, &mut s.doc, size)?;
             let old = s.doc.project.layer_mut(layer)?.mask.replace(new);
             for e in old.map(|m| m.effects).unwrap_or_default() {
                 s.doc.pixels.masks.remove(&e.id);
@@ -285,6 +272,39 @@ impl Session {
         self.sync_images();
         Ok(())
     }
+}
+
+/// Copy a saved mask into a document within the caller's edit.
+fn import_mask(
+    src: &crate::session::Document,
+    mask: &Mask,
+    resources: &BTreeMap<String, Arc<Vec<u8>>>,
+    dst: &mut crate::session::Document,
+    size: (u32, u32),
+) -> Result<Mask> {
+    let mut renames = BTreeMap::new();
+    for (name, bytes) in resources {
+        let mut taken = name.clone();
+        let mut number = 2;
+        while dst.resources.get(&taken).is_some_and(|have| have != bytes) {
+            let (stem, ext) = name.rsplit_once('.').map_or((name.as_str(), String::new()), |(stem, ext)| (stem, format!(".{ext}")));
+            taken = format!("{stem}_{number}{ext}");
+            number += 1;
+        }
+        dst.resources.entry(taken.clone()).or_insert_with(|| bytes.clone());
+        if taken != *name {
+            renames.insert(name.clone(), taken);
+        }
+    }
+    let mut new = copy_mask(src, mask, dst, size)?;
+    for source in new.effects.iter_mut().flat_map(|effect| sources_mut(&mut effect.kind)) {
+        if let Source::Image { name, .. } = source
+            && let Some(renamed) = renames.get(name.as_str())
+        {
+            *name = renamed.clone();
+        }
+    }
+    Ok(new)
 }
 
 /// The sources an effect reads.
@@ -330,6 +350,70 @@ fn apply_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         apply(s, layer, name)?;
     }
     Ok(json!({ "layer": layer.0 }))
+}
+
+fn fill_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "mask.smart.fill";
+    let ts = u64p(p, "ts").map_or(Ok(s.ts()), |ts| usize::try_from(ts).map_err(|_| bad(CMD, "invalid texture set")))?;
+    s.doc.project.texture_set(ts)?;
+    let saved: Option<texturecraft_formats::ProjectFile> = if let Some(path) = strp(p, "path") {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Some(texturecraft_formats::load_project(std::path::Path::new(path)).map_err(|e| bad(CMD, format!("cannot read {path}: {e}")))?)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            return Err(bad(CMD, "saved mask files are unavailable here"));
+        }
+    } else {
+        None
+    };
+    let preset = if saved.is_none() {
+        Some(find(strp(p, "name").ok_or_else(|| bad(CMD, "name or path is required"))?).ok_or_else(|| bad(CMD, "unknown smart mask"))?)
+    } else {
+        None
+    };
+    let id = s.edit("Add masked fill", |s| {
+        let set = s.doc.project.texture_set(ts)?;
+        let size = set.size();
+        let channels = set.channel_list();
+        let mask = if let Some(pf) = saved {
+            let mask = pf
+                .project
+                .texture_sets
+                .first()
+                .and_then(|t| t.stack.last())
+                .and_then(|id| pf.project.layers.get(id))
+                .and_then(|layer| layer.mask.clone())
+                .ok_or_else(|| bad(CMD, "the smart mask file has no mask"))?;
+            let resources = pf.resources.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
+            let src = crate::session::Document {
+                bake_meshes: Default::default(),
+                bake_paint: BTreeMap::new(),
+                project: pf.project,
+                pixels: pf.pixels,
+                stroke_replays: Default::default(),
+                baked: BTreeMap::new(),
+                resources: BTreeMap::new(),
+                painted_regions: Default::default(),
+            };
+            import_mask(&src, &mask, &resources, &mut s.doc, size)?
+        } else {
+            mask(&mut s.doc.project, preset.ok_or_else(|| bad(CMD, "missing smart mask"))?.id, false)?
+        };
+        let name = s.doc.project.next_layer_name(ts, "Fill layer");
+        let id = s.doc.project.alloc_id();
+        let mut layer = Layer::new(id, name, LayerKind::Fill(Fill::default()), &channels);
+        layer.mask = Some(mask);
+        s.doc.project.insert_layer(ts, layer, None, false)?;
+        s.active_set = ts;
+        s.select_one(ts, id);
+        s.target = StackTarget::Content;
+        Ok(id)
+    })?;
+    s.sync_images();
+    Ok(json!({"layer": id.0}))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
