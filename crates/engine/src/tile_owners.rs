@@ -1,12 +1,10 @@
 //! Source-space triangle ownership for per-UV-tile texture sets.
 //!
-//! A triangle crossing a tile boundary cannot be assigned to one set without splitting it.
-//! Refuse that layout before constructing a project rather than silently choosing its centroid.
+//! Crossing triangles are clipped into working geometry while the source mesh remains unchanged.
 
 use std::collections::BTreeMap;
 
-#[cfg(test)]
-mod tile_clipping;
+pub(crate) mod tile_clipping;
 
 use texturecraft_geom::Mesh;
 
@@ -30,8 +28,8 @@ pub fn triangle_owners(mesh: &Mesh) -> Result<Vec<TileOwner>> {
             for (corner, vertex) in corners.into_iter().enumerate() {
                 uv[corner] = *mesh.uvs.get(vertex).ok_or_else(|| EngineError::Other("Missing triangle UV".into()))?;
             }
-            if uv.iter().any(|v| !v.is_finite()) {
-                return Err(EngineError::Other("Non-finite triangle UV".into()));
+            if uv.iter().any(|v| !v.is_finite()) || (uv[1] - uv[0]).perp_dot(uv[2] - uv[0]).abs() <= 1e-10 {
+                return Err(EngineError::Other("Degenerate or non-finite triangle UV".into()));
             }
             let center = (uv[0] + uv[1] + uv[2]) / 3.0;
             let udim =
@@ -134,8 +132,27 @@ pub fn working_mesh(source: &Mesh) -> Result<(Mesh, Vec<TileOwner>)> {
 
 /// Rebuild the generated slots only when every persisted owner matches the source.
 /// Slot numbering is deterministic and must agree with the stored set material indices.
+pub(crate) type Correspondence = tile_clipping::Correspondence;
+
+pub(crate) fn working_layout(source: &Mesh) -> Result<(Mesh, Vec<TileOwner>, Option<Vec<Correspondence>>)> {
+    if triangle_owners(source).is_ok() {
+        let (mesh, owners) = working_mesh(source)?;
+        return Ok((mesh, owners, None));
+    }
+    let split = tile_clipping::split(source)?;
+    if triangle_owners(&split.mesh)?.iter().zip(&split.triangles).any(|(owner, triangle)| *owner != triangle.owner) {
+        return Err(EngineError::Other("Clipped triangle ownership is inconsistent".into()));
+    }
+    let (mesh, owners) = working_mesh(&split.mesh)?;
+    Ok((mesh, owners, Some(split.triangles)))
+}
+
 pub(crate) fn restore_working_mesh(source: &Mesh, project: &texturecraft_core::Project) -> Result<Mesh> {
-    let (working, owners) = working_mesh(source)?;
+    restore_layout(source, project).map(|(mesh, _)| mesh)
+}
+
+pub(crate) fn restore_layout(source: &Mesh, project: &texturecraft_core::Project) -> Result<(Mesh, Option<Vec<Correspondence>>)> {
+    let (working, owners, correspondence) = working_layout(source)?;
     if project.texture_sets.len() != owners.len() {
         return Err(EngineError::Other("Per-tile set count does not match the source mesh".into()));
     }
@@ -146,7 +163,7 @@ pub(crate) fn restore_working_mesh(source: &Mesh, project: &texturecraft_core::P
             return Err(EngineError::Other("Per-tile set ownership does not match the source mesh".into()));
         }
     }
-    Ok(working)
+    Ok((working, correspondence))
 }
 
 /// Create a session from source geometry with one paint set per material and tile.
@@ -155,7 +172,7 @@ pub fn new_tile_session(name: &str, source: Mesh, mesh_ref: &str, resolution: u3
     use texturecraft_core::{Layer, LayerKind, Project, TextureSet};
 
     let resolution = crate::session::check_resolution(resolution)?;
-    let owners: Vec<_> = triangle_owners(&source)?.into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let (_, owners, _) = working_layout(&source)?;
     let mut project = Project::new(name, mesh_ref);
     for (slot, owner) in owners.into_iter().enumerate() {
         let name = format!("{} {}", source.materials.get(owner.material).map_or("Default", String::as_str), owner.udim);
@@ -183,7 +200,7 @@ pub fn new_tile_session(name: &str, source: Mesh, mesh_ref: &str, resolution: u3
 /// Build the same packed geometry used by the session's set caches. The returned
 /// owners retain the original material identity for source-space export and reload.
 pub fn packed_working_mesh(source: &Mesh, resolution: u32) -> Result<(std::sync::Arc<Mesh>, texturecraft_core::Project, Vec<TileOwner>)> {
-    let (working, owners) = working_mesh(source)?;
+    let (working, owners, _) = working_layout(source)?;
     let mut project = texturecraft_core::Project::new("Per-tile working mesh", "");
     for (slot, owner) in owners.iter().enumerate() {
         let mut set = texturecraft_core::TextureSet::new(working.materials[slot].clone(), slot, resolution);
@@ -316,5 +333,54 @@ mod legacy_tests {
         json.as_object_mut().unwrap().insert("source_tile".into(), serde_json::Value::Null);
         let restored: texturecraft_core::TextureSet = serde_json::from_value(json).unwrap();
         assert_eq!(restored.source_tile, None);
+    }
+}
+
+#[cfg(test)]
+mod crossing_session_tests {
+    use super::*;
+    use texturecraft_geom::SubMesh;
+    use texturecraft_geom::glam::{Vec2, Vec3, Vec4};
+
+    #[test]
+    fn crossing_session_keeps_source_and_routes_both_tiles() {
+        let source = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::Z; 3],
+            tangents: vec![Vec4::new(1.0, 0.0, 0.0, 1.0); 3],
+            uvs: vec![Vec2::new(0.5, 0.1), Vec2::new(1.5, 0.1), Vec2::new(0.5, 0.9)],
+            indices: vec![0, 1, 2],
+            materials: vec!["shared".into()],
+            submeshes: vec![SubMesh { name: "part".into(), material: 0, start: 0, count: 3 }],
+            ..Mesh::default()
+        };
+        let session = new_tile_session("Crossing", source.clone(), "fixture", 128, None).unwrap();
+        assert_eq!(session.source_mesh(), source);
+        assert_eq!(session.set_count(), 2);
+        assert!(session.caches.iter().all(|cache| !cache.covered_tiles.is_empty()));
+        let correspondence = session.source_correspondence.as_ref().unwrap();
+        assert_eq!(correspondence.len(), session.mesh.triangle_count());
+        let viewport = Vec2::new(1280.0, 800.0);
+        for (triangle, link) in correspondence.iter().enumerate() {
+            assert_eq!(link.source_triangle, 0);
+            let [a, b, c] = session.mesh.tri(triangle).unwrap();
+            let point = (session.mesh.positions[a] + session.mesh.positions[b] + session.mesh.positions[c]) / 3.0;
+            let ndc = session.camera.project(point, viewport.x / viewport.y).unwrap();
+            let screen = Vec2::new((ndc.x * 0.5 + 0.5) * viewport.x, (0.5 - ndc.y * 0.5) * viewport.y);
+            let hit = session.pick(screen, viewport).unwrap();
+            assert_eq!(hit.tri as usize, triangle);
+            let set = &session.doc.project.texture_sets[hit.material];
+            assert_eq!(set.source_tile.unwrap().udim, link.owner.udim);
+            let grid = set.tile_grid().unwrap();
+            let view = session.uv_view_triangle(grid, triangle).unwrap();
+            for (actual, vertex) in view.into_iter().zip([a, b, c]) {
+                assert!((actual - session.mesh.uvs[vertex]).length() < 1e-5);
+            }
+        }
+        let restored = crate::Session::new(session.doc.clone(), source.clone(), None).unwrap();
+        assert_eq!(restored.source_mesh(), source);
+        assert_eq!(restored.mesh.as_ref(), session.mesh.as_ref());
+        assert!(restored.source_correspondence.is_some());
+        assert_eq!(restored.source_mesh().submeshes[0].name, "part");
     }
 }

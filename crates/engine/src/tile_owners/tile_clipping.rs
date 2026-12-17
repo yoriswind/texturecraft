@@ -1,6 +1,6 @@
-//! Private geometry proof for splitting source triangles at UDIM boundaries.
+//! Split source triangles at UDIM boundaries.
 //! The result retains a source triangle and barycentric coordinates for every output corner.
-//! It is not used by the session until all source-index consumers support that correspondence.
+//! Consumers retain this correspondence when working topology differs from the source.
 
 use texturecraft_geom::glam::{Vec2, Vec3, Vec4};
 use texturecraft_geom::{Mesh, SubMesh};
@@ -19,15 +19,15 @@ struct Corner {
 }
 
 #[derive(Debug)]
-struct Correspondence {
-    source_triangle: usize,
-    bary: [Vec3; 3],
-    owner: TileOwner,
+pub(crate) struct Correspondence {
+    pub(crate) source_triangle: usize,
+    pub(crate) bary: [Vec3; 3],
+    pub(crate) owner: TileOwner,
 }
 
-struct Split {
-    mesh: Mesh,
-    triangles: Vec<Correspondence>,
+pub(crate) struct Split {
+    pub(crate) mesh: Mesh,
+    pub(crate) triangles: Vec<Correspondence>,
 }
 
 fn fail(message: &str) -> EngineError {
@@ -65,8 +65,11 @@ fn interpolate4(values: &[Vec4], corners: [usize; 3], bary: Vec3) -> Option<Vec4
     Some(*values.get(corners[0])? * bary.x + *values.get(corners[1])? * bary.y + *values.get(corners[2])? * bary.z)
 }
 
-fn split(source: &Mesh) -> Result<Split> {
+pub(crate) fn split(source: &Mesh) -> Result<Split> {
     source.validate().map_err(|e| fail(&e.to_string()))?;
+    if source.tangents.iter().any(|v| !v.is_finite()) || source.colors.iter().any(|v| !v.is_finite()) {
+        return Err(fail("Non-finite source vertex attributes"));
+    }
     // Reject degenerate UVs even on the identity path.
     for t in 0..source.triangle_count() {
         let [a, b, c] = source.tri(t).ok_or_else(|| fail("Invalid source triangle"))?;

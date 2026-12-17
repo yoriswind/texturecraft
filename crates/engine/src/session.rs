@@ -596,6 +596,8 @@ pub struct Session {
     pub project_id: u64,
     /// The mesh with its own UVs (`mesh` maps UV-tiled sets into their atlas).
     pub(crate) source: Arc<Mesh>,
+    /// Present only when clipping changed the working triangle topology.
+    pub(crate) source_correspondence: Option<Vec<crate::tile_owners::Correspondence>>,
     /// Fingerprint of the bake inputs in `source`, computed on first use
     pub(crate) low_poly_fingerprint: std::sync::OnceLock<u64>,
     /// Upper limits of the bake distances for `source`, computed on first use
@@ -713,7 +715,7 @@ impl Session {
         doc.bake_meshes.project_id = project_id;
 
         let source = Arc::new(mesh);
-        let mesh = project_mesh(&source, &doc.project)?;
+        let (mesh, source_correspondence) = project_mesh(&source, &doc.project)?;
 
         let bvh = Bvh::new(&mesh);
         let mut camera = OrbitCamera { yaw: 0.6, pitch: 0.25, ..OrbitCamera::default() };
@@ -732,6 +734,7 @@ impl Session {
             mesh_id: next_mesh_id(),
             project_id,
             source,
+            source_correspondence,
             low_poly_fingerprint: Default::default(),
             bake_distance_limits: Default::default(),
             low_material_file_fingerprint: Default::default(),
@@ -922,8 +925,16 @@ impl Session {
 
     /// The displayed corners of a mixed-resolution triangle, in full-grid UVs.
     pub(crate) fn uv_view_triangle(&self, grid: TileGrid, triangle: usize) -> Option<[Vec2; 3]> {
-        let [a, b, c] = self.source.tri(triangle)?;
-        let corners = [*self.source.uvs.get(a)?, *self.source.uvs.get(b)?, *self.source.uvs.get(c)?];
+        let (source_triangle, bary) = match &self.source_correspondence {
+            Some(triangles) => {
+                let correspondence = triangles.get(triangle)?;
+                (correspondence.source_triangle, Some(correspondence.bary))
+            }
+            None => (triangle, None),
+        };
+        let [a, b, c] = self.source.tri(source_triangle)?;
+        let original = [*self.source.uvs.get(a)?, *self.source.uvs.get(b)?, *self.source.uvs.get(c)?];
+        let corners = bary.map_or(original, |weights| weights.map(|w| original[0] * w.x + original[1] * w.y + original[2] * w.z));
         Some(corners.map(|uv| Vec2::from_array(grid.to_atlas(uv.to_array()))))
     }
 
@@ -1207,7 +1218,7 @@ impl Session {
             .filter_map(|(index, set)| before.texture_sets.get(index).is_none_or(|old| !same_uv_layout(old, set)).then_some(index))
             .collect();
         let new_layout = !changed.is_empty() || before.texture_sets.len() != self.doc.project.texture_sets.len();
-        let mesh = if new_layout { project_mesh(&self.source, &self.doc.project)? } else { self.mesh.clone() };
+        let (mesh, correspondence) = if new_layout { project_mesh(&self.source, &self.doc.project)? } else { (self.mesh.clone(), None) };
 
         // Keep every previous cache until the entire restored layout fits
         let mut rebuilt = Vec::new();
@@ -1250,6 +1261,10 @@ impl Session {
         }
 
         if new_layout {
+            if self.source_correspondence.is_some() || correspondence.is_some() {
+                self.bvh = Arc::new(Bvh::new(&mesh));
+            }
+            self.source_correspondence = correspondence;
             self.mesh = mesh;
             self.mesh_id = next_mesh_id();
             self.stroke_visibility = None;
@@ -2120,12 +2135,12 @@ pub(crate) fn next_mesh_id() -> u64 {
 }
 
 /// Reconstruct generated material slots from the original source before packing UVs.
-fn project_mesh(source: &Arc<Mesh>, project: &Project) -> Result<Arc<Mesh>> {
+fn project_mesh(source: &Arc<Mesh>, project: &Project) -> Result<(Arc<Mesh>, Option<Vec<crate::tile_owners::Correspondence>>)> {
     if project.texture_sets.iter().any(|set| set.source_tile.is_some()) {
-        let working = crate::tile_owners::restore_working_mesh(source, project)?;
-        Ok(tiled_mesh(&Arc::new(working), project))
+        let (working, correspondence) = crate::tile_owners::restore_layout(source, project)?;
+        Ok((tiled_mesh(&Arc::new(working), project), correspondence))
     } else {
-        Ok(tiled_mesh(source, project))
+        Ok((tiled_mesh(source, project), None))
     }
 }
 

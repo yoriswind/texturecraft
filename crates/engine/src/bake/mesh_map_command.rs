@@ -273,6 +273,9 @@ impl Session {
 
     /// The low poly texture set `texture_set` bakes: UV tiles of mixed resolutions move into its atlas
     pub(super) fn bake_mesh(&self, texture_set: usize) -> Result<Arc<Mesh>> {
+        if self.doc.project.texture_sets.iter().any(|set| set.source_tile.is_some()) {
+            return Err(EngineError::Other("Baking split per-tile sets requires source material correspondence".into()));
+        }
         let set = self.doc.project.texture_set(texture_set)?;
         Ok(match set.tile_grid().filter(|_| !set.tile_resolutions.is_empty()) {
             Some(grid) => {
