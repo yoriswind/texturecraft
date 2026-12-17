@@ -7235,6 +7235,60 @@ soft {soft:?}"
     }
 
     #[test]
+    fn nested_folder_backdrop_response_cannot_recover_child_coverage() {
+        let render = |multiply: bool| {
+            let mut f = fixture();
+            let base = fill_layer(&mut f.project, [0.0; 3], 0.2);
+            let LayerKind::Fill(fill) = &mut f.project.layer_mut(base).unwrap().kind else { unreachable!() };
+            fill.sources.insert(
+                Channel::BaseColor,
+                Source::Procedural { pattern: Procedural::new(ProceduralKind::Checker), low: [0.1; 3], high: [0.9; 3], ramp: Vec::new() },
+            );
+            let backdrop = run(&f, None);
+            let folder = |f: &mut Fixture, parent| {
+                let id = f.project.alloc_id();
+                let layer = Layer::new(id, "Folder", LayerKind::folder(), &[Channel::BaseColor]);
+                f.project.insert_layer(0, layer, parent, parent.is_some()).unwrap();
+                let effect_id = f.project.alloc_id();
+                let mut mask = Mask::new(MaskBackground::Black);
+                mask.effects.push(Effect::new(
+                    effect_id,
+                    EffectKind::Fill { source: Source::Uniform([0.5; 3]), projection: Projection::default(), sampling: Default::default() },
+                ));
+                f.project.layer_mut(id).unwrap().mask = Some(mask);
+                id
+            };
+            let outer = folder(&mut f, None);
+            let inner = folder(&mut f, Some(outer));
+            let id = f.project.alloc_id();
+            let mut fill = Fill::default();
+            fill.sources.insert(Channel::BaseColor, Source::Uniform(if multiply { [0.5; 3] } else { [0.0; 3] }));
+            let child = Layer::new(id, "Child", LayerKind::Fill(fill), &[Channel::BaseColor]);
+            f.project.insert_layer(0, child, Some(inner), true).unwrap();
+            f.project.layer_mut(id).unwrap().channels.insert(
+                Channel::BaseColor,
+                ChannelBlend { mode: if multiply { BlendMode::Multiply } else { BlendMode::Normal }, opacity: if multiply { 1.0 } else { 0.5 } },
+            );
+            (backdrop, run(&f, None))
+        };
+        let (below, multiplied) = render(true);
+        let (_, translucent) = render(false);
+        let mut distinct_backdrop = false;
+        let first = below.value(Channel::BaseColor, 5, 5);
+        for y in 0..64 {
+            for x in 0..64 {
+                distinct_backdrop |= !close(first, below.value(Channel::BaseColor, x, y));
+                assert!(close(multiplied.value(Channel::BaseColor, x, y), translucent.value(Channel::BaseColor, x, y)));
+            }
+        }
+        assert!(distinct_backdrop, "the witness needs a nonuniform backdrop");
+        let (_, opaque_coverage) = over_components(3, BlendMode::Multiply, [0.0; 3], 0.0, [0.5; 3], 1.0);
+        let (_, translucent_coverage) = over_components(3, BlendMode::Normal, [0.0; 3], 0.0, [0.0; 3], 0.5);
+        assert_eq!(opaque_coverage, 1.0);
+        assert_eq!(translucent_coverage, 0.5);
+    }
+
+    #[test]
     fn groups_pass_through_with_opacity() {
         let mut f = fixture();
         let gid = f.project.alloc_id();
