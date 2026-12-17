@@ -255,6 +255,73 @@ pub(crate) struct BakeStroke {
     working: Arc<BakePaintMap>,
 }
 
+/// Sample in the full view before mapping each dab through the normal-paint surface mirror.
+fn mirrored_dabs(
+    session: &Session,
+    texture_set: usize,
+    paths: &[Vec<Vec2>],
+    radius: f32,
+    spacing: f32,
+    flow: f32,
+    hardness: f32,
+    angle: f32,
+    dabs_only: bool,
+) -> Vec<texturecraft_paint::UvStamp> {
+    let Some(set) = session.doc.project.texture_sets.get(texture_set) else { return Vec::new() };
+    let Some(cache) = session.caches.get(texture_set) else { return Vec::new() };
+    let (low, high) = session.mesh.bounds();
+    let brush = session.tool.brush.sanitized();
+    let Some(mirror) = crate::uv_symmetry::UvMirror::new(&brush.symmetry, (low + high) * 0.5, &session.mesh, &session.bvh, &cache.gbuf, set.material) else {
+        return Vec::new();
+    };
+    let layout = set.block_scales();
+    let mut settings = brush;
+    settings.size = radius * 0.5;
+    settings.size_pressure = false;
+    settings.spacing = spacing * 0.5;
+    settings.flow = flow;
+    settings.hardness = hardness;
+    settings.angle = angle.to_degrees();
+    settings.follow_path = false;
+    let (_, columns, scales) = layout.layout();
+    let height_over_width = if scales.is_empty() { 1.0 } else { (scales.len() as u32 / columns) as f32 / columns as f32 };
+    let mut copies = Vec::new();
+    let mut add = |stamp: texturecraft_paint::UvStamp| {
+        let (center, scale) = layout.atlas_uv_with_scale(stamp.center.to_array());
+        let atlas = texturecraft_paint::UvStamp { center: Vec2::from_array(center), ..stamp };
+        let start = copies.len();
+        mirror.add_copies(&atlas, radius * scale, &mut copies);
+        for copy in &mut copies[start..] {
+            copy.center = Vec2::from_array(layout.view_uv(copy.center.to_array(), copy.center.to_array()));
+        }
+    };
+    for path in paths {
+        let mut progress = crate::uv_stroke_state::UvStrokeState::default();
+        let mut last = None;
+        for &point in path {
+            let view = Vec2::from_array(layout.view_uv(point.to_array(), point.to_array()));
+            if dabs_only {
+                add(texturecraft_paint::UvStamp { center: view, radius, angle: settings.angle, flow, hardness, seed: 0, source: None, clip: None });
+            } else {
+                let _ = progress.sample(&settings, view, 1.0, height_over_width, |batch| {
+                    for &stamp in batch.iter() {
+                        last = Some(stamp.center);
+                        add(stamp);
+                    }
+                    Ok::<_, ()>(())
+                });
+            }
+        }
+        if !dabs_only && let Some(&point) = path.last() {
+            let view = Vec2::from_array(layout.view_uv(point.to_array(), point.to_array()));
+            if last != Some(view) {
+                add(texturecraft_paint::UvStamp { center: view, radius, angle: settings.angle, flow, hardness, seed: 0, source: None, clip: None });
+            }
+        }
+    }
+    copies
+}
+
 fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> Result<Value> {
     let texture_set = texture_set(session, parameters)?;
     let mut paths = match (parameters.get("points"), parameters.get("paths")) {
@@ -315,26 +382,11 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
 
     let set = session.doc.project.texture_set(texture_set)?;
     let layout = set.block_scales();
-    if dabs_only && boolp(parameters, "symmetry") == Some(true) {
-        let (low, high) = session.mesh.bounds();
-        let brush = session.tool.brush.sanitized();
-        if let Some(mirror) = session
-            .caches
-            .get(texture_set)
-            .and_then(|cache| crate::uv_symmetry::UvMirror::new(&brush.symmetry, (low + high) * 0.5, &session.mesh, &session.bvh, &cache.gbuf, set.material))
-        {
-            let mut copies = Vec::new();
-            for &center in paths.iter().flatten() {
-                let stamp = texturecraft_paint::UvStamp { center, radius, angle: 0.0, flow: strength, hardness, seed: 0, source: None, clip: None };
-                let full_view = layout.view_uv(center.to_array(), center.to_array());
-                let (_, tile_scale) = layout.atlas_uv_with_scale(full_view);
-                mirror.add_copies(&stamp, radius * tile_scale, &mut copies);
-            }
-            if !copies.is_empty() {
-                paths.push(copies.into_iter().map(|copy| copy.center).collect());
-            }
-        }
-    }
+    let copies = if boolp(parameters, "symmetry") == Some(true) {
+        mirrored_dabs(session, texture_set, &paths, radius, spacing, strength, hardness, angle, dabs_only)
+    } else {
+        Vec::new()
+    };
 
     let has_scaled_tiles = !layout.layout().2.is_empty();
     if has_scaled_tiles {
@@ -395,6 +447,23 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
                 session.doc.bake_paint.remove(&key);
             }
             return Ok((false, false));
+        }
+
+        // Copies are individual, surface-mapped dabs. Never connect their UV centers across islands.
+        for copy in &copies {
+            let (sin, cos) = copy.angle.to_radians().sin_cos();
+            let copy_tip = |point: Vec2, hardness, seed| {
+                alpha.map_or(0.0, |alpha| alpha.sample(point.x * cos + point.y * sin, point.y * cos - point.x * sin, hardness, seed))
+            };
+            let tip = alpha.filter(|alpha| *alpha != texturecraft_paint::BrushAlpha::Round).map(|_| &copy_tip as BakeTip<'_>);
+            if let Some(brush) = signed {
+                let map = Arc::make_mut(map);
+                let size = [map.width.max(size as u32), map.height.max(size as u32)];
+                map.paint_cage_samples(&[copy.center], CageBrush { dabs_only: true, ..brush }, size, &layout, tip)
+            } else {
+                Arc::make_mut(map).paint_samples(&[copy.center], radius, [value, hardness, strength], None, &layout, tip)
+            }
+            .map_err(|error| bad("bake.paint", error.to_string()))?;
         }
 
         let working = Arc::clone(map);

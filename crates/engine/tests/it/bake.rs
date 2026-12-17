@@ -369,7 +369,7 @@ fn per_map_ray_settings_round_trip() {
     }
 }
 
-/// A 4×4 PNG with quadrant alpha values 255, 128, 64 and 32
+/// A 4Ã—4 PNG with quadrant alpha values 255, 128, 64 and 32
 fn quadrants_png() -> Vec<u8> {
     let quadrants = [[255, 0, 0, 255], [0, 255, 0, 128], [0, 0, 255, 64], [128, 128, 128, 32]];
     let image = image::RgbaImage::from_fn(4, 4, |x, y| image::Rgba(quadrants[(y / 2 * 2 + x / 2) as usize]));
@@ -870,4 +870,37 @@ fn changing_the_mesh_keeps_the_bake_setup_and_marks_the_project_changed() {
     assert!(s.doc.bake_paint.keys().any(|(_, target)| *target == texturecraft_engine::core::BakePaintTarget::Skew), "the skew map stays");
     assert!(s.modified, "the project differs from the saved one");
     assert_eq!(s.images.len(), 1, "image resources are decoded in the new session");
+}
+
+#[test]
+fn cage_and_skew_symmetry_follow_surface_paths_and_undo_as_one_edit() {
+    use texturecraft_engine::core::BakePaintTarget;
+    use texturecraft_engine::geom::glam::Vec2;
+
+    for (command, target, base) in [("bake.cage.paint", BakePaintTarget::Cage, 1.0), ("bake.skew.paint", BakePaintTarget::Skew, 0.0)] {
+        let mut session = plane_session();
+        session.update();
+        session.tool.brush.symmetry = texturecraft_paint::Symmetry { x: true, ..Default::default() };
+        let stroke = json!({
+            "paths": [[[0.25, 0.35], [0.25, 0.45]], [[0.25, 0.65], [0.25, 0.75]]],
+            "radius": 0.04, "size": 64, "value": 0.5, "signedStrength": 0.5
+        });
+        let key = (0, target);
+        let mut plain = stroke.clone();
+        plain["symmetry"] = json!(false);
+        execute(&mut session, command, &plain).unwrap();
+        assert_eq!(session.doc.bake_paint[&key].sample(Vec2::new(0.75, 0.4)), base);
+        session.undo().unwrap();
+
+        let mut mirrored = stroke;
+        mirrored["symmetry"] = json!(true);
+        execute(&mut session, command, &mirrored).unwrap();
+        let map = &session.doc.bake_paint[&key];
+        assert_ne!(map.sample(Vec2::new(0.25, 0.4)), base);
+        assert_ne!(map.sample(Vec2::new(0.75, 0.4)), base);
+        assert_ne!(map.sample(Vec2::new(0.75, 0.7)), base);
+        assert_eq!(map.sample(Vec2::new(0.75, 0.55)), base, "disconnected paths stay separate");
+        session.undo().unwrap();
+        assert!(!session.doc.bake_paint.contains_key(&key));
+    }
 }
