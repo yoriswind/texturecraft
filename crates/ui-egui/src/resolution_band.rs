@@ -1,4 +1,4 @@
-//! The Resolution of a cooked source, Relative (follows the texture set) or Fixed, each size pictured against the texture set's: a material's band, a procedural slot's row
+//! The Resolution of a cooked source, Relative (follows the texture set) or Fixed, each size pictured against the texture set's
 
 use egui::{CornerRadius, Painter, Rect, Stroke, StrokeKind, vec2};
 use texturecraft_engine::core::{CookResolution, MAX_RESOLUTION};
@@ -56,32 +56,13 @@ pub(crate) fn resolution_band(sheet: &mut PropertySheet<'_>, current: CookResolu
     switched.or(picked)
 }
 
-/// The Resolution row of a procedural slot's card: one list with the texture set's factors under Relative and fixed sizes under Fixed; returns the resolution picked
-pub(crate) fn resolution_row(sheet: &mut PropertySheet<'_>, current: CookResolution, texture_set: u32) -> Option<CookResolution> {
-    let tokens = Tokens::get(sheet.ui.ctx());
-    let name = |resolution: CookResolution| match resolution {
-        CookResolution::Relative(factor) => format!("{}  ·  {}", factor_name(factor), resolution.size(texture_set)),
-        CookResolution::Fixed(size) => format!("{size} × {size}"),
-    };
-    let draw = |painter: &Painter, rect: Rect, resolution: CookResolution| {
-        let related = matches!(resolution, CookResolution::Relative(_));
-        ratio_picture(painter, rect, factor_of(resolution.size(texture_set), texture_set), related, &tokens);
-    };
-    let groups = || {
-        let relative: Vec<CookResolution> = fitting_factors(texture_set).map(CookResolution::Relative).collect();
-        let fixed: Vec<CookResolution> = fixed_sizes().map(CookResolution::Fixed).collect();
-        [(tr("Relative"), relative), (tr("Fixed"), fixed)]
-    };
-    sheet.grouped_dropdown(tr("Resolution"), current, groups, name, &draw)
-}
-
 /// The factors the texture set can cook at, smallest first
 fn fitting_factors(texture_set: u32) -> impl Iterator<Item = i8> {
     CookResolution::FACTORS.filter(move |factor| fits(texture_set, *factor))
 }
 
 /// The sizes a fixed resolution offers, smallest first
-fn fixed_sizes() -> impl Iterator<Item = u32> {
+pub(crate) fn fixed_sizes() -> impl Iterator<Item = u32> {
     std::iter::successors(Some(SMALLEST_FIXED), |size| size.checked_mul(2)).take_while(|size| *size <= MAX_RESOLUTION)
 }
 

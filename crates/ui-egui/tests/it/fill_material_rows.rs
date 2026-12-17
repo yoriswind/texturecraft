@@ -7,9 +7,10 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use texturecraft_engine::compose::ImageRes;
-use texturecraft_engine::core::{Channel, CookResolution, LayerId, LayerKind, LinkParam, MaterialLink, Procedural, ProceduralKind, Source};
+use texturecraft_engine::core::{Channel, CookResolution, LayerId, LayerKind, LinkParam, MaterialLink, Procedural, ProceduralKind, ResolutionMode, Source};
 use texturecraft_ui_egui::TextureCraftApp;
 use texturecraft_ui_egui::screen_pick::{PickOutcome, ScreenPick};
+use texturecraft_ui_egui::shelf::{Asset, ShelfDrag};
 
 use crate::fill_support::{click_node, fill_app, fill_of};
 use crate::filter_support::{along, click_at, drag, undo, undo_depth};
@@ -114,6 +115,50 @@ fn a_slot_lists_its_sources_restores_a_procedural_and_clears_back_to_uniform() {
     click_in_slot(&mut harness, "Metallic", Role::Button, "Clear");
 
     assert_eq!(source(&harness, layer, Channel::Metallic), Source::uniform_of(Channel::Metallic), "× goes back to a uniform value");
+}
+
+#[test]
+fn dropping_a_shelf_pattern_changes_only_the_destination_fill_slot() {
+    let (mut harness, layer) = app_with_fill(json!({}));
+    let before = fill_of(&harness, layer);
+    let history = undo_depth(&harness);
+    let target = harness.get_by_role_and_label(Role::ComboBox, "Metallic").rect().center();
+
+    egui::DragAndDrop::set_payload(&harness.ctx, ShelfDrag { asset: Asset::Procedural(ProceduralKind::Checker), label: "Checker".into(), thumb: None });
+    harness.hover_at(target);
+    harness.run_steps(2);
+    assert_eq!(fill_of(&harness, layer), before, "hover leaves the fill untouched");
+
+    harness.event(egui::Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    harness.run_steps(SETTLE_FRAMES);
+
+    let after = fill_of(&harness, layer);
+    assert!(matches!(after.sources.get(&Channel::Metallic), Some(Source::Procedural { pattern, .. }) if pattern.kind == ProceduralKind::Checker));
+    assert_eq!(after.source(Channel::BaseColor), before.source(Channel::BaseColor));
+    assert_eq!(undo_depth(&harness), history + 1);
+    undo(&mut harness);
+    assert_eq!(fill_of(&harness, layer), before);
+}
+
+#[test]
+fn a_fill_source_card_changes_pattern_resolution_to_each_uv_tile() {
+    let (mut harness, layer) = app_with_fill(json!({}));
+    texturecraft_engine::execute(
+        &mut harness.state_mut().session,
+        "layer.fill.set",
+        &json!({"layer": layer.0, "channel": "metallic", "procedural": "Checker", "resolution": "textureSet", "resolutionFactor": -1, "seed": 17}),
+    )
+    .unwrap();
+    harness.run_steps(SETTLE_FRAMES);
+
+    click_below(&mut harness, Role::ComboBox, "Texture set");
+    click(&mut harness, Role::ListBoxOption, "UV tile");
+
+    let Source::Procedural { pattern, .. } = source(&harness, layer, Channel::Metallic) else { panic!("a procedural") };
+    assert_eq!(pattern.resolution.mode, ResolutionMode::UvTile);
+    assert_eq!(pattern.resolution.factor, -1);
+    assert_eq!(pattern.seed, 17);
+    assert!(pattern.resolution.output_size(512, 1024) < pattern.resolution.output_size(1024, 1024));
 }
 
 /// A pattern's thumbnail is made only once its tile is drawn: a search renders the patterns it shows, not every pattern

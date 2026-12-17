@@ -29,7 +29,8 @@ use crate::pattern_target::PatternTarget;
 use crate::picker_group::PickerGroup;
 use crate::picker_tab::PickerTab;
 use crate::property_sheet::PropertySheet;
-use crate::resolution_band::{resolution_band, resolution_row};
+use crate::resolution_band::{fixed_sizes, resolution_band};
+use crate::resource_panel::{factor_label, output_size_label};
 use crate::resource_picker;
 use crate::resource_picker_item::ResourcePickerItem;
 use crate::slot_thumbnail::{paint_thumbnail, thumbnail};
@@ -238,7 +239,11 @@ pub(crate) fn source_card(
         source_tabs(&app.session, &anchors, shown_color(uniform), true)
     };
     let picked = resource_picker::show(&slot.pick, popup, &mut app.thumbs, Some(&current), reveal, tabs);
-    if let Some(choice) = picked.filter(|choice| replaces_source(&source, &current, choice)) {
+    let dropped = match slot_of {
+        SourceSlot::Channel(_) | SourceSlot::Grayscale => procedural_drop(sheet.ui, &slot.pick).map(SourceChoice::Procedural),
+        SourceSlot::Input(_) => None,
+    };
+    if let Some(choice) = picked.or(dropped).filter(|choice| replaces_source(&source, &current, choice)) {
         pick_source(app, sheet.ui.ctx(), slot_of, choice, &set);
     }
     if slot.clear {
@@ -480,14 +485,28 @@ fn procedural_rows(
         }
     }
 
-    // The size the pattern is made at, as a cooked texture would be (the texture set's own by default)
-    let texture_set = texture_set_size(app, FALLBACK_TEXTURE_SET_SIZE);
-    if let Some(picked) = resolution_row(sheet, band_size(pattern.resolution, texture_set), texture_set) {
-        let size = match picked {
-            CookResolution::Relative(factor) => json!({"resolution": "auto", "resolutionFactor": factor}),
-            CookResolution::Fixed(size) => json!({"resolution": "custom", "customResolution": size, "resolutionFactor": 0}),
-        };
-        app.run("layer.fill.set", set(with(&json!({"procedural": kind}), size)));
+    // Keep the resolution basis explicit so mixed-size UV tiles retain their own size
+    let current = pattern.resolution;
+    if let (Some(mode), _) = sheet.dropdown(tr("Resolution"), current.mode, &ResolutionMode::ALL, |mode| tr(mode.label()).to_owned(), None) {
+        app.run("layer.fill.set", set(json!({"procedural": kind, "resolution": format!("{mode:?}")})));
+        return;
+    }
+    if current.mode == ResolutionMode::Custom
+        && let (Some(size), _) = sheet.dropdown_built(tr("Size"), current.custom, fixed_sizes, |size| format!("{size} × {size}"), None)
+    {
+        app.run("layer.fill.set", set(json!({"procedural": kind, "customResolution": size})));
+        return;
+    }
+
+    let texture_set = app.session.doc.project.texture_set(app.session.ts()).ok();
+    let factor_and_size = |factor| {
+        let label = factor_label(factor);
+        let Some(set) = texture_set else { return label };
+        let resolution = OutputResolution { factor, ..current };
+        format!("{label} · {}", output_size_label(&resolution, set))
+    };
+    if let (Some(factor), _) = sheet.dropdown_built(tr("Factor"), current.factor, || OutputResolution::FACTORS, factor_and_size, None) {
+        app.run("layer.fill.set", set(json!({"procedural": kind, "resolutionFactor": factor})));
         return;
     }
 
@@ -502,6 +521,20 @@ fn procedural_rows(
         let base = set(json!({"low": low, "high": high}));
         let target = PatternTarget { command: "layer.fill.set", salt: base.to_string(), base };
         sheet.embed(|ui| tile_generator_sections(app, ui, &target, pattern, tile));
+    }
+}
+
+/// A procedural shelf asset dropped on a fill source slot.
+fn procedural_drop(ui: &egui::Ui, slot: &egui::Response) -> Option<ProceduralKind> {
+    use crate::shelf::{Asset, ShelfDrag};
+    if !slot.dnd_hover_payload::<ShelfDrag>().is_some_and(|drag| matches!(drag.asset, Asset::Procedural(_))) {
+        return None;
+    }
+    crate::shelf_drag_ghost::outline_target(ui, slot.rect);
+    let released = crate::widgets::dnd_release::<ShelfDrag>(slot)?;
+    match &released.asset {
+        Asset::Procedural(kind) => Some(*kind),
+        _ => None,
     }
 }
 
