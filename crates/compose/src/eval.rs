@@ -1862,18 +1862,19 @@ fn filter_region(
                         let texture = generator.and_then(|(generator, _)| texel.generator_texture(generator)).unwrap_or(0.0);
                         [texel.mask(mask_stack), ramp, texture, 0.0]
                     }
-                    (None, Some(Node { content: Content::Group(children), private_folder: true, .. })) => {
+                    (None, Some(Node { content: Content::Group(children), chans, private_folder: true, .. })) => {
                         channel.map_or([0.0; 4], |channel| {
                             let ch = channel.index();
-                            let (mut value, mut alpha, skip) =
-                                match node.chans.first().and_then(|c| c.start).and_then(|(stage, field)| field.get(x, y).map(|pixel| (stage, pixel))) {
-                                    Some((stage, pixel)) => ([pixel[0], pixel[1], pixel[2]], pixel[3], stage + 1),
-                                    None => {
-                                        let (values, coverage) = texel.folder_prefix(children);
-                                        (values[ch], coverage[ch], 0)
-                                    }
-                                };
-                            if let Some(c) = node.chans.first() {
+                            let chan_plan = chans.first();
+                            let start = chan_plan.and_then(|c| c.field_before(index));
+                            let (mut value, mut alpha, skip) = match start.and_then(|(stage, field)| field.get(x, y).map(|pixel| (stage, pixel))) {
+                                Some((stage, pixel)) => ([pixel[0], pixel[1], pixel[2]], pixel[3], stage + 1),
+                                None => {
+                                    let (values, coverage) = texel.folder_prefix(children);
+                                    (values[ch], coverage[ch], 0)
+                                }
+                            };
+                            if let Some(c) = chan_plan {
                                 // Plans are truncated at the spatial cut above.
                                 for effect in c.effects.iter().skip(skip) {
                                     (value, alpha) = texel.content_effect(effect, c, value, alpha);
