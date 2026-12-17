@@ -105,6 +105,18 @@ pub struct ProjectFile<Resource = Vec<u8>, MeshBytes = Vec<u8>> {
 }
 
 impl<Resource, MeshBytes> ProjectFile<Resource, MeshBytes> {
+    /// The version required by the assembled archive, including data outside project.json.
+    pub fn save_format_version(&self) -> Result<u32> {
+        let mut version = self.project.save_format_version();
+        if self.bake_paint.values().any(|map| map.cage_overlay.is_some()) {
+            let floor = bake_paint_data::CAGE_COVERAGE_FORMAT
+                .filter(|floor| *floor <= FORMAT_VERSION)
+                .ok_or_else(|| FormatError::Invalid("cage paint with authored coverage requires a newer project format".into()))?;
+            version = version.max(floor);
+        }
+        Ok(version)
+    }
+
     /// Check that the mesh source and the rebuild setting agree with the saved layout.
     pub fn validate_mesh_uvs(&self) -> Result<()> {
         if self.project.mesh_rebuild_uvs != self.mesh_uvs.is_some() {
@@ -232,14 +244,7 @@ fn entries(project_file: &ProjectFile<impl Borrow<Vec<u8>>, impl Borrow<Vec<u8>>
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let mut project = Cow::Borrowed(&project_file.project);
 
-    // Callers can supply a document directly instead of a versioned save snapshot
-    let mut version = project.save_format_version();
-    if project_file.bake_paint.values().any(|map| map.cage_overlay.is_some()) {
-        let floor = bake_paint_data::CAGE_COVERAGE_FORMAT
-            .filter(|floor| *floor <= FORMAT_VERSION)
-            .ok_or_else(|| FormatError::Invalid("cage paint with authored coverage requires a newer project format".into()))?;
-        version = version.max(floor);
-    }
+    let version = project_file.save_format_version()?;
     if project.format_version != version {
         project.to_mut().format_version = version;
     }

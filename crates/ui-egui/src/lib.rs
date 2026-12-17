@@ -1462,7 +1462,7 @@ impl TextureCraftApp {
         self.next_autosave = now + period;
         let dir = user_dir(autosave_name::AUTOSAVE_DIR);
         let snapshot = self.session.project_snapshot();
-        let (path, claim) = match self.autosave_destination(&dir, snapshot.project.format_version) {
+        let (path, claim) = match self.autosave_destination(&dir, &snapshot) {
             Ok(destination) => destination,
             Err(error) => {
                 self.autosave_notice.reporter(ctx).report(dir, Err(error.to_string()));

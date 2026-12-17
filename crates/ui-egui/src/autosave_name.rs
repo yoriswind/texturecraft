@@ -11,7 +11,7 @@ use texturecraft_engine::autosave_cmds::held_by_another_run;
 use texturecraft_engine::copy_claim::CopyClaim;
 use texturecraft_engine::core::PROJECT_EXT;
 use texturecraft_engine::core::project::FILTER_BLEND_VERSION;
-use texturecraft_engine::formats::export::sanitize_library_stem;
+use texturecraft_engine::formats::{ProjectFile, export::sanitize_library_stem};
 
 use crate::autosave_claim::AutosaveClaim;
 use crate::{TextureCraftApp, user_dir};
@@ -66,11 +66,17 @@ impl TextureCraftApp {
 
     #[cfg(test)]
     pub(crate) fn autosave_path(&mut self, folder: &Path) -> io::Result<PathBuf> {
-        self.autosave_destination(folder, self.session.doc.project.save_format_version()).map(|(path, _)| path)
+        let snapshot = self.session.project_snapshot();
+        self.autosave_destination(folder, &snapshot).map(|(path, _)| path)
     }
 
     /// Keep a checkpoint older readers can open when a filter blend first needs format 5
-    pub(crate) fn autosave_destination(&mut self, folder: &Path, version: u32) -> io::Result<(PathBuf, Option<Arc<CopyClaim>>)> {
+    pub(crate) fn autosave_destination(
+        &mut self,
+        folder: &Path,
+        snapshot: &ProjectFile<Arc<Vec<u8>>, Arc<Vec<u8>>>,
+    ) -> io::Result<(PathBuf, Option<Arc<CopyClaim>>)> {
+        let version = snapshot.save_format_version().map_err(io::Error::other)?;
         if let Err(error) = self.ensure_session_marker(folder) {
             log::warn!("could not mark this session for recovery: {error}");
         }
@@ -288,6 +294,34 @@ mod tests {
 
         first.session.switch_to(project("hero"));
         assert_ne!(first.autosave_path(folder).unwrap(), one, "a new project of the same name starts its own copy");
+    }
+
+    #[test]
+    fn archive_coverage_is_checked_before_reusing_a_recovery_destination() {
+        use texturecraft_engine::core::BakePaintTarget;
+        use texturecraft_engine::formats::{BakePaintData, CagePaintData};
+
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = app(project("hero"));
+        app.session.path = Some(folder.path().join("hero.tcraft").display().to_string());
+        let earlier = folder.path().join(AUTOSAVE_DIR);
+        std::fs::create_dir(&earlier).unwrap();
+
+        let mut snapshot = app.session.project_snapshot();
+        snapshot.project.format_version = FILTER_BLEND_VERSION;
+        let (checkpoint, _claim) = app.autosave_destination(&earlier, &snapshot).unwrap();
+        let mut with_coverage = snapshot.clone();
+        with_coverage.bake_paint.insert(
+            (0, BakePaintTarget::Cage),
+            BakePaintData { width: 1, height: 1, values: vec![0.5], cage_overlay: Some(CagePaintData { size: [1, 1], inverted: true, tiles: Vec::new() }) },
+        );
+
+        let copy = app.autosave_destination(&earlier, &with_coverage);
+        match with_coverage.save_format_version() {
+            Ok(_) => assert_ne!(copy.unwrap().0, checkpoint),
+            Err(error) => assert_eq!(copy.err().expect("ineligible coverage must not reserve a recovery path").to_string(), error.to_string()),
+        }
+        assert_eq!(app.autosave_destination(&earlier, &snapshot).unwrap().0, checkpoint);
     }
 
     #[test]

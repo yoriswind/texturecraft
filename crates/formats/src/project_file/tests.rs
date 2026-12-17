@@ -39,8 +39,11 @@ fn sample() -> Sample {
         mesh_uvs: None,
         high_poly: vec![("b_high.obj".into(), vec![7; 9]), ("a_high.ply".into(), vec![6])],
         cage: Some(("cage.obj".into(), vec![5, 5])),
-        bake_paint: [((0, texturecraft_core::BakePaintTarget::Skew), BakePaintData { width: 3, height: 2, values: vec![0.0, 0.25, 0.5, 0.75, 1.0, 0.125], cage_overlay: None })]
-            .into(),
+        bake_paint: [(
+            (0, texturecraft_core::BakePaintTarget::Skew),
+            BakePaintData { width: 3, height: 2, values: vec![0.0, 0.25, 0.5, 0.75, 1.0, 0.125], cage_overlay: None },
+        )]
+        .into(),
         thumbnail: Some(vec![137, 80, 78, 71]),
         resources: [("bricks.png".to_string(), vec![9, 8, 7])].into(),
         warnings: Vec::new(),
@@ -138,6 +141,33 @@ fn legacy_filter_modes_keep_the_old_picture_and_new_blends_round_trip() {
     assert_eq!(filter.channel_blends[&Channel::Roughness].mode, BlendMode::Disable);
     assert_eq!(filter.channel_blends[&Channel::Height], ChannelBlend { mode: BlendMode::Replace, opacity: 0.4 });
     assert_eq!(layer.mask.as_ref().unwrap().effects[0].blend, BlendMode::Replace);
+}
+
+#[test]
+fn save_format_version_accounts_for_inverted_cage_coverage() {
+    use texturecraft_core::project::FILTER_BLEND_VERSION;
+
+    let mut pf = sample().pf;
+    pf.project.format_version = FILTER_BLEND_VERSION;
+    let key = (0, texturecraft_core::BakePaintTarget::Cage);
+    pf.bake_paint.insert(key, BakePaintData { width: 1, height: 1, values: vec![0.5], cage_overlay: None });
+    assert_eq!(pf.save_format_version().unwrap(), FILTER_BLEND_VERSION);
+    let previous = save_project_bytes(&pf).unwrap();
+    assert_same(&pf, &load_project_bytes(&previous).unwrap());
+
+    let coverage = CagePaintData { size: [1, 1], inverted: true, tiles: Vec::new() };
+    pf.bake_paint.get_mut(&key).unwrap().cage_overlay = Some(coverage.clone());
+    if let Some(floor) = bake_paint_data::CAGE_COVERAGE_FORMAT.filter(|floor| *floor <= FORMAT_VERSION) {
+        let version = FILTER_BLEND_VERSION.max(floor);
+        assert_eq!(pf.save_format_version().unwrap(), version);
+        let saved = load_project_bytes(&save_project_bytes(&pf).unwrap()).unwrap();
+        assert_eq!(saved.project.format_version, version);
+        assert_eq!(saved.bake_paint[&key].cage_overlay.as_ref(), Some(&coverage));
+    } else {
+        let version_error = pf.save_format_version().unwrap_err();
+        assert!(matches!(&version_error, FormatError::Invalid(message) if message.contains("cage paint")));
+        assert_eq!(save_project_bytes(&pf).unwrap_err().to_string(), version_error.to_string());
+    }
 }
 
 #[test]
