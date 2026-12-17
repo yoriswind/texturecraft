@@ -72,7 +72,7 @@ impl UvStrokeState {
             while distance <= length && batch.len() < UV_STAMP_BATCH {
                 let center = start + segment * (distance / length.max(f32::MIN_POSITIVE));
                 let seed = self.stamps.wrapping_add((stamped + batch.len()) as u32);
-                batch.push(UvStamp { clip: None, center, radius, angle, flow: settings.flow, hardness: settings.hardness, seed, source: None });
+                batch.push(UvStamp { clip: None, center, radius, angle, flow, hardness: settings.hardness, seed, source: None });
 
                 // Far from the origin a step no longer moves the distance, so the end is never reached
                 stalled = distance + step <= distance;
@@ -161,6 +161,20 @@ mod tests {
 
         assert!(count > 2 * UV_STAMP_BATCH, "many batches");
         assert!(end.x - last_x <= 2.0 * MIN_UV_STAMP_STEP, "the last stamp sits at the end of the segment, not part way");
+    }
+
+    #[test]
+    fn a_zero_opacity_path_sample_emits_no_flow() {
+        let settings = BrushSettings { flow: 0.75, ..BrushSettings::default() };
+        let scales = DabScales { opacity: 0.0, ..DabScales::NEUTRAL };
+        let mut stroke = UvStrokeState::default();
+        stroke
+            .sample_scaled(&settings, Vec2::ZERO, 1.0, 1.0, scales, |batch| {
+                assert_eq!(batch.len(), 1);
+                assert_eq!(batch[0].flow, 0.0);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
     }
 
     #[test]

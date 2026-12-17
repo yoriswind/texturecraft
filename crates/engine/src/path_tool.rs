@@ -825,9 +825,10 @@ pub(crate) fn remap_uv_path_control(
     let ([x, y], scale) = after.atlas_uv_with_scale(view);
     if let Some(tangents) = style.and_then(|style| style.tangents.as_mut()) {
         let ratio = scale / before.atlas_uv_with_scale(view).1;
-        let rescale = |offset: [f32; 3]| [offset[0] * ratio, offset[1] * ratio, offset[2]];
-        tangents.outgoing = rescale(tangents.outgoing);
-        tangents.incoming = tangents.incoming.map(rescale);
+        for offset in std::iter::once(&mut tangents.outgoing).chain(tangents.incoming.iter_mut()) {
+            offset[0] *= ratio;
+            offset[1] *= ratio;
+        }
     }
 
     [x, y, point[2]]
