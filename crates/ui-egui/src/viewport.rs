@@ -2978,6 +2978,7 @@ fn leaving_and_returning_to_fill_retires_an_edit_at_the_same_document_revision()
 #[derive(Clone, Default)]
 struct BakePaintGesture {
     previous: Option<[f32; 2]>,
+    terminal: Option<[f32; 2]>,
     pointer: Option<Pos2>,
     applied: bool,
 }
@@ -3015,7 +3016,10 @@ fn bake_paint_input(
         Vec::new()
     };
 
+    let previous_terminal = gesture.terminal.take();
     if pressure > 0.0 && !points.is_empty() {
+        let shared_boundary = !dabs && previous_terminal.as_ref() == points.first();
+        let terminal = if dabs { None } else { points.last().copied() };
         let angle = if brush.alignment == texturecraft_engine::paint::Alignment::Camera {
             to_uv(app, pointer)
                 .zip(to_uv(app, pointer + vec2(2.0, 0.0)))
@@ -3025,9 +3029,13 @@ fn bake_paint_input(
         } else {
             0.0
         };
-        let (command, parameters) = brush.stroke_command(points, pressure, (dabs, symmetry, angle), gesture.applied);
+        let (command, mut parameters) = brush.stroke_command(points, pressure, (dabs, symmetry, angle), gesture.applied);
+        if shared_boundary {
+            parameters["sharedBoundary"] = json!(true);
+        }
         if app.run(command, parameters).is_some() {
             gesture.applied = true;
+            gesture.terminal = terminal;
         }
     }
     ui.data_mut(|data| data.insert_temp(id, gesture));

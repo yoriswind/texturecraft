@@ -788,6 +788,41 @@ fn cage_stroke_opacity_survives_overlapping_dabs_and_continuation() {
 }
 
 #[test]
+fn additive_uv_cage_continuation_reuses_only_a_matching_boundary_dab() {
+    use texturecraft_engine::core::BakePaintTarget;
+    use texturecraft_geom::glam::Vec2;
+
+    let command = "bake.cage.paint";
+    let key = (0, BakePaintTarget::Cage);
+    let a = [0.25, 0.5];
+    let b = [0.5, 0.5];
+    let c = [0.75, 0.5];
+    let stroke = |points: &[[f32; 2]], strength, continued, shared| {
+        json!({"points": points, "size": 64, "radius": 0.26, "spacing": 1.0, "hardness": 1.0,
+            "signedStrength": strength, "blend": "add", "continue": continued, "sharedBoundary": shared})
+    };
+
+    let mut whole = plane_session();
+    execute(&mut whole, command, &stroke(&[a, b, c], -0.1, false, false)).unwrap();
+    let boundary = Vec2::from_array(b);
+    let whole_value = whole.doc.bake_paint[&key].sample(boundary);
+
+    let split_sample = |strength, shared| {
+        let mut session = plane_session();
+        execute(&mut session, command, &stroke(&[a, b], -0.1, false, false)).unwrap();
+        execute(&mut session, command, &stroke(&[b, c], strength, true, shared)).unwrap();
+        let sample = session.doc.bake_paint[&key].sample(boundary);
+        session.undo().unwrap();
+        assert!(!session.doc.bake_paint.contains_key(&key));
+        sample
+    };
+
+    assert!((split_sample(-0.1, true) - whole_value).abs() < 1e-6);
+    assert!((split_sample(-0.1, false) - (whole_value - 0.1)).abs() < 1e-6);
+    assert_eq!(split_sample(-0.2, true), split_sample(-0.2, false));
+}
+
+#[test]
 fn changing_bake_aspect_replaces_incompatible_maps() {
     let mut session = plane_session();
     execute(&mut session, "bake.run", &json!({"resolution": 64, "maps": ["normal", "id"]})).unwrap();
