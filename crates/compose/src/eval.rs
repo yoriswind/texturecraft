@@ -1852,6 +1852,14 @@ fn filter_region(
                         let texture = generator.and_then(|(generator, _)| texel.generator_texture(generator)).unwrap_or(0.0);
                         [texel.mask(mask_stack), ramp, texture, 0.0]
                     }
+                    (None, Some(Node { content: Content::Group(children), private_folder: true, .. })) => {
+                        let (values, coverage) = texel.folder_prefix(children);
+                        channel.map_or([0.0; 4], |channel| {
+                            let ch = channel.index();
+                            let alpha = coverage[ch];
+                            [values[ch][0] * alpha, values[ch][1] * alpha, values[ch][2] * alpha, alpha]
+                        })
+                    }
                     (None, Some(node)) => match node.chans.first().and_then(|channel_plan| texel.content(&node.content, channel_plan)) {
                         Some((color, coverage)) => [color[0] * coverage, color[1] * coverage, color[2] * coverage, coverage],
                         None => [0.0; 4],
@@ -7413,6 +7421,50 @@ soft {soft:?}"
         let mut out = Composite::new(&f.project.texture_sets[0].channel_list(), 64);
         composite_evaluation_tiles(&mut inputs, &mut out, &all_tiles(64, 64), None);
         Ok(out)
+    }
+
+    #[test]
+    fn folder_blur_region_reads_both_child_tiles() -> Result<(), &'static str> {
+        let mut f = fixture();
+        f.gbuf = UvGBuffer::new(&f.mesh, 0, 256, 256);
+        f.project.texture_sets[0].resolution = 256;
+        let folder = f.project.alloc_id();
+        f.project.insert_layer(0, Layer::new(folder, "Folder", LayerKind::folder(), &[Channel::Roughness]), None, false).map_err(|_| "folder")?;
+        let child = f.project.alloc_id();
+        let layer = Layer::new(child, "Paint", LayerKind::Paint, &[Channel::Roughness]);
+        f.project.insert_layer(0, layer, Some(folder), true).map_err(|_| "child")?;
+        let paint = f.pixels.layer_mut(child, Channel::Roughness, (256, 256));
+        paint.set(TILE - 1, 5, &[to_u16(0.2), to_u16(1.0)]);
+        paint.set(TILE, 5, &[to_u16(0.8), to_u16(1.0)]);
+        let effect = Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: false }));
+        f.project.layer_mut(folder).map_err(|_| "folder")?.content_effects.push(effect.clone());
+        let images = ImageStore::default();
+        let inputs = inputs(&f, &images, None);
+        let projectors = ProjectorDepthCache::default();
+        let mut inputs = EvaluationInputs::new(&inputs, &projectors);
+        inputs.private_folder = PrivateFolder(Some(folder));
+        let field = filter_region(
+            &inputs,
+            &[Channel::Roughness],
+            &Fields::new(),
+            (folder, DrawPlacement::default()),
+            Job::Content(Channel::Roughness),
+            &[effect],
+            (0, 2.0, Op::Blur(None)),
+            false,
+            (0, 0, 256, 256),
+            None,
+        )
+        .ok_or("blur field")?;
+        let left = field.get(TILE - 1, 5).ok_or("left")?;
+        let right = field.get(TILE, 5).ok_or("right")?;
+        let gap = field.get(TILE + 1, 5).ok_or("gap")?;
+        assert!(left[3] > 0.0 && right[3] > 0.0 && gap[3] > 0.0);
+        assert!((left[0] - right[0]).abs() < 0.3);
+        for sample in [left, right, gap] {
+            assert!((0.25..0.75).contains(&sample[0]), "blur must mix both child tiles: {sample:?}");
+        }
+        Ok(())
     }
 
     #[test]
