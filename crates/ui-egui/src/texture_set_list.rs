@@ -473,7 +473,7 @@ fn shader_column_width(ui: &Ui, row_width: f32) -> f32 {
         return 0.0;
     }
 
-    dropdown_width(ui, tr(INSTANCE_NAME)) + DROPDOWN_GAP
+    dropdown_width(ui, tr(crate::shader_settings::INSTANCE_NAME)) + DROPDOWN_GAP
 }
 
 fn dropdown_width(ui: &Ui, text: &str) -> f32 {

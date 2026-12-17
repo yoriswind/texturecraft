@@ -346,8 +346,8 @@ fn each_3d_material_keeps_its_own_height_shading() {
 
     // The corners give the Sharp and Smooth kernels different slopes
     upload_height(&mut h, |x, y| [if (x / 8 + y / 8) % 2 == 0 { 0.6 } else { -0.6 }, 0.0, 0.0, 0.0]);
-    let smooth = ViewportHeight { strength: 0.25, y_factor: 1.0, in_normal: true, method: HeightToNormalMethod::Smooth };
-    let replace = ViewportHeight { strength: 0.75, y_factor: 1.0, in_normal: false, method: HeightToNormalMethod::Sharp };
+    let smooth = ViewportHeight { strength: 0.25, y_factor: 1.0, in_normal: true, method: HeightToNormalMethod::Smooth, shader: None };
+    let replace = ViewportHeight { strength: 0.75, y_factor: 1.0, in_normal: false, method: HeightToNormalMethod::Sharp, shader: None };
     let heights = [smooth, replace];
     let mut draw = |frame: &Frame, heights: [ViewportHeight; 2]| render_with_heights(&mut h, frame, &heights);
     let first_selected = shaded(&frame, |shade| shade.height_strength = smooth.strength);
@@ -403,7 +403,7 @@ fn a_height_edit_updates_the_shadow_on_the_other_material() {
         shade.height_strength = 0.0;
     });
     let shadowed = shaded(&unshadowed, |shade| shade.shadows = true);
-    let flat = ViewportHeight { strength: 0.0, y_factor: 1.0, in_normal: false, method: HeightToNormalMethod::Sharp };
+    let flat = ViewportHeight { strength: 0.0, y_factor: 1.0, in_normal: false, method: HeightToNormalMethod::Sharp, shader: None };
     let raised = ViewportHeight { strength: 1.0, ..flat };
 
     let flat_unshadowed = render_with_heights(&mut headless, &unshadowed, &[flat, flat]);

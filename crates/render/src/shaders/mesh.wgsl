@@ -475,7 +475,9 @@ fn shade_mesh(i: VOut, front: bool) -> Shaded {
     let b = cross(n_geo, t) * i.tan.w;
     let v = normalize(g.eye.xyz - i.wpos);
     var uv = i.uv;
-    if (g.material.y > 0.5) {
+    let shader_override = set_height.optics.w > 0.5;
+    let parallax = select(g.material.y, set_height.flags.x, shader_override);
+    if (parallax > 0.5) {
         uv = parallax_uv(uv, vec3<f32>(dot(v, t), dot(v, b), dot(v, n_geo)));
     }
 
@@ -575,14 +577,17 @@ fn shade_mesh(i: VOut, front: bool) -> Shaded {
     }
 
     let albedo = base_s.rgb;
-    let ao = mix(1.0, orm.r, g.env.z);
+    let ao_intensity = select(g.env.z, set_height.scatter.w, shader_override);
+    let ao = mix(1.0, orm.r, ao_intensity);
     let rough = clamp(orm.g, SPECULAR_ROUGHNESS_FLOOR, 1.0);
     let metal = orm.b;
     let nov = clamp(abs(dot(n, v)), GRAZING_COSINE_FLOOR, 1.0);
-    let dielectric_f0_scale = select(g.refr.w, LEGACY_DIELECTRIC_F0_SCALE, solo_lit);
+    let material_f0 = select(g.refr.w, set_height.optics.z, shader_override);
+    let dielectric_f0_scale = select(material_f0, LEGACY_DIELECTRIC_F0_SCALE, solo_lit);
     var f0 = mix(vec3<f32>(dielectric_f0_scale * orm.a), albedo, metal);
     var diffuse_col = albedo * (1.0 - metal);
-    if (g.material.x > 0.5 && !solo_lit) {
+    let spec_gloss = select(g.material.x, set_height.optics.x, shader_override);
+    if (spec_gloss > 0.5 && !solo_lit) {
         // Specular color gives F0 (a solo-lit channel view keeps its neutral material); remove its energy from diffuse
         f0 = hgt.gba;
         diffuse_col = albedo * (1.0 - max(f0.r, max(f0.g, f0.b)));
@@ -601,7 +606,7 @@ fn shade_mesh(i: VOut, front: bool) -> Shaded {
     let sheen_rough = clamp(nrm_t.a, SHEEN_ROUGHNESS_FLOOR, 1.0);
 
     // Scatter color controls each channel's diffuse wrap
-    let wrap = emis_t.a * g.scatter.xyz;
+    let wrap = emis_t.a * select(g.scatter.xyz, set_height.scatter.xyz, shader_override);
 
     // Stretch GGX along the tangent rotated by 0..π
     let a = rough * rough;
@@ -657,7 +662,8 @@ fn shade_mesh(i: VOut, front: bool) -> Shaded {
 
     if (trans > 0.0) {
         // Approximate one refraction interface; the path tracer also handles the exit
-        var td = refract(-v, n, 1.0 / max(g.material.w, 1.0));
+        let material_ior = select(g.material.w, set_height.optics.y, shader_override);
+        var td = refract(-v, n, 1.0 / max(material_ior, 1.0));
         if (dot(td, td) < REFRACTION_LENGTH_SQUARED_FLOOR) {
             td = reflect(-v, n);
         }
@@ -669,7 +675,7 @@ fn shade_mesh(i: VOut, front: bool) -> Shaded {
             let s = p.xy / max(p.w, PROJECTION_W_FLOOR);
             let suv = vec2<f32>(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5);
             if (p.w > 0.0 && all(suv >= vec2<f32>(0.0)) && all(suv <= vec2<f32>(1.0))) {
-                let lod = g.refr.y * rough * clamp(g.material.w * 2.0 - 2.0, 0.0, 1.0);
+                let lod = g.refr.y * rough * clamp(material_ior * 2.0 - 2.0, 0.0, 1.0);
                 let seen = textureSampleLevel(behind_tex, samp, suv, lod);
                 behind = seen.rgb + behind * (1.0 - seen.a);
             }

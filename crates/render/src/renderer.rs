@@ -32,7 +32,7 @@ pub use environment_filter::EnvironmentFilter;
 use paint_retry::PaintRetry;
 pub use prepared_environment::PreparedEnvironment;
 use uv_pipelines::UvPipelines;
-pub use viewport_height::ViewportHeight;
+pub use viewport_height::{ViewportHeight, ViewportShader};
 
 use crate::cached_pipelines::CachedPipelines as _;
 use std::collections::{BTreeMap, HashMap};

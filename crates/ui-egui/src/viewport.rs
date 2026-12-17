@@ -10,7 +10,7 @@ use texturecraft_engine::camera_cmds::DEFAULT_CAMERA;
 use texturecraft_engine::core::BakedMap;
 use texturecraft_engine::geom::glam::{Vec2, Vec3};
 use texturecraft_engine::{Session, Tool, ViewMode};
-use texturecraft_render::renderer::ViewportHeight;
+use texturecraft_render::renderer::{ViewportHeight, ViewportShader};
 use texturecraft_render::{Frame, SetHighlight, Shade, ViewKind};
 
 use crate::TextureCraftApp;
@@ -680,7 +680,23 @@ fn add_callback(app: &mut TextureCraftApp, ui: &Ui, rect: Rect, mut frame: Frame
         sync.scene_size = Some(frame.size);
     }
 
-    let set_heights = if frame.kind == ViewKind::Scene { app.session.doc.project.texture_sets.iter().map(ViewportHeight::from).collect() } else { Vec::new() };
+    let set_heights = if frame.kind == ViewKind::Scene {
+        app.session
+            .doc
+            .project
+            .texture_sets
+            .iter()
+            .map(|set| {
+                let shader = set.shader.as_ref().and_then(|name| app.session.doc.project.shaders.get(name));
+                ViewportHeight {
+                    shader: shader.map(|settings| ViewportShader::from_settings(settings, &app.session.doc.project.display)),
+                    ..ViewportHeight::from(set)
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let callback = ViewCallback { frame, set_heights, sync: Mutex::new(None), rect, lost: gpu.lost.clone() };
     if sync.first.is_none() {
         let painter = ui.painter().clone();
