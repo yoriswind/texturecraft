@@ -7467,39 +7467,31 @@ soft {soft:?}"
             Ok(())
         }
         check(&f.project, folder, true, 0)?;
-        // The private child-anchor route currently admits direct siblings only,
-        // with each reader referring to an earlier child's content anchor.
+        // Ordinary evaluation visits masks, then group children in stack order.
+        // Child anchors remain in the shared list after the group is mixed;
+        // the group's mask and opacity affect its visible result, not the
+        // accumulator on which its children record their anchors.
         let root = f.project.layers.get(&folder).ok_or("folder")?;
         let has_spatial = root.content_effects.iter().any(|e| e.visible && matches!(e.kind, EffectKind::Filter(Filter::Blur { .. })));
-        fn nested_without_anchors(project: &Project, id: LayerId, depth: usize) -> bool {
+        fn visit(
+            project: &Project,
+            id: LayerId,
+            depth: usize,
+            has_spatial: bool,
+            available: &mut std::collections::BTreeSet<LayerId>,
+        ) -> Result<(), &'static str> {
             if depth > texturecraft_core::project::MAX_DEPTH {
-                return false;
+                return Err("folder depth");
             }
-            let Some(layer) = project.layers.get(&id) else { return false };
-            if layer.content_effects.iter().any(|e| e.visible)
-                || layer.mask.as_ref().is_some_and(|m| m.enabled && m.effects.iter().any(|e| e.visible && matches!(e.kind, EffectKind::Anchor)))
-            {
-                return false;
-            }
-            if let LayerKind::Fill(fill) = &layer.kind
-                && fill.sources.values().any(|s| matches!(s, Source::Anchor { .. }))
-            {
-                return false;
-            }
-            layer.children().iter().all(|child| nested_without_anchors(project, *child, depth + 1))
-        }
-        let mut available = std::collections::BTreeSet::new();
-        for child in root.children() {
-            let layer = f.project.layers.get(child).ok_or("child")?;
-            if layer.is_group() {
-                if !nested_without_anchors(&f.project, *child, 0) {
-                    return Err("nested private anchor scope unsupported");
-                }
-                continue;
-            }
+            let layer = project.layers.get(&id).ok_or("child")?;
             if !layer.visible {
-                continue;
+                return Ok(());
             }
+            if layer.is_group() && layer.content_effects.iter().any(|e| e.visible) {
+                return Err("nested private folder effects unsupported");
+            }
+            // A layer's mask is evaluated before its content and children.
+            // Keep reads limited to anchors from earlier layers.
             if let LayerKind::Fill(fill) = &layer.kind {
                 for source in fill.sources.values() {
                     if let Source::Anchor { anchor, .. } = source
@@ -7509,8 +7501,6 @@ soft {soft:?}"
                     }
                 }
             }
-            // Masks are evaluated before this layer's content. Only earlier
-            // siblings may supply a source; hidden or disabled masks publish none.
             let mask_effects = layer.mask.iter().filter(|m| m.enabled).flat_map(|m| &m.effects);
             for effect in mask_effects.chain(&layer.content_effects).filter(|e| e.visible) {
                 if matches!(effect.kind, EffectKind::Anchor) {
@@ -7520,6 +7510,14 @@ soft {soft:?}"
                     available.insert(effect.id);
                 }
             }
+            for child in layer.children() {
+                visit(project, *child, depth + 1, has_spatial, available)?;
+            }
+            Ok(())
+        }
+        let mut available = std::collections::BTreeSet::new();
+        for child in root.children() {
+            visit(&f.project, *child, 0, has_spatial, &mut available)?;
         }
         let images = ImageStore::default();
         let inputs = inputs(f, &images, None);
@@ -7815,6 +7813,47 @@ soft {soft:?}"
         // before the folder's half-opacity is applied.
         let value = result.value(Channel::Roughness, 5, 5)[0];
         assert!((value - 0.575).abs() < 0.002, "visible roughness {value}");
+        Ok(())
+    }
+
+    #[test]
+    fn private_folder_reader_observes_nested_unattenuated_anchor() -> Result<(), &'static str> {
+        let mut f = fixture();
+        let folder = f.project.alloc_id();
+        let mut group = Layer::new(folder, "Folder", LayerKind::folder(), &[Channel::Roughness]);
+        group.channels.insert(Channel::Roughness, ChannelBlend { mode: BlendMode::Passthrough, opacity: 0.5 });
+        group.content_effects.push(Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Invert)));
+        f.project.insert_layer(0, group, None, false).map_err(|_| "folder")?;
+        let nested = f.project.alloc_id();
+        let mut group = Layer::new(nested, "Nested", LayerKind::folder(), &[Channel::Roughness]);
+        group.channels.insert(Channel::Roughness, ChannelBlend { mode: BlendMode::Passthrough, opacity: 0.25 });
+        let mut mask = Mask::new(MaskBackground::Black);
+        mask.effects.push(Effect::new(
+            f.project.alloc_id(),
+            EffectKind::Fill { source: Source::Uniform([0.4; 3]), projection: Projection::default(), sampling: Default::default() },
+        ));
+        group.mask = Some(mask);
+        f.project.insert_layer(0, group, Some(folder), true).map_err(|_| "nested")?;
+        let child = f.project.alloc_id();
+        let mut fill = Fill::default();
+        fill.sources.insert(Channel::Roughness, Source::Uniform([0.2; 3]));
+        let mut layer = Layer::new(child, "Producer", LayerKind::Fill(fill), &[Channel::Roughness]);
+        layer.channels.insert(Channel::Roughness, ChannelBlend { mode: BlendMode::Normal, opacity: 0.5 });
+        let anchor = f.project.alloc_id();
+        layer.content_effects.push(Effect::new(anchor, EffectKind::Anchor));
+        layer.content_effects.push(Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Invert)));
+        f.project.insert_layer(0, layer, Some(nested), true).map_err(|_| "producer")?;
+        let reader = f.project.alloc_id();
+        let mut fill = Fill::default();
+        fill.sources.insert(Channel::Roughness, Source::Anchor { anchor, channel: Channel::Roughness, ramp: Vec::new() });
+        f.project.insert_layer(0, Layer::new(reader, "Reader", LayerKind::Fill(fill), &[Channel::Roughness]), Some(folder), true).map_err(|_| "reader")?;
+        let result = try_private_folder(&f, folder)?;
+        // The anchor sees .35 inside the nested group, before its .25 opacity
+        // and .4 mask. Applying those to the anchor would instead yield .485.
+        let value = result.value(Channel::Roughness, 5, 5)[0];
+        assert!((value - 0.575).abs() < 0.002, "nested anchor {value}");
+        f.project.layer_mut(child).map_err(|_| "producer")?.content_effects[0].visible = false;
+        assert!(try_private_folder(&f, folder).is_err(), "hidden nested anchor must not resolve");
         Ok(())
     }
 
