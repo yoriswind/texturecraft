@@ -12,7 +12,7 @@ use texturecraft_core::{
     Project, Projection, Source,
 };
 
-use crate::commands::{CommandSpec, always, bad, has_layer, layer_param, strp, u64p};
+use crate::commands::{CommandSpec, always, bad, has_layer, layer_param, strp};
 use crate::session::StackTarget;
 use crate::{EngineError, Result, Session, cmd};
 
@@ -235,26 +235,7 @@ impl Session {
     }
 
     fn apply_smart_mask_file(&mut self, layer: LayerId, pf: texturecraft_formats::ProjectFile) -> Result<()> {
-        let mask = pf
-            .project
-            .texture_sets
-            .first()
-            .and_then(|t| t.stack.last().copied())
-            .and_then(|root| pf.project.layers.get(&root))
-            .and_then(|l| l.mask.clone())
-            .ok_or_else(|| EngineError::Other("the smart mask file has no mask".into()))?;
-
-        let resources: BTreeMap<String, Arc<Vec<u8>>> = pf.resources.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
-        let src = crate::session::Document {
-            bake_meshes: Default::default(),
-            bake_paint: BTreeMap::new(),
-            project: pf.project,
-            pixels: pf.pixels,
-            stroke_replays: Default::default(),
-            baked: BTreeMap::new(),
-            resources: BTreeMap::new(),
-            painted_regions: Default::default(),
-        };
+        let (src, mask, resources) = saved_mask(pf)?;
 
         let label = src.project.texture_sets.first().map(|t| t.name.clone()).unwrap_or_default();
         self.edit(&format!("Apply smart mask {label}"), |s| {
@@ -272,6 +253,29 @@ impl Session {
         self.sync_images();
         Ok(())
     }
+}
+
+fn saved_mask(pf: texturecraft_formats::ProjectFile) -> Result<(crate::session::Document, Mask, BTreeMap<String, Arc<Vec<u8>>>)> {
+    let mask = pf
+        .project
+        .texture_sets
+        .first()
+        .and_then(|t| t.stack.last())
+        .and_then(|root| pf.project.layers.get(root))
+        .and_then(|layer| layer.mask.clone())
+        .ok_or_else(|| EngineError::Other("the smart mask file has no mask".into()))?;
+    let resources = pf.resources.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
+    let src = crate::session::Document {
+        bake_meshes: Default::default(),
+        bake_paint: BTreeMap::new(),
+        project: pf.project,
+        pixels: pf.pixels,
+        stroke_replays: Default::default(),
+        baked: BTreeMap::new(),
+        resources: BTreeMap::new(),
+        painted_regions: Default::default(),
+    };
+    Ok((src, mask, resources))
 }
 
 /// Copy a saved mask into a document within the caller's edit.
@@ -354,7 +358,7 @@ fn apply_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn fill_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "mask.smart.fill";
-    let ts = u64p(p, "ts").map_or(Ok(s.ts()), |ts| usize::try_from(ts).map_err(|_| bad(CMD, "invalid texture set")))?;
+    let ts = p.get("ts").and_then(Value::as_u64).and_then(|ts| usize::try_from(ts).ok()).ok_or_else(|| bad(CMD, "a valid texture set id is required"))?;
     s.doc.project.texture_set(ts)?;
     let saved: Option<texturecraft_formats::ProjectFile> = if let Some(path) = strp(p, "path") {
         #[cfg(not(target_arch = "wasm32"))]
@@ -379,25 +383,7 @@ fn fill_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         let size = set.size();
         let channels = set.channel_list();
         let mask = if let Some(pf) = saved {
-            let mask = pf
-                .project
-                .texture_sets
-                .first()
-                .and_then(|t| t.stack.last())
-                .and_then(|id| pf.project.layers.get(id))
-                .and_then(|layer| layer.mask.clone())
-                .ok_or_else(|| bad(CMD, "the smart mask file has no mask"))?;
-            let resources = pf.resources.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
-            let src = crate::session::Document {
-                bake_meshes: Default::default(),
-                bake_paint: BTreeMap::new(),
-                project: pf.project,
-                pixels: pf.pixels,
-                stroke_replays: Default::default(),
-                baked: BTreeMap::new(),
-                resources: BTreeMap::new(),
-                painted_regions: Default::default(),
-            };
+            let (src, mask, resources) = saved_mask(pf)?;
             import_mask(&src, &mask, &resources, &mut s.doc, size)?
         } else {
             mask(&mut s.doc.project, preset.ok_or_else(|| bad(CMD, "missing smart mask"))?.id, false)?

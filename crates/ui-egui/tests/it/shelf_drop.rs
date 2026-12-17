@@ -86,6 +86,27 @@ fn a_material_dropped_on_the_background_changes_nothing() {
     assert_eq!(harness.state().session.history_labels().len(), history);
 }
 
+#[test]
+fn a_smart_mask_drop_adds_one_fill_only_on_the_hit_set() {
+    let mut harness = sample_app();
+    let before = stack_sizes(&harness);
+    let history = harness.state().session.history_labels().len();
+    let background = point_over(&harness, None);
+    drop_asset(&mut harness, Asset::SmartMask("edge_wear"), background);
+    assert_eq!(stack_sizes(&harness), before);
+    assert_eq!(harness.state().session.history_labels().len(), history);
+
+    let model = point_over(&harness, Some(1));
+    drop_asset(&mut harness, Asset::SmartMask("edge_wear"), model);
+    assert_eq!(stack_sizes(&harness), vec![before[0], before[1] + 1]);
+    let session = &harness.state().session;
+    let id = *session.doc.project.texture_sets[1].stack.last().unwrap();
+    assert!(session.doc.project.layer(id).unwrap().mask.as_ref().is_some_and(|mask| !mask.effects.is_empty()));
+    assert_eq!(session.history_labels().len(), history + 1);
+    harness.state_mut().session.undo().unwrap();
+    assert_eq!(stack_sizes(&harness), before);
+}
+
 /// Import a small white image and return its resource name
 fn import_white_image(harness: &mut Harness<'_, TextureCraftApp>) -> String {
     let mut png = Vec::new();

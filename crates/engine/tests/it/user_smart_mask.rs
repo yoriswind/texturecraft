@@ -91,6 +91,11 @@ fn dropping_a_builtin_mask_adds_one_fill_and_undo_restores_the_stack() {
     assert_eq!(s.doc.project.layers.len(), before);
     s.redo().unwrap();
     assert!(s.doc.project.layer(id).unwrap().mask.is_some());
+    let count = s.doc.project.layers.len();
+    for params in [json!({"name": "edge_wear"}), json!({"ts": "0", "name": "edge_wear"}), json!({"ts": -1, "name": "edge_wear"})] {
+        assert!(execute(&mut s, "mask.smart.fill", &params).is_err());
+        assert_eq!(s.doc.project.layers.len(), count);
+    }
 }
 
 #[test]

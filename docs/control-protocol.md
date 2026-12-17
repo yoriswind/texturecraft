@@ -855,6 +855,7 @@ images they read.
 |---|---|
 | `mask.smart.create` | `{layer?, path, name?}`: save the layer's mask (an instance without its own mask saves its source's) to `path` (`.tcmask` is appended if missing, folders are made); `name` defaults to the layer's name. Returns `{path}` |
 | `mask.smart.apply` | `{path, layer?}`: replace the layer's mask with the one in a `.tcmask` file (one undo step; images it needs are added to the project, painted pixels are fitted to the texture set) |
+| `mask.smart.fill` | `{ts, name}` or `{ts, path}`: add a top-level fill with the built-in or saved mask to the specified texture set in one undo step. Returns `{layer}`. Host paths are unavailable through automation. |
 
 In the app: right-click a layer > *Create smart mask* saves into the library folder next to the smart
 materials (never over an earlier file), and the shelf lists it under *My smart masks* (Smart masks tab,
