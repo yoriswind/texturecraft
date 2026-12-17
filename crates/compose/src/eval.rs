@@ -4337,9 +4337,7 @@ impl<'a, 'b> Texel<'a, 'b> {
                 Content::Group(children) if node.private_folder => {
                     // Evaluate authored contributions independently of the surrounding stack.
                     // The folder mask and opacity are applied only after its effects.
-                    let mut values = [[0.0; 3]; NCH];
-                    let mut child_coverage = [0.0; NCH];
-                    self.eval_isolated(children, &mut values, &mut child_coverage);
+                    let (mut values, mut child_coverage) = self.folder_prefix(children);
                     // Each anchor sees the visible folder prefix over the real
                     // outer stack, including the folder mask and channel opacity.
                     let outer = *acc;
@@ -4431,6 +4429,16 @@ impl<'a, 'b> Texel<'a, 'b> {
             }
         }
         false
+    }
+
+    /// The child-composited prefix before any folder effects or folder mask.
+    /// Spatial consumers must sample this pair at each halo texel, using the
+    /// children planned for that texel's tile and placement.
+    fn folder_prefix(&mut self, children: &[Node]) -> (Acc, [f32; NCH]) {
+        let mut values = [[0.0; 3]; NCH];
+        let mut coverage = [0.0; NCH];
+        self.eval_isolated(children, &mut values, &mut coverage);
+        (values, coverage)
     }
 
     /// Evaluate the private folder prototype with straight values and true coverage.
@@ -7405,6 +7413,41 @@ soft {soft:?}"
         let mut out = Composite::new(&f.project.texture_sets[0].channel_list(), 64);
         composite_evaluation_tiles(&mut inputs, &mut out, &all_tiles(64, 64), None);
         Ok(out)
+    }
+
+    #[test]
+    fn folder_prefix_samples_child_values_and_coverage_across_tiles() -> Result<(), &'static str> {
+        let mut f = fixture();
+        f.gbuf = UvGBuffer::new(&f.mesh, 0, 256, 256);
+        f.project.texture_sets[0].resolution = 256;
+        let folder = f.project.alloc_id();
+        f.project.insert_layer(0, Layer::new(folder, "Folder", LayerKind::folder(), &[Channel::Roughness]), None, false).map_err(|_| "folder")?;
+        let child = f.project.alloc_id();
+        let mut layer = Layer::new(child, "Paint", LayerKind::Paint, &[Channel::Roughness]);
+        layer.channels.insert(Channel::Roughness, ChannelBlend { mode: BlendMode::Normal, opacity: 0.5 });
+        f.project.insert_layer(0, layer, Some(folder), true).map_err(|_| "child")?;
+        let paint = f.pixels.layer_mut(child, Channel::Roughness, (256, 256));
+        paint.set(TILE - 1, 5, &[to_u16(0.2), to_u16(1.0)]);
+        paint.set(TILE, 5, &[to_u16(0.8), to_u16(1.0)]);
+        let images = ImageStore::default();
+        let inputs = inputs(&f, &images, None);
+        let projectors = ProjectorDepthCache::default();
+        let inputs = EvaluationInputs::new(&inputs, &projectors);
+        for (x, expected) in [(TILE - 1, Some(0.2)), (TILE, Some(0.8)), (TILE + 1, None)] {
+            let nodes = plan(&inputs, &[folder], &[Channel::Roughness], x / TILE, 0, 0, None);
+            let Some(Node { content: Content::Group(children), .. }) = nodes.first() else { return Err("expected folder plan") };
+            let mut texel = Texel::new(&inputs, x, 5, (5 * TILE + x % TILE) as usize, 0.0);
+            let (values, coverage) = texel.folder_prefix(children);
+            let ch = Channel::Roughness.index();
+            match expected {
+                Some(value) => {
+                    assert!((coverage[ch] - 0.5).abs() < 1e-6);
+                    assert!((values[ch][0] - value).abs() <= 1.0 / 65535.0);
+                }
+                None => assert_eq!(coverage[ch], 0.0),
+            }
+        }
+        Ok(())
     }
 
     #[test]
