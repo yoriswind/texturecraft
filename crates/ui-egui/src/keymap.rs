@@ -1,6 +1,6 @@
 //! Keyboard shortcuts: every menu item and every command a key can run, the user's
 //! overrides (one line per alternative or an empty value for unbound), conflict detection and
-//! the shortcut editor window (Help ▸ Shortcuts list) and the Edit ▸ Settings ▸ Shortcuts page.
+//! the shortcut editor window (Help â–¸ Shortcuts list) and the Edit â–¸ Settings â–¸ Shortcuts page.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -319,7 +319,11 @@ fn catalog(overrides: &Overrides, platform: Platform) -> Vec<CommandDef> {
         .iter()
         .map(|binding| {
             let mut command = CommandDef::new(binding.id, binding.label, Scope::app());
+            // Bake invert shares the mask invert default until the mask shortcut is rebound.
+            // Keep one global X binding and route it to the active paint mode at dispatch.
+            let shared_invert = binding.id == "ui.bake.invertPaint" && overrides.get("tool.swapMaskValue").is_none();
             if let Some(chord) = default_for(binding, platform).and_then(parse)
+                && !shared_invert
                 && (!yields_to_saved(binding.id)
                     || (unclaimed(overrides, platform, chord)
                         // The layout also accepts + for a saved = key.
@@ -502,7 +506,21 @@ impl Bindings {
         self.map.shown_chord(&CommandRef::new(id)).map(|chord| chord.display(self.map.platform()))
     }
 
+    fn shared_bake_invert(&self) -> bool {
+        !self.stored.contains_key("ui.bake.invertPaint")
+            && !self.stored.contains_key("tool.swapMaskValue")
+            && parse("X").is_some_and(|chord| unclaimed(&overrides(&self.stored), self.map.platform(), chord))
+    }
+
+    /// The unmodified X shortcut serves the active paint mode. Explicit bindings remain independent.
+    pub(crate) fn shortcut_target<'a>(&self, id: &'a str, baking: bool) -> &'a str {
+        if baking && id == "tool.swapMaskValue" && self.shared_bake_invert() { "ui.bake.invertPaint" } else { id }
+    }
+
     fn displaced_default(&self, id: &str) -> bool {
+        if id == "ui.bake.invertPaint" && self.shared_bake_invert() {
+            return false;
+        }
         yields_to_saved(id) && !self.stored.contains_key(id) && self.map.shown_chord(&CommandRef::new(id)).is_none()
     }
 
@@ -1156,6 +1174,44 @@ mod tests {
         keys.sync(&Keymap::from([("mask.invert".into(), "I".into())]), Platform::Windows);
         assert_eq!(keys.command_of(&invert).as_deref(), Some("mask.invert"));
         assert!(keys.editor_text(binding("viewport.quickMask.invert"), "I").is_empty());
+    }
+
+    #[test]
+    fn bake_and_mask_invert_share_x_until_either_is_rebound() {
+        let mut keys = Bindings::default();
+        keys.sync(&Keymap::new(), Platform::Windows);
+        assert_eq!(keys.command_of(&press(Key::X, Modifiers::NONE)).as_deref(), Some("tool.swapMaskValue"));
+        assert_eq!(keys.shortcut_target("tool.swapMaskValue", false), "tool.swapMaskValue");
+        assert_eq!(keys.shortcut_target("tool.swapMaskValue", true), "ui.bake.invertPaint");
+        assert!(keys.hint("ui.bake.invertPaint").is_some());
+        assert!(!has_conflict(&keys));
+
+        keys.sync(&Keymap::from([("ui.bake.invertPaint".into(), "Alt+X".into())]), Platform::Windows);
+        assert_eq!(keys.command_of(&press(Key::X, Modifiers::ALT)).as_deref(), Some("ui.bake.invertPaint"));
+        assert_eq!(keys.shortcut_target("tool.swapMaskValue", true), "tool.swapMaskValue");
+
+        for saved in ["X", "X\nAlt+Y", ""] {
+            keys.sync(&Keymap::from([("tool.swapMaskValue".into(), saved.into())]), Platform::Windows);
+            assert_eq!(keys.shortcut_target("tool.swapMaskValue", true), "tool.swapMaskValue");
+            if saved != "" {
+                assert!(keys.hint("ui.bake.invertPaint").is_none());
+                assert!(!has_conflict(&keys));
+            } else {
+                assert_eq!(keys.command_of(&press(Key::X, Modifiers::NONE)).as_deref(), Some("ui.bake.invertPaint"));
+            }
+            if saved.contains("Alt+Y") {
+                assert_eq!(keys.command_of(&press(Key::Y, Modifiers::ALT)).as_deref(), Some("tool.swapMaskValue"));
+            }
+        }
+
+        keys.sync(&Keymap::from([("viewport.frameSelection".into(), "X".into())]), Platform::Windows);
+        assert_eq!(keys.shortcut_target("tool.swapMaskValue", true), "tool.swapMaskValue");
+        assert!(keys.hint("ui.bake.invertPaint").is_none());
+
+        keys.sync(&Keymap::from([("tool.swapMaskValue".into(), "K".into())]), Platform::Windows);
+        assert_eq!(keys.command_of(&press(Key::X, Modifiers::NONE)).as_deref(), Some("ui.bake.invertPaint"));
+        assert_eq!(keys.shortcut_target("tool.swapMaskValue", true), "tool.swapMaskValue");
+        assert!(!has_conflict(&keys));
     }
 
     #[test]

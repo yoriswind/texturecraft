@@ -749,6 +749,7 @@ pub(crate) fn after_edit(app: &mut TextureCraftApp, ctx: &egui::Context) {
 /// Runs the command a shortcut is bound to. A layer copy or cut also puts the layer's name on the system clipboard:
 /// Ctrl+V reaches the app only while that clipboard holds text or an image.
 fn run_shortcut(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
+    let id = app.bindings.shortcut_target(id, app.ui.mode == Mode::Baking && app.ui.bake_paint_brush.on);
     if matches!(id, "layer.copy" | "layer.cut")
         && let Some(layer) = app.session.selected_layer().and_then(|layer| app.session.doc.project.layers.get(&layer))
     {
