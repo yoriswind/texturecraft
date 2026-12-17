@@ -58,9 +58,6 @@ pub use layers_at::layers_at;
 
 const NCH: usize = Channel::ALL.len();
 
-/// Private selection for the validated CPU prototype. No project record selects it.
-struct PrivateFolder(Option<LayerId>);
-
 /// Coverage past which a symmetric fill's remaining copies would not show under the ones above
 const COVERED: f32 = 0.9999;
 
@@ -1835,7 +1832,7 @@ fn filter_region(
                     mask = Some(mask_stack);
                 }
                 Job::Content(channel) => {
-                    let planned = if inputs.private_folder.0 == Some(id) { channels } else { std::slice::from_ref(&channel) };
+                    let planned = if inputs.private_folders.contains(&id) { channels } else { std::slice::from_ref(&channel) };
                     nodes = plan_in(inputs, &[id], planned, tile_x, tile_y, 0, Some(below), place, None);
                     if let Some(channel_plan) = nodes
                         .first_mut()
@@ -2556,7 +2553,7 @@ fn fields_of(inp: &EvaluationInputs, channels: &[Channel], (list, around): (&[La
             insert_mask_field(inp, channels, &mut out, (id, place), mask, tiles, mask_margin);
         }
 
-        let private_blur = inp.private_folder.0 == Some(id)
+        let private_blur = inp.private_folders.contains(&id)
             && layer.is_group()
             && layer.content_effects.iter().filter(|e| e.visible).all(|e| {
                 matches!(e.kind, EffectKind::Filter(Filter::Blur { .. } | Filter::Invert | Filter::Posterize { alpha: false, .. }) | EffectKind::Anchor)
@@ -2728,7 +2725,7 @@ fn prepare_generators(inp: &mut EvaluationInputs, requested_mask: Option<LayerId
             let content_effects = inp
                 .project
                 .content_layer(id)
-                .filter(|layer| !layer.is_group() || inp.private_folder.0 == Some(id))
+                .filter(|layer| !layer.is_group() || inp.private_folders.contains(&id))
                 .into_iter()
                 .flat_map(|layer| &layer.content_effects);
             for effect in content_effects.chain(mask_effects).filter(|effect| effect.visible && matches!(effect.kind, EffectKind::Anchor)) {
@@ -3064,7 +3061,7 @@ fn plan_node<'a>(
         return None;
     }
 
-    let has_content_effects = (!layer.is_group() || inp.private_folder.0 == Some(id)) && layer.content_effects.iter().any(|e| e.visible);
+    let has_content_effects = (!layer.is_group() || inp.private_folders.contains(&id)) && layer.content_effects.iter().any(|e| e.visible);
     let anchors = if has_content_effects { anchor_cuts(&layer.content_effects) } else { Vec::new() };
     let has_anchor = !anchors.is_empty() || mask_anchor || matches!(&content, Content::Group(nodes) if nodes.iter().any(|n| n.has_anchor));
     let base = Channel::BaseColor.index();
@@ -3072,7 +3069,7 @@ fn plan_node<'a>(
 
     // The geometry mask is the layer's own (an instance in another set has other parts)
     let parts = own.geometry_mask.as_ref().map(|names| inp.mesh.submeshes.iter().map(|s| names.contains(&s.name)).collect());
-    let private_folder = layer.is_group() && inp.private_folder.0 == Some(id);
+    let private_folder = layer.is_group() && inp.private_folders.contains(&id);
     Some(Node { draw: (id, place.instance), content, chans, mask, anchors, has_anchor, private_folder, lights, height_mask: layer.height_mask, parts })
 }
 
@@ -3101,7 +3098,7 @@ fn plan_content<'a>(
     stop: Option<(LayerId, usize)>,
 ) -> Option<(Content<'a>, Vec<ChanPlan<'a>>)> {
     let paint = matches!(layer.kind, LayerKind::Paint);
-    let private_folder = layer.is_group() && inp.private_folder.0 == Some(id);
+    let private_folder = layer.is_group() && inp.private_folders.contains(&id);
     let has_content_effects = (!layer.is_group() || private_folder) && layer.content_effects.iter().any(|e| e.visible);
     let chans = channels
         .iter()
@@ -7438,6 +7435,10 @@ soft {soft:?}"
     /// The prototype is selected only by this private test harness. Reject
     /// dependencies before entering the infallible compositor.
     fn try_private_folder(f: &Fixture, folder: LayerId) -> Result<Composite, &'static str> {
+        try_private_folders(f, std::slice::from_ref(&folder))
+    }
+
+    fn try_private_folders(f: &Fixture, folders: &[LayerId]) -> Result<Composite, &'static str> {
         fn check(project: &Project, id: LayerId, root: bool, depth: usize) -> Result<(), &'static str> {
             if depth > texturecraft_core::project::MAX_DEPTH {
                 return Err("folder depth");
@@ -7485,16 +7486,10 @@ soft {soft:?}"
             }
             Ok(())
         }
-        check(&f.project, folder, true, 0)?;
-        // Spatial sampling stops at this exact top-level occurrence.
-        if !f.project.texture_sets[0].stack.contains(&folder) || !f.project.layers.get(&folder).is_some_and(|layer| layer.visible) {
-            return Err("private folder must be a visible top-level occurrence");
-        }
         // Ordinary evaluation visits masks, then group children in stack order.
         // Child anchors remain in the shared list after the group is mixed;
         // the group's mask and opacity affect its visible result, not the
         // accumulator on which its children record their anchors.
-        let root = f.project.layers.get(&folder).ok_or("folder")?;
         fn visit(project: &Project, id: LayerId, depth: usize, available: &mut std::collections::BTreeSet<LayerId>) -> Result<(), &'static str> {
             if depth > texturecraft_core::project::MAX_DEPTH {
                 return Err("folder depth");
@@ -7528,18 +7523,55 @@ soft {soft:?}"
             }
             Ok(())
         }
-        let mut available = std::collections::BTreeSet::new();
-        for child in root.children() {
-            visit(&f.project, *child, 0, &mut available)?;
+        for &folder in folders {
+            check(&f.project, folder, true, 0)?;
+            // Spatial sampling stops at the exact top-level occurrence.
+            let root = f.project.layers.get(&folder).ok_or("folder")?;
+            if !root.visible || !f.project.texture_sets[0].stack.contains(&folder) {
+                return Err("private folder must be a visible top-level occurrence");
+            }
+            let mut available = std::collections::BTreeSet::new();
+            for child in root.children() {
+                visit(&f.project, *child, 0, &mut available)?;
+            }
         }
         let images = ImageStore::default();
         let inputs = inputs(f, &images, None);
         let projectors = ProjectorDepthCache::default();
         let mut inputs = EvaluationInputs::new(&inputs, &projectors);
-        inputs.private_folder = PrivateFolder(Some(folder));
+        inputs.private_folders = folders;
         let mut out = Composite::new(&f.project.texture_sets[0].channel_list(), f.gbuf.width);
         composite_evaluation_tiles(&mut inputs, &mut out, &all_tiles(f.gbuf.width, f.gbuf.height), None);
         Ok(out)
+    }
+
+    #[test]
+    fn private_folders_keep_their_effects_independent() -> Result<(), &'static str> {
+        let mut f = fixture();
+        let mut add_folder = |channel: Channel, value: f32, filter: Filter| -> Result<LayerId, &'static str> {
+            let folder = f.project.alloc_id();
+            let mut group = Layer::new(folder, "Folder", LayerKind::folder(), &[channel]);
+            group.content_effects.push(Effect::new(f.project.alloc_id(), EffectKind::Filter(filter)));
+            f.project.insert_layer(0, group, None, false).map_err(|_| "folder")?;
+            let child = f.project.alloc_id();
+            let mut fill = Fill::default();
+            fill.sources.insert(channel, Source::Uniform([value; 3]));
+            f.project.insert_layer(0, Layer::new(child, "Child", LayerKind::Fill(fill), &[channel]), Some(folder), true).map_err(|_| "child")?;
+            Ok(folder)
+        };
+        let roughness = add_folder(Channel::Roughness, 0.2, Filter::Invert)?;
+        let metallic = add_folder(Channel::Metallic, 0.3, Filter::Posterize { levels: 2.0, alpha: false })?;
+        let legacy = try_private_folders(&f, &[])?;
+        let only_roughness = try_private_folder(&f, roughness)?;
+        let only_metallic = try_private_folder(&f, metallic)?;
+        let both = try_private_folders(&f, &[roughness, metallic])?;
+        let value = |out: &Composite, channel| out.value(channel, 5, 5)[0];
+        for (channel, own, other) in [(Channel::Roughness, &only_roughness, &only_metallic), (Channel::Metallic, &only_metallic, &only_roughness)] {
+            assert!((value(own, channel) - value(&legacy, channel)).abs() > 0.07);
+            assert_eq!(value(other, channel), value(&legacy, channel));
+            assert_eq!(value(&both, channel), value(own, channel));
+        }
+        Ok(())
     }
 
     #[test]
@@ -7693,7 +7725,7 @@ soft {soft:?}"
             let inputs = inputs(&f, &images, None);
             let projectors = ProjectorDepthCache::default();
             let mut inputs = EvaluationInputs::new(&inputs, &projectors);
-            inputs.private_folder = PrivateFolder(Some(folder));
+            inputs.private_folders = std::slice::from_ref(&folder);
             let field = filter_region(
                 &inputs,
                 &[Channel::Roughness],
