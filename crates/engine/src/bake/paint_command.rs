@@ -166,7 +166,7 @@ fn fill(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> R
         session.doc.bake_paint.get(&key).cloned()
     };
     let mut map = base.as_deref().cloned().unwrap_or_else(|| BakePaintMap::constant(if cage { 1.0 } else { 0.0 }));
-    let size = map.cage_overlay_size().unwrap_or_else(|| if map.values.len() == 1 { [DEFAULT_PAINT_SIZE_TEXELS as u32; 2] } else { [map.width, map.height] });
+    let size = map.cage_overlay_size().unwrap_or(if map.values.len() == 1 { [DEFAULT_PAINT_SIZE_TEXELS as u32; 2] } else { [map.width, map.height] });
     let uv_buffer = texturecraft_geom::UvGBuffer::try_new(&session.mesh, material, size[0], size[1]).map_err(|error| bad("bake.fill", error.to_string()))?;
     let triangles = session.bake_fill_triangles(material, triangle, mode);
     let texels = || uv_buffer.tri.iter().enumerate().filter(|(_, triangle)| triangles.contains(*triangle)).map(|(index, _)| index);
