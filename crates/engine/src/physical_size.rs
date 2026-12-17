@@ -217,6 +217,18 @@ mod tests {
         let fill = fill_ref(&reopened, target).unwrap();
         assert_eq!(fill.physical_size_cm, Some([25.0, 50.0]));
         assert_eq!(fill.projection, custom);
+
+        // Smart materials use the same archive format. An explicit override travels with
+        // the fill and uses the destination mesh, while the project preference stays local.
+        let material = reopened.smart_material_bytes(texturecraft_core::LayerId(id), "Sized material").unwrap();
+        let mut destination = Session::new_project("other", primitives::builtin("sphere").unwrap(), "builtin:sphere", None, 128).unwrap();
+        let imported = FillTarget::Layer(destination.add_smart_material_bytes(&material).unwrap());
+        assert!(!destination.doc.project.physical_materials);
+        let fill = fill_ref(&destination, imported).unwrap();
+        assert_eq!(fill.physical_size_cm, Some([25.0, 50.0]));
+        let mesh = mesh_size(&destination, imported).unwrap();
+        let expected = tiling_for_length(&fill.projection, mesh, [0.25, 0.5]).unwrap();
+        assert!(matches!(fill.projection, Projection::Uv { scale, .. } if scale == expected));
     }
     #[test]
     fn physical_size_preserves_independent_axes_and_rejects_unsupported() {
