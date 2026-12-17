@@ -16,11 +16,12 @@ use crate::state::Mode;
 pub(super) fn paint(app: &mut TextureCraftApp, paths: &[Vec<[f32; 2]>], merge: bool) -> bool {
     let brush = app.ui.bake_paint_brush;
     let (command, mut params) = brush.stroke_command(Vec::new(), 1.0, (false, app.session.tool.brush.symmetry.any(), 0.0), merge);
-    params.as_object_mut().expect("stroke parameters are an object").remove("points");
+    let Some(object) = params.as_object_mut() else { return false };
     if let [points] = paths {
-        params["points"] = json!(points);
+        object.insert("points".into(), json!(points));
     } else {
-        params["paths"] = json!(paths);
+        object.remove("points");
+        object.insert("paths".into(), json!(paths));
     }
     app.run(command, params).is_some()
 }
