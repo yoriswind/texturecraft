@@ -735,7 +735,27 @@ fn layer_row(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, depth: usize
     let drop_stroke = Stroke::new(DROP_LINE_WIDTH, tokens.accent);
     let shelf_material = shelf.as_ref().is_some_and(Asset::is_material);
     let shelf_mask = matches!(shelf, Some(Asset::SmartMask(_) | Asset::SavedMask(_)));
-    let shelf_filter = matches!(shelf, Some(Asset::Filter(_))) && !layer.is_group();
+    // The edges insert an adjustment between siblings; the middle still appends
+    // a filter to the row's content.
+    let filter_edge = ui.input(|input| input.pointer.hover_pos()).and_then(|pointer| {
+        let edge = rect.height() * FOLDER_DROP_ZONE;
+        if pointer.y < rect.top() + edge {
+            Some(true)
+        } else if pointer.y > rect.bottom() - edge {
+            Some(false)
+        } else {
+            None
+        }
+    });
+    let filter_set = shelf
+        .as_ref()
+        .filter(|asset| matches!(asset, Asset::Filter(_)))
+        .and_then(|_| app.session.doc.project.locate(layer.id))
+        .map(|(ts, _, _)| ts)
+        .filter(|ts| *ts == app.session.ts());
+    let shelf_filter = shelf.as_ref().is_some_and(|asset| {
+        matches!(asset, Asset::Filter(_)) && filter_set.is_some() && if filter_edge.is_some() { asset.adjustment_filter().is_some() } else { !layer.is_group() }
+    });
     if moving || shelf_material || shelf_mask || shelf_filter {
         crate::shelf_drag_ghost::accept(&row.ctx);
     }
@@ -750,7 +770,11 @@ fn layer_row(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, depth: usize
     } else if shelf_mask {
         painter.rect_stroke(mask_rect.expand(HIGHLIGHT_OUTSET), THUMBNAIL_ROUNDING, drop_stroke, egui::StrokeKind::Outside);
     } else if shelf_filter {
-        painter.rect_stroke(rect, THUMBNAIL_ROUNDING, drop_stroke, egui::StrokeKind::Inside);
+        match filter_edge {
+            Some(true) => painter.line_segment([rect.left_top(), rect.right_top()], drop_stroke),
+            Some(false) => painter.line_segment([rect.left_bottom(), rect.right_bottom()], drop_stroke),
+            None => painter.rect_stroke(rect, THUMBNAIL_ROUNDING, drop_stroke, egui::StrokeKind::Inside),
+        };
     }
     if let Some(dragged) = dnd_release::<u64>(&row)
         && !in_drag(app, *dragged)
@@ -773,11 +797,19 @@ fn layer_row(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, depth: usize
         Some(Asset::SavedMask(path)) => {
             app.run("mask.smart.apply", json!({"path": path, "layer": layer.id.0}));
         }
-        Some(Asset::Filter(filter)) => {
-            app.run("layer.select", json!({"layer": layer.id.0}));
-            app.run("effect.add.filter", json!({"layer": layer.id.0, "filter": filter, "target": "content"}));
+        Some(asset @ Asset::Filter(filter)) if shelf_filter => {
+            if let Some(above) = filter_edge {
+                if let (Some(ts), Some(filter)) = (filter_set, asset.adjustment_filter()) {
+                    let mut params = json!({"ts": ts, "filter": filter});
+                    params[if above { "above" } else { "below" }] = json!(layer.id.0);
+                    app.run("layer.add.adjustment", params);
+                }
+            } else {
+                app.run("layer.select", json!({"layer": layer.id.0}));
+                app.run("effect.add.filter", json!({"layer": layer.id.0, "filter": filter, "target": "content"}));
+            }
         }
-        Some(Asset::Alpha(_) | Asset::Texture(_) | Asset::Procedural(_)) | None => {}
+        Some(Asset::Filter(_) | Asset::Alpha(_) | Asset::Texture(_) | Asset::Procedural(_)) | None => {}
     }
     row.context_menu(|ui| layer_context_menu(app, ui, layer, false, picker));
     crate::layer_toolbar::bitmap_picker(app, &row, picker, layer.id);

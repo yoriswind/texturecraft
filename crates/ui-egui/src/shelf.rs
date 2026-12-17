@@ -104,7 +104,15 @@ impl Asset {
 
     /// Assets a 3D view drop puts on the texture set under the pointer
     pub fn goes_onto_set(&self) -> bool {
-        self.is_material() || matches!(self, Asset::Texture(_) | Asset::Procedural(_) | Asset::SmartMask(_) | Asset::SavedMask(_))
+        self.is_material()
+            || self.adjustment_filter().is_some()
+            || matches!(self, Asset::Texture(_) | Asset::Procedural(_) | Asset::SmartMask(_) | Asset::SavedMask(_))
+    }
+
+    /// A shelf filter whose default effect supports adjustment layers.
+    pub fn adjustment_filter(&self) -> Option<&'static str> {
+        let Self::Filter(id) = self else { return None };
+        texturecraft_engine::filter_lib::build(id, &serde_json::Value::Null).ok().filter(|kind| kind.supports_adjustment()).map(|_| *id)
     }
 }
 
@@ -219,7 +227,7 @@ pub fn drop_target(app: &mut TextureCraftApp, ui: &Ui, response: &egui::Response
         Asset::Material(_) | Asset::Library(_) => zone != DropZone::Brush,
         Asset::Texture(_) | Asset::Procedural(_) => zone == DropZone::View3d,
         Asset::SmartMask(_) | Asset::SavedMask(_) => zone == DropZone::View3d,
-        Asset::Filter(_) => false,
+        Asset::Filter(_) => zone == DropZone::View3d && drag.asset.adjustment_filter().is_some(),
     };
     let onto_set = |asset: &Asset| zone == DropZone::View3d && asset.goes_onto_set();
     if let Some(drag) = response.dnd_hover_payload::<ShelfDrag>().filter(|drag| accepts(drag)) {
@@ -240,6 +248,11 @@ pub fn drop_target(app: &mut TextureCraftApp, ui: &Ui, response: &egui::Response
     let Some(drag) = dnd_release::<ShelfDrag>(response).filter(|drag| accepts(drag)) else { return };
 
     match (&drag.asset, pointer) {
+        (Asset::Filter(_), _) if zone == DropZone::View3d => {
+            if let (Some(ts), Some(filter)) = (set_under_pointer(app, ui, response), drag.asset.adjustment_filter()) {
+                app.run("layer.add.adjustment", json!({"ts": ts, "filter": filter}));
+            }
+        }
         (Asset::SmartMask(name), _) if zone == DropZone::View3d => {
             if let Some(ts) = set_under_pointer(app, ui, response) {
                 app.run("mask.smart.fill", json!({"ts": ts, "name": name}));

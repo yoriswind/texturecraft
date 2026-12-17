@@ -87,6 +87,66 @@ fn a_material_dropped_on_the_background_changes_nothing() {
 }
 
 #[test]
+fn a_supported_filter_on_the_model_adds_one_adjustment_and_undoes() {
+    let mut harness = sample_app();
+    let before = stack_sizes(&harness);
+    let history = harness.state().session.history_labels().len();
+    let model = point_over(&harness, Some(1));
+    drop_asset(&mut harness, Asset::Filter("invert"), model);
+    assert_eq!(stack_sizes(&harness), vec![before[0], before[1] + 1]);
+    let session = &harness.state().session;
+    let id = *session.doc.project.texture_sets[1].stack.last().unwrap();
+    assert!(matches!(session.doc.project.layer(id).unwrap().kind, LayerKind::Adjustment));
+    assert_eq!(session.history_labels().len(), history + 1);
+    harness.state_mut().session.undo().unwrap();
+    assert_eq!(stack_sizes(&harness), before);
+}
+
+#[test]
+fn unsupported_filters_and_background_do_not_change_the_stack() {
+    let mut harness = sample_app();
+    let before = stack_sizes(&harness);
+    let history = harness.state().session.history_labels().len();
+    let background = point_over(&harness, None);
+    drop_asset(&mut harness, Asset::Filter("invert"), background);
+    let model = point_over(&harness, Some(1));
+    drop_asset(&mut harness, Asset::Filter("blurDirectional"), model);
+    assert_eq!(stack_sizes(&harness), before);
+    assert_eq!(harness.state().session.history_labels().len(), history);
+}
+
+#[test]
+fn a_filter_between_rows_adds_an_adjustment_in_one_undo() {
+    let mut harness = sample_app();
+    let before = harness.state().session.doc.project.texture_sets[0].stack.clone();
+    let name = harness.state().session.doc.project.layer(*before.last().unwrap()).unwrap().name.clone();
+    let row = harness.get_by_label(&name).rect().center();
+    let history = harness.state().session.history_labels().len();
+    // The lower quarter of the row inserts immediately below it.
+    drop_asset(&mut harness, Asset::Filter("invert"), row + egui::vec2(0.0, 18.0));
+    let session = &harness.state().session;
+    let after = &session.doc.project.texture_sets[0].stack;
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(after.last(), before.last());
+    assert!(matches!(session.doc.project.layer(after[after.len() - 2]).unwrap().kind, LayerKind::Adjustment));
+    assert_eq!(session.history_labels().len(), history + 1);
+    harness.state_mut().session.undo().unwrap();
+    assert_eq!(harness.state().session.doc.project.texture_sets[0].stack, before);
+}
+
+#[test]
+fn a_smart_mask_still_drops_on_the_hit_set() {
+    let mut harness = sample_app();
+    let before = stack_sizes(&harness);
+    let model = point_over(&harness, Some(1));
+    drop_asset(&mut harness, Asset::SmartMask("edge_wear"), model);
+    assert_eq!(stack_sizes(&harness), vec![before[0], before[1] + 1]);
+    let project = &harness.state().session.doc.project;
+    let id = *project.texture_sets[1].stack.last().unwrap();
+    assert!(project.layer(id).unwrap().mask.is_some());
+}
+
+#[test]
 fn a_smart_mask_drop_adds_one_fill_only_on_the_hit_set() {
     let mut harness = sample_app();
     let before = stack_sizes(&harness);

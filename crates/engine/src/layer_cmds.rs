@@ -56,7 +56,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add adjustment",
             [],
             None,
-            "{ts, filter, above?: sibling id, parent?: folder id} — insert above a sibling, inside a folder, or at the set's top",
+            "{ts, filter, above?: sibling id, below?: sibling id, parent?: folder id} — insert beside a sibling, inside a folder, or at the set's top",
             always,
             add_adjustment
         ),
@@ -224,11 +224,12 @@ fn add_adjustment(s: &mut Session, p: &Value) -> Result<Value> {
     let ts = usize::try_from(id_param("ts")?.ok_or_else(|| bad(CMD, "`ts` is required"))?).map_err(|_| bad(CMD, "invalid texture set"))?;
     let channels = s.doc.project.texture_set(ts)?.channel_list();
     let above = id_param("above")?.map(LayerId);
+    let below = id_param("below")?.map(LayerId);
     let parent = id_param("parent")?.map(LayerId);
-    if above.is_some() && parent.is_some() {
+    if [above, below, parent].into_iter().flatten().count() > 1 {
         return Err(bad(CMD, "choose either a sibling or a parent"));
     }
-    if let Some(target) = above.or(parent) {
+    if let Some(target) = above.or(below).or(parent) {
         if s.doc.project.locate(target).is_none_or(|(set, _, _)| set != ts) {
             return Err(bad(CMD, "the insertion target is missing or belongs to another texture set"));
         }
@@ -251,7 +252,11 @@ fn add_adjustment(s: &mut Session, p: &Value) -> Result<Value> {
         }
         layer.content_effects.push(Effect::new(effect, kind));
         layer.validate_adjustment()?;
-        s.doc.project.insert_layer(ts, layer, above.or(parent), parent.is_some())?;
+        s.doc.project.insert_layer(ts, layer, above.or(below).or(parent), parent.is_some())?;
+        if let Some(target) = below {
+            let (_, _, index) = s.doc.project.locate(target).ok_or_else(|| bad(CMD, "insertion target disappeared"))?;
+            s.doc.project.move_layer(id, index)?;
+        }
         s.active_set = ts;
         s.select_one(ts, id);
         s.target = StackTarget::Content;

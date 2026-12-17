@@ -35,6 +35,22 @@ fn adjustment_insertion_filters_only_the_lower_stack_in_one_edit() {
     let red = id(execute(&mut s, "layer.add.fill", &json!({"color": [1.0, 0.0, 0.0]})).unwrap(), "layer");
     let top = id(execute(&mut s, "layer.add.adjustment", &json!({"ts": 0, "filter": "invert"})).unwrap(), "layer");
     assert!(close(center(&mut s, Channel::BaseColor), [0.0, 1.0, 1.0]));
+    let archive = texturecraft_engine::formats::ProjectFile {
+        project: s.doc.project.clone(),
+        pixels: s.doc.pixels.clone(),
+        stroke_replay: None,
+        baked: Default::default(),
+        mesh: None,
+        mesh_uvs: None,
+        high_poly: Vec::new(),
+        cage: None,
+        bake_paint: Default::default(),
+        thumbnail: None,
+        resources: Default::default(),
+        warnings: Vec::new(),
+    };
+    let error = texturecraft_engine::formats::save_project_bytes(&archive).unwrap_err().to_string();
+    assert!(error.contains("Adjustment layers require an assigned archive format version"));
     s.undo().unwrap();
     assert!(s.doc.project.layer(LayerId(top)).is_err());
     assert!(close(center(&mut s, Channel::BaseColor), [1.0, 0.0, 0.0]));
