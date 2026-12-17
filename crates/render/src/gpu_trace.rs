@@ -350,8 +350,8 @@ impl GpuTracer {
         let mut means = [[0.0; 4]; 3];
         for (slot, mean) in means.iter_mut().enumerate() {
             for pixel in &pixels[slot * 64..(slot + 1) * 64] {
-                for channel in 0..4 {
-                    mean[channel] += pixel[channel] / 64.0;
+                for (channel_mean, channel_sample) in mean.iter_mut().zip(pixel) {
+                    *channel_mean += channel_sample / 64.0;
                 }
             }
         }
