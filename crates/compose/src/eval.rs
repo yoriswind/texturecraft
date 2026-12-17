@@ -4303,6 +4303,13 @@ impl<'a, 'b> Texel<'a, 'b> {
 
     /// Composite `nodes` over `acc`, recording anchors; true when it reached the `stop` layer (`acc` then holds the stack below it)
     fn eval(&mut self, nodes: &[Node], acc: &mut Acc) -> bool {
+        self.eval_with_coverage(nodes, acc, None)
+    }
+
+    /// Optionally track the fraction of the incoming backdrop covered by the
+    /// evaluated children. This is accumulated from actual layer coverage,
+    /// rather than inferred from rendered colors.
+    fn eval_with_coverage(&mut self, nodes: &[Node], acc: &mut Acc, mut coverage: Option<&mut [f32; NCH]>) -> bool {
         for node in nodes {
             if self.stop == Some(node.draw) {
                 self.below = Some(*acc);
@@ -4317,12 +4324,18 @@ impl<'a, 'b> Texel<'a, 'b> {
                 // Masked-out groups still run when they record anchors or hold the stop layer
                 Content::Group(children) if mask > 0.0 || node.has_anchor || self.stop.is_some() => {
                     let mut inner = *acc;
-                    if self.eval(children, &mut inner) {
+                    let mut inner_coverage = coverage.as_deref().copied();
+                    if self.eval_with_coverage(children, &mut inner, inner_coverage.as_mut()) {
                         return true;
                     }
 
                     if mask > 0.0 {
                         mix_group(acc, &inner, &node.chans, mask);
+                        if let (Some(outer), Some(inner)) = (coverage.as_deref_mut(), inner_coverage.as_ref()) {
+                            for c in &node.chans {
+                                outer[c.ch] += (inner[c.ch] - outer[c.ch]) * c.opacity * mask;
+                            }
+                        }
                     }
                 }
                 Content::Fill { .. } | Content::Paint { .. } if mask > 0.0 => {
@@ -4330,12 +4343,13 @@ impl<'a, 'b> Texel<'a, 'b> {
 
                     // A layer lit by its material evaluates its other channels first (see `Texel::lit_content`)
                     if node.lights {
-                        self.lit_content(node, acc, mask);
+                        self.lit_content(node, acc, mask, coverage.as_deref_mut());
                     } else {
                         self.lit = None;
+                        let mut tracked = coverage.as_deref_mut();
                         for chan_plan in &node.chans {
                             if let Some((value, coverage)) = self.tape_content(&node.content, chan_plan) {
-                                apply(acc, chan_plan, value, coverage, mask);
+                                apply_tracked(acc, chan_plan, value, coverage, mask, &mut tracked);
                             }
                         }
                     }
@@ -4369,7 +4383,7 @@ impl<'a, 'b> Texel<'a, 'b> {
 
     /// Lay a layer lit by its material over `acc` under `mask`: its other channels go first, each evaluated once, and `self.lit` holds them over the stack below for its base colour's lighting
     #[inline(never)]
-    fn lit_content(&mut self, node: &Node, acc: &mut Acc, mask: f32) {
+    fn lit_content(&mut self, node: &Node, acc: &mut Acc, mask: f32, mut tracked: Option<&mut [f32; NCH]>) {
         let base = Channel::BaseColor.index();
         let (material, others) = self.material(node, *acc, mask);
         self.lit = Some(material);
@@ -4380,7 +4394,7 @@ impl<'a, 'b> Texel<'a, 'b> {
                 _ => self.tape_content(&node.content, chan_plan),
             };
             if let Some((value, coverage)) = content {
-                apply(acc, chan_plan, value, coverage, mask);
+                apply_tracked(acc, chan_plan, value, coverage, mask, &mut tracked);
             }
         }
     }
@@ -4750,14 +4764,25 @@ fn mix_group(acc: &mut Acc, inner: &Acc, chans: &[ChanPlan], m: f32) {
     }
 }
 
+/// Apply a layer and, when requested, record its effective coverage of the
+/// backdrop using the same weight as the compositor.
 #[inline]
-fn apply(acc: &mut Acc, c: &ChanPlan, v: [f32; 3], cov: f32, mask: f32) {
-    let Some(a) = acc.get(c.ch).copied() else { return };
+fn apply_tracked(acc: &mut Acc, c: &ChanPlan, v: [f32; 3], cov: f32, mask: f32, tracked: &mut Option<&mut [f32; NCH]>) {
+    let weight = apply(acc, c, v, cov, mask);
+    if let Some(coverage) = tracked.as_deref_mut() {
+        coverage[c.ch] += (1.0 - coverage[c.ch]) * weight;
+    }
+}
+
+#[inline]
+fn apply(acc: &mut Acc, c: &ChanPlan, v: [f32; 3], cov: f32, mask: f32) -> f32 {
+    let Some(a) = acc.get(c.ch).copied() else { return 0.0 };
     let w = if c.blend == BlendMode::Replace { c.opacity * mask } else { cov * c.opacity * mask };
     let blended = blend_chan(c, c.blend, a, v);
     if let Some(slot) = acc.get_mut(c.ch) {
         *slot = mix3(a, blended, w);
     }
+    w
 }
 
 /// Composite `tiles` of texture set `inp.ts` into `out` (other tiles are left as they are).
@@ -7232,6 +7257,43 @@ mod tests {
             "hard {hard:?}
 soft {soft:?}"
         );
+    }
+
+    #[test]
+    fn nested_folder_coverage_tracks_masks_without_changing_backdrop_composition() {
+        let mut f = fixture();
+        let outer = f.project.alloc_id();
+        let inner = f.project.alloc_id();
+        for (id, parent) in [(outer, None), (inner, Some(outer))] {
+            let mut layer = Layer::new(id, "Folder", LayerKind::folder(), &[Channel::BaseColor]);
+            layer.channels.insert(Channel::BaseColor, ChannelBlend { mode: BlendMode::Passthrough, opacity: 0.5 });
+            let effect_id = f.project.alloc_id();
+            let mut mask = Mask::new(MaskBackground::Black);
+            mask.effects.push(Effect::new(
+                effect_id,
+                EffectKind::Fill { source: Source::Uniform([0.5; 3]), projection: Projection::default(), sampling: Default::default() },
+            ));
+            layer.mask = Some(mask);
+            f.project.insert_layer(0, layer, parent, parent.is_some()).unwrap();
+        }
+        let id = f.project.alloc_id();
+        let mut fill = Fill::default();
+        fill.sources.insert(Channel::BaseColor, Source::Uniform([1.0; 3]));
+        f.project.insert_layer(0, Layer::new(id, "Child", LayerKind::Fill(fill), &[Channel::BaseColor]), Some(inner), true).unwrap();
+        let images = ImageStore::default();
+        let inputs = inputs(&f, &images, None);
+        let projectors = ProjectorDepthCache::default();
+        let inputs = EvaluationInputs::new(&inputs, &projectors);
+        let nodes = plan(&inputs, &[outer], &[Channel::BaseColor], 0, 0, 0, None);
+        let mut plain = Channel::ALL.map(Channel::default_value);
+        let mut tracked = plain;
+        let mut coverage = [0.0; NCH];
+        let mut texel = Texel::new(&inputs, 5, 5, 5 * TILE as usize + 5, 0.0);
+        assert!(!texel.eval(&nodes, &mut plain));
+        assert!(!texel.eval_with_coverage(&nodes, &mut tracked, Some(&mut coverage)));
+        assert!(close(plain[Channel::BaseColor.index()], tracked[Channel::BaseColor.index()]));
+        assert!((coverage[Channel::BaseColor.index()] - 0.0625).abs() < 1e-6);
+        assert_eq!(coverage[Channel::Roughness.index()], 0.0);
     }
 
     #[test]
