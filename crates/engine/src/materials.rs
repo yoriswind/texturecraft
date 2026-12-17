@@ -851,7 +851,7 @@ fn ensure_decal_idle(s: &Session) -> Result<()> {
 pub(crate) fn insert_decal_layer(s: &mut Session, set: usize, layer: Layer) -> Result<LayerId> {
     let selected = if set == s.ts() { s.selected_layer() } else { None };
     let inside = selected.and_then(|id| s.doc.project.layer(id).ok()).is_some_and(|layer| layer.is_group());
-    s.doc.project.insert_layer(set, layer, selected, inside)
+    Ok(s.doc.project.insert_layer(set, layer, selected, inside)?)
 }
 
 /// Update navigation only after a successful recorded installation.
