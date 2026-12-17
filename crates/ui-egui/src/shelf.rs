@@ -307,6 +307,9 @@ pub fn body(app: &mut TextureCraftApp, ui: &mut Ui) {
 
         all_entries
             .into_iter()
+            .filter(|entry| {
+                !app.ui.shelf_flattened_only || matches!(entry, ShelfEntry::Image(name, _) if app.session.doc.project.flattened_resources.contains(name))
+            })
             .filter(|entry| entry.matches(&filter))
             .filter_map(|entry| {
                 let rank = if ranks.is_empty() { None } else { ranks.get(&entry.identity()).copied() };
@@ -336,7 +339,8 @@ pub fn body(app: &mut TextureCraftApp, ui: &mut Ui) {
     ui.add_space(TYPE_GRID_GAP);
 
     let tab = app.ui.shelf_tab;
-    let show_user_brushes = !favorites_only
+    let show_user_brushes = !app.ui.shelf_flattened_only
+        && !favorites_only
         && crate::shelf_tabs::shows(tab, Tab::Brushes)
         && folder.len() <= 2
         && folder.iter().zip([crate::shelf_entry::USER, "Brushes"]).all(|(selected, part)| selected == part);

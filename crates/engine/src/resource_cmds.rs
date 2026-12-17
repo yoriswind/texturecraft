@@ -347,6 +347,7 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
         let bytes = s.doc.resources.remove(&name);
         let source = s.doc.project.resource_sources.remove(&name);
         let folder = s.doc.project.resource_folders.remove(&name);
+        let flattened = s.doc.project.flattened_resources.remove(&name);
         let svg = s.doc.project.svg_resources.remove(&name).zip(s.doc.svg_sources.remove(&name));
         let text = s.doc.project.text_resources.remove(&name).map(Box::new);
         let tile = s
@@ -356,7 +357,7 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
             .iter()
             .find_map(|(set, tiles)| tiles.iter().find(|(_, tile_name)| **tile_name == name).map(|(number, _)| (set.clone(), *number)));
         s.doc.project.forget_tile(&name);
-        trashed = bytes.map(|bytes| crate::asset_trash::TrashedAsset::ProjectImage { name: name.clone(), bytes, source, folder, svg, text, tile });
+        trashed = bytes.map(|bytes| crate::asset_trash::TrashedAsset::ProjectImage { name: name.clone(), bytes, source, folder, flattened, svg, text, tile });
         Ok(())
     })?;
     s.asset_trash = trashed;
@@ -433,6 +434,9 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
         }
         for tile in s.doc.project.image_tile_sets.values_mut().flat_map(std::collections::BTreeMap::values_mut).filter(|tile| **tile == name) {
             tile.clone_from(&to);
+        }
+        if s.doc.project.flattened_resources.remove(&name) {
+            s.doc.project.flattened_resources.insert(to.clone());
         }
         rename_references(&mut s.doc.project, &name, &to);
 

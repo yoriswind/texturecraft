@@ -15,6 +15,7 @@ pub enum TrashedAsset {
         bytes: Arc<Vec<u8>>,
         source: Option<ResourceSource>,
         folder: Option<String>,
+        flattened: bool,
         /// An SVG resource's settings and file
         svg: Option<(texturecraft_core::SvgSettings, Arc<Vec<u8>>)>,
         /// A text resource's settings, boxed so a deleted brush or file stays small

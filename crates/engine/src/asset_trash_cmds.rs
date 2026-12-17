@@ -36,12 +36,12 @@ pub fn specs() -> Vec<CommandSpec> {
 
 fn restore_image(s: &mut Session, _: &Value) -> Result<Value> {
     const CMD: &str = "resource.restore";
-    let Some(TrashedAsset::ProjectImage { name, bytes, source, folder, svg, text, tile }) = s.asset_trash.clone() else {
+    let Some(TrashedAsset::ProjectImage { name, bytes, source, folder, flattened, svg, text, tile }) = s.asset_trash.clone() else {
         return Err(bad(CMD, "no deleted project image to restore"));
     };
 
     if let Some(current) = s.doc.resources.get(&name) {
-        if *current == bytes {
+        if *current == bytes && s.doc.project.flattened_resources.contains(&name) == flattened {
             // Undo brought it back already
             s.asset_trash = None;
             return Ok(json!({ "name": name, "alreadyBack": true }));
@@ -52,6 +52,9 @@ fn restore_image(s: &mut Session, _: &Value) -> Result<Value> {
 
     s.edit("Assets: Restore image", |s| {
         s.doc.resources.insert(name.clone(), bytes);
+        if flattened {
+            s.doc.project.flattened_resources.insert(name.clone());
+        }
         if let Some(source) = source {
             s.doc.project.resource_sources.insert(name.clone(), source);
         }

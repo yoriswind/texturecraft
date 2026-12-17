@@ -644,6 +644,9 @@ pub struct Project {
     /// reads them again). Resources made in the app or imported without a file path have none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resource_sources: BTreeMap<String, crate::ResourceSource>,
+    /// Encoded project images created by flattening, keyed by their exact resource names.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub flattened_resources: BTreeSet<String>,
     /// The folder each image resource is filed under in the Assets panel ("metal/rust"), by resource name; resources without one list under Textures
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resource_folders: BTreeMap<String, String>,
@@ -675,6 +678,7 @@ impl Project {
             cameras: Vec::new(),
             swatches: Vec::new(),
             resource_sources: BTreeMap::new(),
+            flattened_resources: BTreeSet::new(),
             resource_folders: BTreeMap::new(),
             svg_resources: BTreeMap::new(),
             text_resources: BTreeMap::new(),
@@ -686,6 +690,7 @@ impl Project {
     pub fn forget_resource_records(&mut self, name: &str) {
         self.resource_sources.remove(name);
         self.resource_folders.remove(name);
+        self.flattened_resources.remove(name);
         self.svg_resources.remove(name);
         self.text_resources.remove(name);
         self.forget_tile(name);

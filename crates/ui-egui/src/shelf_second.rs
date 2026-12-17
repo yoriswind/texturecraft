@@ -24,6 +24,7 @@ fn swap_query(ui: &mut crate::state::UiState, query: &mut ShelfQuery) {
     std::mem::swap(&mut ui.shelf_tab, &mut query.tab);
     std::mem::swap(&mut ui.shelf_path, &mut query.path);
     std::mem::swap(&mut ui.shelf_favorites_only, &mut query.favorites_only);
+    std::mem::swap(&mut ui.shelf_flattened_only, &mut query.flattened_only);
 }
 
 /// The Assets panel drawn with `query` in place of the first panel's, under its own id
@@ -75,11 +76,20 @@ fn free_tab_name(app: &TextureCraftApp) -> String {
 /// Opens the first Assets panel's query in a new tab, named after the saved search it is, else its search text
 pub(crate) fn open_current(app: &mut TextureCraftApp) -> Panel {
     let ui = &app.ui;
-    let query = ShelfQuery { filter: ui.shelf_filter.clone(), tab: ui.shelf_tab, path: ui.shelf_path.clone(), favorites_only: ui.shelf_favorites_only };
-    let saved = ui
-        .shelf_saved_searches
-        .iter()
-        .find(|saved| saved.filter == query.filter && saved.tab == query.tab && saved.path == query.path && saved.favorites_only == query.favorites_only);
+    let query = ShelfQuery {
+        filter: ui.shelf_filter.clone(),
+        tab: ui.shelf_tab,
+        path: ui.shelf_path.clone(),
+        favorites_only: ui.shelf_favorites_only,
+        flattened_only: ui.shelf_flattened_only,
+    };
+    let saved = ui.shelf_saved_searches.iter().find(|saved| {
+        saved.filter == query.filter
+            && saved.tab == query.tab
+            && saved.path == query.path
+            && saved.favorites_only == query.favorites_only
+            && saved.flattened_only == query.flattened_only
+    });
     let name = saved.map_or_else(|| query.filter.clone(), |saved| saved.name.clone());
     open(app, &name, query)
 }

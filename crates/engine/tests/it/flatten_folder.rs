@@ -45,6 +45,44 @@ fn largest_difference(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
 }
 
 #[test]
+fn only_generated_resources_keep_flatten_origin_through_history_and_reopen() {
+    let mut s = session();
+    let folder = id(execute(&mut s, "layer.add.group", &Value::Null).unwrap());
+    execute(&mut s, "layer.add.fill", &json!({"color": [0.8, 0.2, 0.1]})).unwrap();
+    execute(&mut s, "layer.flatten", &json!({"layer": folder})).unwrap();
+    let name = s.doc.project.flattened_resources.first().expect("flatten made an image").clone();
+    let identical = s.doc.resources[&name].as_ref().clone();
+
+    s.undo().unwrap();
+    assert!(s.doc.project.flattened_resources.is_empty());
+    assert!(!s.doc.resources.contains_key(&name));
+    s.redo().unwrap();
+    assert!(s.doc.project.flattened_resources.contains(&name));
+
+    let renamed = execute(&mut s, "resource.rename", &json!({"name": name, "to": "Renamed.png"})).unwrap()["name"].as_str().unwrap().to_string();
+    let imported = s.import_resource_bytes(&name, identical.clone()).unwrap();
+    assert_eq!(imported, name);
+    assert!(!s.doc.project.flattened_resources.contains(&imported));
+    assert!(s.doc.project.flattened_resources.contains(&renamed));
+    assert_eq!(s.doc.resources[&renamed], s.doc.resources[&imported]);
+
+    let mut reopened = Session::from_project_bytes(&s.to_project_bytes().unwrap()).unwrap();
+    assert_eq!(reopened.doc.project.flattened_resources, s.doc.project.flattened_resources);
+    execute(&mut reopened, "resource.remove", &json!({"name": renamed})).unwrap();
+    assert!(!reopened.doc.project.flattened_resources.contains(&renamed));
+    reopened.import_resource_bytes(&renamed, identical).unwrap();
+    assert!(execute(&mut reopened, "resource.restore", &Value::Null).is_err());
+    assert!(!reopened.doc.project.flattened_resources.contains(&renamed));
+
+    execute(&mut reopened, "resource.rename", &json!({"name": renamed, "to": "Other import.png"})).unwrap();
+    let restored = execute(&mut reopened, "resource.restore", &Value::Null).unwrap();
+    assert_eq!(restored["name"], renamed);
+    assert_eq!(restored["alreadyBack"], false);
+    assert!(reopened.doc.project.flattened_resources.contains(&renamed));
+    assert!(!reopened.doc.project.flattened_resources.contains("Other import.png"));
+}
+
+#[test]
 fn a_flattened_folder_looks_the_same_as_the_folder_and_undoes_in_one_step() {
     let mut s = session();
     id(execute(&mut s, "layer.add.fill", &json!({"color": [0.0, 0.0, 1.0], "roughness": 0.2, "height": -0.3})).unwrap());

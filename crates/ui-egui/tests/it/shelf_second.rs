@@ -136,7 +136,14 @@ fn a_saved_search_opens_in_a_new_tab_and_renames_in_place() {
     let mut harness = sample_app();
     let ui = &mut harness.state_mut().ui;
     ui.shelf_panes.saved_searches = true;
-    ui.shelf_saved_searches.push(SavedSearch { name: "Rusty".into(), filter: "rust".into(), tab: EVERY_TYPE, path: Vec::new(), favorites_only: false });
+    ui.shelf_saved_searches.push(SavedSearch {
+        name: "Rusty".into(),
+        filter: "rust".into(),
+        tab: EVERY_TYPE,
+        path: Vec::new(),
+        favorites_only: false,
+        flattened_only: false,
+    });
     harness.run_steps(3);
 
     click_in_row_menu(&mut harness, "Rusty", "Open in a new tab");
@@ -160,7 +167,14 @@ fn escape_in_a_saved_search_s_name_field_keeps_the_old_name_while_painting() {
     let ui = &mut harness.state_mut().ui;
     ui.mode = Mode::Painting;
     ui.shelf_panes.saved_searches = true;
-    ui.shelf_saved_searches.push(SavedSearch { name: "Rusty".into(), filter: "rust".into(), tab: EVERY_TYPE, path: Vec::new(), favorites_only: false });
+    ui.shelf_saved_searches.push(SavedSearch {
+        name: "Rusty".into(),
+        filter: "rust".into(),
+        tab: EVERY_TYPE,
+        path: Vec::new(),
+        favorites_only: false,
+        flattened_only: false,
+    });
     harness.run_steps(3);
 
     click_in_row_menu(&mut harness, "Rusty", "Rename");
