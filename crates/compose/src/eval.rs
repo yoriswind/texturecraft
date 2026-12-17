@@ -312,6 +312,10 @@ impl<'a> ChanPlan<'a> {
         }
         field.anchor_stages.iter().rev().find(|(stage, _)| *stage < end).map(|(stage, field)| (*stage, field))
     }
+
+    fn folder_blend(&self) -> BlendMode {
+        if self.blend == BlendMode::Passthrough { BlendMode::Normal } else { self.blend }
+    }
 }
 
 enum Content<'a> {
@@ -4390,7 +4394,7 @@ impl<'a, 'b> Texel<'a, 'b> {
                     if self.folder_anchors(children, *acc) {
                         return true;
                     }
-                    let (mut values, mut child_coverage) = self.folder_prefix(children);
+                    let (values, child_coverage) = self.folder_prefix(children);
                     // Each anchor sees the visible folder prefix over the real
                     // outer stack, including the folder mask and channel opacity.
                     let outer = *acc;
@@ -4398,45 +4402,18 @@ impl<'a, 'b> Texel<'a, 'b> {
                         let mut visible = outer;
                         for c in &node.chans {
                             let ch = c.ch;
-                            let (mut value, mut alpha) = (values[ch], child_coverage[ch]);
-                            let end = cut.unwrap_or(usize::MAX);
-                            let start = c.field_before(end);
-                            let skip = if let Some((stage, pixel)) = start.and_then(|(stage, field)| field.get(self.x, self.y).map(|pixel| (stage, pixel))) {
-                                value = [pixel[0], pixel[1], pixel[2]];
-                                alpha = pixel[3];
-                                stage + 1
-                            } else {
-                                0
-                            };
-                            for effect in c.effects.iter().take(end).skip(skip) {
-                                (value, alpha) = self.content_effect(effect, c, value, alpha);
-                            }
-                            let mode = if c.blend == BlendMode::Passthrough { BlendMode::Normal } else { c.blend };
-                            visible[ch] = mix3(outer[ch], blend_chan(c, mode, outer[ch], value), alpha * c.opacity * mask);
+                            let (value, alpha) = self.folder_channel(c, values[ch], child_coverage[ch], cut.unwrap_or(usize::MAX));
+                            visible[ch] = mix3(outer[ch], blend_chan(c, c.folder_blend(), outer[ch], value), alpha * c.opacity * mask);
                         }
                         self.anchors.push((*anchor, visible, false));
                     }
                     for c in &node.chans {
                         let ch = c.ch;
-                        let start = c.start.and_then(|(stage, field)| field.get(self.x, self.y).map(|pixel| (stage, pixel)));
-                        let skip = if let Some((stage, pixel)) = start {
-                            values[ch] = [pixel[0], pixel[1], pixel[2]];
-                            child_coverage[ch] = pixel[3];
-                            stage + 1
-                        } else {
-                            0
-                        };
-                        for effect in c.effects.iter().skip(skip) {
-                            (values[ch], child_coverage[ch]) = self.content_effect(effect, c, values[ch], child_coverage[ch]);
-                        }
-                        let mode = if c.blend == BlendMode::Passthrough { BlendMode::Normal } else { c.blend };
-                        let blend = blend_chan(c, mode, acc[ch], values[ch]);
-                        let weight = child_coverage[ch] * c.opacity * mask;
-                        acc[ch] = mix3(acc[ch], blend, weight);
-                    }
-                    if let Some(tracked) = coverage.as_deref_mut() {
-                        for c in &node.chans {
-                            tracked[c.ch] += (1.0 - tracked[c.ch]) * child_coverage[c.ch] * c.opacity * mask;
+                        let (value, alpha) = self.folder_channel(c, values[ch], child_coverage[ch], usize::MAX);
+                        let weight = alpha * c.opacity * mask;
+                        acc[ch] = mix3(acc[ch], blend_chan(c, c.folder_blend(), acc[ch], value), weight);
+                        if let Some(tracked) = coverage.as_deref_mut() {
+                            tracked[ch] += (1.0 - tracked[ch]) * alpha * c.opacity * mask;
                         }
                     }
                     continue;
@@ -4517,8 +4494,23 @@ impl<'a, 'b> Texel<'a, 'b> {
         (values, coverage)
     }
 
-    /// Evaluate the private folder prototype with straight values and true coverage.
-    /// The private fixture validates descendants before selecting this path.
+    /// Apply a folder's content effects through an anchor cut or the end of its stack.
+    fn folder_channel(&mut self, plan: &ChanPlan, mut value: [f32; 3], mut alpha: f32, end: usize) -> ([f32; 3], f32) {
+        let start = plan.field_before(end).and_then(|(stage, field)| field.get(self.x, self.y).map(|pixel| (stage, pixel)));
+        let skip = if let Some((stage, pixel)) = start {
+            value = [pixel[0], pixel[1], pixel[2]];
+            alpha = pixel[3];
+            stage + 1
+        } else {
+            0
+        };
+        for effect in plan.effects.iter().take(end).skip(skip) {
+            (value, alpha) = self.content_effect(effect, plan, value, alpha);
+        }
+        (value, alpha)
+    }
+
+    /// Evaluate an authored folder's children with straight values and true coverage.
     fn eval_isolated(&mut self, nodes: &[Node], values: &mut Acc, coverage: &mut [f32; NCH]) {
         for node in nodes {
             // The ordinary visible pass already published child anchors. Sampling
@@ -4530,6 +4522,15 @@ impl<'a, 'b> Texel<'a, 'b> {
                 continue;
             }
             match &node.content {
+                Content::Group(children) if node.private_folder => {
+                    let (inner, inner_coverage) = self.folder_prefix(children);
+                    for c in &node.chans {
+                        let ch = c.ch;
+                        let (value, alpha) = self.folder_channel(c, inner[ch], inner_coverage[ch], usize::MAX);
+                        let weight = alpha * c.opacity * mask;
+                        (values[ch], coverage[ch]) = over(c, c.folder_blend(), values[ch], coverage[ch], value, weight);
+                    }
+                }
                 Content::Group(children) => {
                     let mut inner = *values;
                     let mut inner_coverage = *coverage;
@@ -4961,7 +4962,7 @@ pub fn is_folder_content_effect(kind: &EffectKind) -> bool {
     matches!(kind, EffectKind::Filter(Filter::Blur { .. })) || is_non_spatial_folder_effect(kind)
 }
 
-fn is_non_spatial_folder_effect(kind: &EffectKind) -> bool {
+pub fn is_non_spatial_folder_effect(kind: &EffectKind) -> bool {
     matches!(
         kind,
         EffectKind::Anchor
@@ -4992,8 +4993,8 @@ pub fn validate_authored_folder_contents(project: &Project) -> Result<(), &'stat
     Ok(())
 }
 
-/// Folder content currently requires an owned top-level draw. Reject unsupported
-/// descendants rather than accepting an edit whose effects would be omitted.
+/// Folder content requires owned draws. Nested effects currently use the pointwise path;
+/// spatial fields are built at the top-level folder.
 fn validate_folder_content_scope(project: &Project, ts: usize, folder: LayerId) -> Result<(), &'static str> {
     fn check(project: &Project, id: LayerId, root: bool, depth: usize) -> Result<(), &'static str> {
         if depth > texturecraft_core::project::MAX_DEPTH {
@@ -5045,8 +5046,8 @@ fn validate_folder_content_scope(project: &Project, ts: usize, folder: LayerId) 
         if !layer.visible {
             return Ok(());
         }
-        if layer.is_group() && layer.content_effects.iter().any(|e| e.visible) {
-            return Err("nested private folder effects unsupported");
+        if layer.is_group() && !layer.authored_folder_content && layer.content_effects.iter().any(|e| e.visible) {
+            return Err("inactive legacy effects on a nested folder");
         }
         // A layer's mask is evaluated before its content and children.
         // Keep reads limited to anchors from earlier layers.
@@ -5060,21 +5061,31 @@ fn validate_folder_content_scope(project: &Project, ts: usize, folder: LayerId) 
             }
         }
         let mask_effects = layer.mask.iter().filter(|m| m.enabled).flat_map(|m| &m.effects);
-        for effect in mask_effects.chain(&layer.content_effects).filter(|e| e.visible) {
-            if matches!(effect.kind, EffectKind::Anchor) {
-                available.insert(effect.id);
-            }
-        }
+        available.extend(mask_effects.filter(|e| e.visible && matches!(e.kind, EffectKind::Anchor)).map(|e| e.id));
         for child in layer.children() {
             visit(project, channels, *child, depth + 1, available)?;
         }
+        // A folder content anchor sees its composed children; a mask anchor is recorded before them.
+        available.extend(layer.content_effects.iter().filter(|e| e.visible && matches!(e.kind, EffectKind::Anchor)).map(|e| e.id));
         Ok(())
     }
 
     let set = project.texture_sets.get(ts).ok_or("missing texture set")?;
     let layer = project.layers.get(&folder).ok_or("missing folder")?;
-    if !set.stack.contains(&folder) || project.layers.values().any(|candidate| candidate.instance_source() == Some(folder)) {
-        return Err("authored folder effects require a top-level folder with no instances");
+    let (_, parent, _) = project.locate(folder).filter(|(owner, _, _)| *owner == ts).ok_or("missing folder placement")?;
+    if parent.is_some() && layer.content_effects.iter().filter(|e| e.visible).any(|e| !is_non_spatial_folder_effect(&e.kind)) {
+        return Err("nested folder content effects must be non-spatial");
+    }
+    let mut lineage = std::collections::BTreeSet::from([folder]);
+    let mut ancestor = parent;
+    while let Some(id) = ancestor {
+        if !lineage.insert(id) {
+            return Err("cyclic folder placement");
+        }
+        ancestor = project.locate(id).ok_or("missing ancestor placement")?.1;
+    }
+    if project.layers.values().any(|candidate| candidate.instance_source().is_some_and(|source| lineage.contains(&source))) {
+        return Err("authored folder effects require a folder and ancestors with no instances");
     }
     check(project, folder, true, 0)?;
     let channels = set.channel_list();
@@ -7996,6 +8007,100 @@ soft {soft:?}"
             let actual = out.value(Channel::BaseColor, point.0, point.1);
             assert!(actual.into_iter().all(|component| (component - expected).abs() < 0.006), "{point:?}: {actual:?}, expected {expected}");
         }
+    }
+
+    fn half_mask(project: &mut Project) -> Mask {
+        let mut mask = Mask::new(MaskBackground::Black);
+        mask.effects.push(Effect::new(
+            project.alloc_id(),
+            EffectKind::Fill { source: Source::Uniform([0.5; 3]), projection: Projection::default(), sampling: Default::default() },
+        ));
+        mask
+    }
+
+    #[test]
+    fn nested_folder_filters_apply_before_each_folder_mask() {
+        let mut f = fixture();
+        fill_layer(&mut f.project, [0.1; 3], 0.4);
+
+        let channels = [Channel::Roughness];
+        let outer = f.project.alloc_id();
+        let inner = f.project.alloc_id();
+        for (id, parent, filter) in [(outer, None, Filter::ContrastLuminosity { contrast: 0.0, luminosity: 0.1 }), (inner, Some(outer), Filter::Invert)] {
+            let mut folder = Layer::new(id, "Folder", LayerKind::folder(), &channels);
+            folder.authored_folder_content = true;
+            folder.mask = Some(half_mask(&mut f.project));
+            folder.content_effects.push(Effect::new(f.project.alloc_id(), EffectKind::Filter(filter)));
+            f.project.insert_layer(0, folder, parent, parent.is_some()).unwrap();
+        }
+        let mut fill = Fill::default();
+        fill.sources.insert(Channel::Roughness, Source::Uniform([0.2; 3]));
+        let layer = Layer::new(f.project.alloc_id(), "Child", LayerKind::Fill(fill), &channels);
+        f.project.insert_layer(0, layer, Some(inner), true).unwrap();
+        let roughness = |f: &Fixture| run(f, None).value(Channel::Roughness, 16, 16)[0];
+
+        validate_authored_folder_contents(&f.project).unwrap();
+        let both = roughness(&f);
+        assert!((both - 0.525).abs() < 0.002, "both filters, quarter coverage: {both}");
+
+        let outer = f.project.layer_mut(outer).unwrap();
+        outer.content_effects.clear();
+        outer.authored_folder_content = false;
+        validate_authored_folder_contents(&f.project).unwrap();
+        let inner_only = roughness(&f);
+        assert!((inner_only - 0.5).abs() < 0.002, "inner filter through an ordinary masked folder: {inner_only}");
+
+        f.project.layer_mut(inner).unwrap().visible = false;
+        let hidden = roughness(&f);
+        assert!((hidden - 0.4).abs() < 0.002, "hidden child leaves the backdrop: {hidden}");
+    }
+
+    #[test]
+    fn nested_folder_anchors_capture_both_visible_cuts_before_the_parent_mask() {
+        let mut f = fixture();
+        fill_layer(&mut f.project, [0.1; 3], 0.4);
+
+        let channels = [Channel::Roughness, Channel::Metallic, Channel::BaseColor];
+        let outer = f.project.alloc_id();
+        let mut folder = Layer::new(outer, "Outer", LayerKind::folder(), &channels);
+        folder.authored_folder_content = true;
+        folder.mask = Some(half_mask(&mut f.project));
+        folder.content_effects.push(Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::InvertOff)));
+        f.project.insert_layer(0, folder, None, false).unwrap();
+
+        let inner = f.project.alloc_id();
+        let before = f.project.alloc_id();
+        let after = f.project.alloc_id();
+        let mut folder = Layer::new(inner, "Inner", LayerKind::folder(), &[Channel::Roughness]);
+        folder.authored_folder_content = true;
+        folder.mask = Some(half_mask(&mut f.project));
+        folder.content_effects = vec![
+            Effect::new(before, EffectKind::Anchor),
+            Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Invert)),
+            Effect::new(after, EffectKind::Anchor),
+        ];
+        f.project.insert_layer(0, folder, Some(outer), true).unwrap();
+
+        let mut fill = Fill::default();
+        fill.sources.insert(Channel::Roughness, Source::Uniform([0.2; 3]));
+        let layer = Layer::new(f.project.alloc_id(), "Child", LayerKind::Fill(fill), &[Channel::Roughness]);
+        f.project.insert_layer(0, layer, Some(inner), true).unwrap();
+
+        let mut fill = Fill::default();
+        fill.sources.insert(Channel::Metallic, Source::Anchor { anchor: before, channel: Channel::Roughness, ramp: Vec::new() });
+        fill.sources.insert(Channel::BaseColor, Source::Anchor { anchor: after, channel: Channel::Roughness, ramp: Vec::new() });
+        let reader = Layer::new(f.project.alloc_id(), "Reader", LayerKind::Fill(fill), &[Channel::Metallic, Channel::BaseColor]);
+        f.project.insert_layer(0, reader, Some(outer), true).unwrap();
+        validate_authored_folder_contents(&f.project).unwrap();
+
+        let out = run(&f, None);
+        for (channel, expected) in [(Channel::Metallic, 0.15), (Channel::BaseColor, 0.35)] {
+            let actual = out.value(channel, 16, 16);
+            assert!(actual.into_iter().all(|value| (value - expected).abs() < 0.002), "{channel:?} cut: {actual:?}");
+        }
+
+        f.project.move_layer(inner, 1).unwrap();
+        assert_eq!(validate_authored_folder_contents(&f.project), Err("unsupported child anchor source"));
     }
 
     #[test]

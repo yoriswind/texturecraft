@@ -88,6 +88,31 @@ fn authored_folder_uses_normal_cpu_evaluation_but_refuses_the_current_archive() 
 }
 
 #[test]
+fn nested_folder_content_accepts_pointwise_effects_and_rolls_back_a_spatial_edit() {
+    let mut s = session();
+    let outer = LayerId(id(execute(&mut s, "layer.add.group", &Value::Null).unwrap(), "layer"));
+    let inner = LayerId(id(execute(&mut s, "layer.add.group", &Value::Null).unwrap(), "layer"));
+    assert_eq!(s.doc.project.locate(inner).unwrap().1, Some(outer));
+    execute(&mut s, "layer.add.fill", &json!({"roughness": 0.2})).unwrap();
+
+    let invert = json!({"layer": inner.0, "target": "content", "filter": "invert"});
+    let effect = LayerId(id(execute(&mut s, "effect.add.filter", &invert).unwrap(), "effect"));
+    assert_eq!(s.target, StackTarget::Effect(effect));
+    assert!(close(center(&mut s, Channel::Roughness), [0.8; 3]));
+
+    let history = s.history_labels();
+    let selected = s.selected_layer();
+    let blur = json!({"layer": inner.0, "target": "content", "filter": "blur", "radius": 2.0});
+    let error = execute(&mut s, "effect.add.filter", &blur).unwrap_err();
+    assert!(error.to_string().contains("nested folder content effects must be non-spatial"));
+    assert_eq!(s.doc.project.layer(inner).unwrap().content_effects.len(), 1);
+    assert_eq!(s.target, StackTarget::Effect(effect));
+    assert_eq!(s.selected_layer(), selected);
+    assert_eq!(s.history_labels(), history);
+    assert!(close(center(&mut s, Channel::Roughness), [0.8; 3]));
+}
+
+#[test]
 fn folder_effect_paste_uses_the_compositor_scope_and_rolls_back_as_one_edit() {
     let mut s = session();
     let source = id(execute(&mut s, "layer.add.fill", &json!({"roughness": 0.4})).unwrap(), "layer");
