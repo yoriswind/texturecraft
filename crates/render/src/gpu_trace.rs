@@ -35,6 +35,7 @@ pub struct MaterialBallDiagnostic {
     pub means: [[f32; 4]; 3],
     pub counts: [[[u32; 3]; 4]; 3],
     pub selected: [[u32; 4]; 3],
+    pub temporal: Option<[[[u32; 4]; 2]; 2]>,
 }
 
 /// Depth of the shader's BVH traversal stack (`STACK` in trace.wgsl).
@@ -168,6 +169,8 @@ pub struct GpuTracer {
     acc: Option<Accum>,
     /// Keep the preceding size so motion/full-resolution switches can reuse allocations.
     spare_acc: Option<Accum>,
+    #[cfg(feature = "test-support")]
+    diagnostic_snapshots: Option<[wgpu::Buffer; 2]>,
     /// How many sets of accumulation buffers were allocated (for tests).
     #[cfg(test)]
     acc_allocations: u32,
@@ -327,6 +330,26 @@ fn bits(v: Vec3, w: u32) -> [u32; 4] {
 }
 
 impl GpuTracer {
+    #[cfg(feature = "test-support")]
+    fn capture_material_ball(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) -> Option<wgpu::Buffer> {
+        let acc = self.acc.as_ref()?;
+        if (acc.width, acc.height) != (64, 48) {
+            return None;
+        }
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("material-ball temporal block"),
+            size: 2 * 64 * 16,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        for (slot, source) in [1, 2].into_iter().enumerate() {
+            for row in 0..8u64 {
+                encoder.copy_buffer_to_buffer(&acc.acc[source], ((16 + row) * 64 + 32) * 16, &staging, (slot as u64 * 64 + row * 8) * 16, 8 * 16);
+            }
+        }
+        Some(staging)
+    }
+
     /// Read the fixed material-ball block from the retained trace accumulators.
     #[cfg(feature = "test-support")]
     pub fn diagnostic_material_ball_block(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<MaterialBallDiagnostic> {
@@ -381,7 +404,20 @@ impl GpuTracer {
                 }
             }
         }
-        Some(MaterialBallDiagnostic { means, counts, selected })
+        let temporal = self.diagnostic_snapshots.as_ref().and_then(|snapshots| {
+            let mut bits = [[[0; 4]; 2]; 2];
+            for (stage, staging) in snapshots.iter().enumerate() {
+                let (sender, receiver) = std::sync::mpsc::channel();
+                staging.slice(..).map_async(wgpu::MapMode::Read, move |result| drop(sender.send(result)));
+                device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).ok()?;
+                receiver.recv().ok()?.ok()?;
+                let mapped = staging.slice(..).get_mapped_range().ok()?;
+                let pixels: &[[u32; 4]] = bytemuck::cast_slice(&mapped);
+                bits[stage] = [pixels[36], pixels[64 + 36]];
+            }
+            Some(bits)
+        });
+        Some(MaterialBallDiagnostic { means, counts, selected, temporal })
     }
 
     /// Whether `device` can run the tracer (compute shaders and enough bindings: not WebGL2).
@@ -486,6 +522,8 @@ impl GpuTracer {
             materials: None,
             acc: None,
             spare_acc: None,
+            #[cfg(feature = "test-support")]
+            diagnostic_snapshots: None,
             #[cfg(test)]
             acc_allocations: 0,
             scene: None,
@@ -968,18 +1006,31 @@ impl GpuTracer {
         let mut enc = encoder();
         self.sync_materials(device, queue, &mut enc, renderer)?;
         self.reset(device, &mut enc, size[0], size[1])?;
+        #[cfg(feature = "test-support")]
+        let initial = self.capture_material_ball(device, &mut enc);
         queue.submit([enc.finish()]);
         let (w, h) = self.acc.as_ref().map_or((1, 1), |a| (a.width, a.height));
 
         // Keep full-resolution dispatches short
         let chunk = (16_000_000 / (w * h).max(1)).clamp(1, 16);
+        #[cfg(feature = "test-support")]
+        let mut first = None;
         while self.samples < samples {
             let mut enc = encoder();
             if !self.pass(device, queue, &mut enc, cam, settings, chunk.min(samples - self.samples)) {
                 return Err("GPU path tracing: the scene is incomplete".into());
             }
 
+            #[cfg(feature = "test-support")]
+            if self.samples == chunk.min(samples) {
+                first = self.capture_material_ball(device, &mut enc);
+            }
             queue.submit([enc.finish()]);
+        }
+
+        #[cfg(feature = "test-support")]
+        {
+            self.diagnostic_snapshots = initial.zip(first).map(|(initial, first)| [initial, first]);
         }
 
         let out = Self::output_texture(device, w, h);
