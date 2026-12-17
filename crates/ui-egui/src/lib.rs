@@ -454,9 +454,9 @@ pub struct TextureCraftApp {
     /// When the next autosave is due (seconds of app time; desktop only).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     next_autosave: f64,
-    /// Stable autosave names for the unsaved project, before and after the filter blend format change
+    /// Stable autosave names for the unsaved project, one per reader range.
     #[cfg(not(target_arch = "wasm32"))]
-    unsaved_autosave_files: [Option<(u64, String)>; 2],
+    unsaved_autosave_files: [Option<(u64, String)>; autosave_name::FORMAT_SLOTS],
     /// The dialog opening that owns the Project name widget's undo state.
     #[cfg(not(target_arch = "wasm32"))]
     project_name_editor_opening: Option<u64>,
@@ -471,9 +471,9 @@ pub struct TextureCraftApp {
     /// This run's marker in the autosave folder
     #[cfg(not(target_arch = "wasm32"))]
     session_marker: Option<texturecraft_engine::session_marker::SessionMarker>,
-    /// Hold each saved project's copy names across undo and redo at the format boundary
+    /// Hold each saved project's copy names across undo and redo at format boundaries.
     #[cfg(not(target_arch = "wasm32"))]
-    autosave_claims: [Option<autosave_claim::AutosaveClaim>; 2],
+    autosave_claims: [Option<autosave_claim::AutosaveClaim>; autosave_name::FORMAT_SLOTS],
     /// What interrupted runs left to recover
     #[cfg(not(target_arch = "wasm32"))]
     autosave_recovery: Option<autosave_recovery::AutosaveRecovery>,
@@ -673,7 +673,7 @@ impl TextureCraftApp {
             last_time: 0.0,
             next_autosave,
             #[cfg(not(target_arch = "wasm32"))]
-            unsaved_autosave_files: [None, None],
+            unsaved_autosave_files: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             project_name_editor_opening: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -685,7 +685,7 @@ impl TextureCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             session_marker: None,
             #[cfg(not(target_arch = "wasm32"))]
-            autosave_claims: [None, None],
+            autosave_claims: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             autosave_recovery: None,
             #[cfg(not(target_arch = "wasm32"))]

@@ -141,6 +141,27 @@ fn legacy_filter_modes_keep_the_old_picture_and_new_blends_round_trip() {
 }
 
 #[test]
+fn a_physical_size_on_a_content_fill_preserves_the_authored_archive_floor() {
+    use texturecraft_core::project::PHYSICAL_FILL_SIZE_VERSION;
+
+    let Sample { mut pf, paint } = sample();
+    let original_version = pf.project.format_version;
+    assert_eq!(pf.project.save_format_version(), original_version);
+
+    let size = [28.0, 43.0];
+    let effect = Effect::new(pf.project.alloc_id(), EffectKind::Material(Fill { physical_size_cm: Some(size), ..Fill::default() }));
+    pf.project.layer_mut(paint).unwrap().content_effects.push(effect);
+
+    let mut reopened = load_project_bytes(&save_project_bytes(&pf).unwrap()).unwrap();
+    assert!(!reopened.project.physical_materials);
+    assert_eq!(reopened.project.format_version, PHYSICAL_FILL_SIZE_VERSION);
+    let layer = reopened.project.layer_mut(paint).unwrap();
+    assert!(matches!(&layer.content_effects[0].kind, EffectKind::Material(fill) if fill.physical_size_cm == Some(size)));
+    layer.content_effects.clear();
+    assert_eq!(reopened.project.save_format_version(), PHYSICAL_FILL_SIZE_VERSION);
+}
+
+#[test]
 fn legacy_bakes_load_as_is_without_layout_conversion() {
     let mut sample = sample();
     sample.pf.project.format_version = 1;

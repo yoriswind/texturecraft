@@ -205,9 +205,9 @@ mod tests {
         std::fs::read_dir(folder).unwrap().flatten().filter(|entry| entry.path().extension().is_some_and(|extension| extension == "tcraft")).count()
     }
 
-    fn check_autosave_filter_blends(saved: bool) {
+    fn check_autosave_format_checkpoints(saved: bool) {
         use serde_json::json;
-        use texturecraft_engine::core::project::FILTER_BLEND_VERSION;
+        use texturecraft_engine::core::project::{FILTER_BLEND_VERSION, PHYSICAL_FILL_SIZE_VERSION};
         use texturecraft_engine::formats::load_project;
 
         let folder = tempfile::tempdir().unwrap();
@@ -233,27 +233,43 @@ mod tests {
         assert_ne!(earlier, current);
         assert_eq!(std::fs::read(&earlier).unwrap(), checkpoint);
         assert!(load_project(&earlier).unwrap().project.format_version < FILTER_BLEND_VERSION);
-        assert!(load_project(&current).unwrap().project.format_version >= FILTER_BLEND_VERSION);
+        assert_eq!(load_project(&current).unwrap().project.format_version, FILTER_BLEND_VERSION);
+        let filter_checkpoint = std::fs::read(&current).unwrap();
+
+        app.run("project.settings", json!({"physicalMaterials": true})).unwrap();
+        let sized = save(&mut app);
+        assert_ne!(sized, earlier);
+        assert_ne!(sized, current);
+        assert_eq!(std::fs::read(&earlier).unwrap(), checkpoint);
+        assert_eq!(std::fs::read(&current).unwrap(), filter_checkpoint);
+        let reloaded = load_project(&sized).unwrap().project;
+        assert_eq!(reloaded.format_version, PHYSICAL_FILL_SIZE_VERSION);
+        assert!(reloaded.physical_materials);
+
         let run = app.session_marker.as_ref().unwrap().id();
         let copies = texturecraft_engine::autosave_cmds::recovery_copies(&autosave, &[run].into()).unwrap();
-        assert_eq!(copies.len(), 2);
+        assert_eq!(copies.len(), 3);
         assert!(copies.iter().all(|copy| copy.saved_project == app.session.path));
 
+        app.session.undo().unwrap();
+        assert_eq!(save(&mut app), current);
         app.session.undo().unwrap();
         assert_eq!(save(&mut app), earlier);
         app.session.redo().unwrap();
         assert_eq!(save(&mut app), current);
-        assert_eq!(saved_projects(&autosave), 2);
+        app.session.redo().unwrap();
+        assert_eq!(save(&mut app), sized);
+        assert_eq!(saved_projects(&autosave), 3);
     }
 
     #[test]
-    fn autosave_filter_blends_keep_the_unsaved_projects_earlier_checkpoint() {
-        check_autosave_filter_blends(false);
+    fn unsaved_recovery_preserves_checkpoints_across_filter_and_sizing_changes() {
+        check_autosave_format_checkpoints(false);
     }
 
     #[test]
-    fn autosave_filter_blends_keep_the_saved_projects_earlier_checkpoint() {
-        check_autosave_filter_blends(true);
+    fn saved_recovery_preserves_checkpoints_across_filter_and_sizing_changes() {
+        check_autosave_format_checkpoints(true);
     }
 
     #[test]

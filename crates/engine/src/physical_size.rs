@@ -214,6 +214,7 @@ mod tests {
         let bytes = texturecraft_formats::save_project_bytes(&s.project_file()).unwrap();
         let reopened = Session::from_project_bytes(&bytes).unwrap();
         assert!(reopened.doc.project.physical_materials);
+        assert_eq!(reopened.doc.project.format_version, texturecraft_core::project::PHYSICAL_FILL_SIZE_VERSION);
         let fill = fill_ref(&reopened, target).unwrap();
         assert_eq!(fill.physical_size_cm, Some([25.0, 50.0]));
         assert_eq!(fill.projection, custom);
@@ -221,6 +222,9 @@ mod tests {
         // Smart materials use the same archive format. An explicit override travels with
         // the fill and uses the destination mesh, while the project preference stays local.
         let material = reopened.smart_material_bytes(texturecraft_core::LayerId(id), "Sized material").unwrap();
+        let archived = texturecraft_formats::load_project_bytes(&material).unwrap();
+        assert_eq!(archived.project.format_version, texturecraft_core::project::PHYSICAL_FILL_SIZE_VERSION);
+        assert!(!archived.project.physical_materials);
         let mut destination = Session::new_project("other", primitives::builtin("sphere").unwrap(), "builtin:sphere", None, 128).unwrap();
         let imported = FillTarget::Layer(destination.add_smart_material_bytes(&material).unwrap());
         assert!(!destination.doc.project.physical_materials);
