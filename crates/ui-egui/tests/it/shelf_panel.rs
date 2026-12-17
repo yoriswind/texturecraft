@@ -120,8 +120,7 @@ fn flattened_layers_search_shows_generated_images_and_excludes_identical_imports
     button(&harness, "Reset query").click();
     harness.run_steps(3);
     assert!(!harness.state().ui.shelf_flattened_only);
-    harness.state_mut().ui.shelf_path = vec!["project".into(), "Textures".into()];
-    harness.state_mut().ui.shelf_filter = "Imported copy".into();
+    harness.state_mut().ui.shelf_filter = imported.clone();
     harness.run_steps(3);
     assert!(harness.query_by_label(&imported).is_some());
 }
