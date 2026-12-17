@@ -260,29 +260,19 @@ fn mirrored_dabs(
     session: &Session,
     texture_set: usize,
     paths: &[Vec<Vec2>],
-    radius: f32,
-    spacing: f32,
-    flow: f32,
-    hardness: f32,
-    angle: f32,
+    settings: &texturecraft_paint::BrushSettings,
     dabs_only: bool,
 ) -> Vec<texturecraft_paint::UvStamp> {
     let Some(set) = session.doc.project.texture_sets.get(texture_set) else { return Vec::new() };
     let Some(cache) = session.caches.get(texture_set) else { return Vec::new() };
     let (low, high) = session.mesh.bounds();
-    let brush = session.tool.brush.sanitized();
-    let Some(mirror) = crate::uv_symmetry::UvMirror::new(&brush.symmetry, (low + high) * 0.5, &session.mesh, &session.bvh, &cache.gbuf, set.material) else {
+    let Some(mirror) = crate::uv_symmetry::UvMirror::new(&settings.symmetry, (low + high) * 0.5, &session.mesh, &session.bvh, &cache.gbuf, set.material) else {
         return Vec::new();
     };
     let layout = set.block_scales();
-    let mut settings = brush;
-    settings.size = radius * 0.5;
-    settings.size_pressure = false;
-    settings.spacing = spacing * 0.5;
-    settings.flow = flow;
-    settings.hardness = hardness;
-    settings.angle = angle.to_degrees();
-    settings.follow_path = false;
+    let radius = settings.uv_stamp_radius(1.0);
+    let flow = settings.flow;
+    let hardness = settings.hardness;
     let (_, columns, scales) = layout.layout();
     let height_over_width = if scales.is_empty() { 1.0 } else { (scales.len() as u32 / columns) as f32 / columns as f32 };
     let mut copies = Vec::new();
@@ -303,7 +293,7 @@ fn mirrored_dabs(
             if dabs_only {
                 add(texturecraft_paint::UvStamp { center: view, radius, angle: settings.angle, flow, hardness, seed: 0, source: None, clip: None });
             } else {
-                let _ = progress.sample(&settings, view, 1.0, height_over_width, |batch| {
+                let _ = progress.sample(settings, view, 1.0, height_over_width, |batch| {
                     for &stamp in batch.iter() {
                         last = Some(stamp.center);
                         add(stamp);
@@ -383,7 +373,15 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
     let set = session.doc.project.texture_set(texture_set)?;
     let layout = set.block_scales();
     let copies = if boolp(parameters, "symmetry") == Some(true) {
-        mirrored_dabs(session, texture_set, &paths, radius, spacing, strength, hardness, angle, dabs_only)
+        let mut settings = session.tool.brush.sanitized();
+        settings.size = radius * 0.5;
+        settings.size_pressure = false;
+        settings.spacing = spacing * 0.5;
+        settings.flow = strength;
+        settings.hardness = hardness;
+        settings.angle = angle.to_degrees();
+        settings.follow_path = false;
+        mirrored_dabs(session, texture_set, &paths, &settings, dabs_only)
     } else {
         Vec::new()
     };

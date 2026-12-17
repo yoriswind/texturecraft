@@ -369,7 +369,7 @@ fn per_map_ray_settings_round_trip() {
     }
 }
 
-/// A 4Ã—4 PNG with quadrant alpha values 255, 128, 64 and 32
+/// A 4×4 PNG with quadrant alpha values 255, 128, 64 and 32
 fn quadrants_png() -> Vec<u8> {
     let quadrants = [[255, 0, 0, 255], [0, 255, 0, 128], [0, 0, 255, 64], [128, 128, 128, 32]];
     let image = image::RgbaImage::from_fn(4, 4, |x, y| image::Rgba(quadrants[(y / 2 * 2 + x / 2) as usize]));
