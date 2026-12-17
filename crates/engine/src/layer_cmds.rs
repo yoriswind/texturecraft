@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 use texturecraft_core::{
-    Backface, BlendMode, Channel, ChannelBlend, ChannelKind, Decal, EffectKind, Fill, FillSymmetry, Filtering, ImageInput, Layer, LayerId, LayerKind,
+    Backface, BlendMode, Channel, ChannelBlend, ChannelKind, Decal, Effect, EffectKind, Fill, FillSymmetry, Filtering, ImageInput, Layer, LayerId, LayerKind,
     NormalFormat, Procedural, ProceduralKind, Project, Projection, Projector, Sampling, ScaleMode, ShapeCrop, Source, SymmetryKind, UvTransform, UvWrap,
 };
 use texturecraft_paint::alphas::{self, LibraryAlpha};
@@ -51,6 +51,15 @@ pub fn specs() -> Vec<CommandSpec> {
             add_fill
         ),
         cmd!("layer.add.group", "Add folder", ["Layers"], None, "{name?}", always, add_group),
+        cmd!(
+            "layer.add.adjustment",
+            "Add adjustment",
+            [],
+            None,
+            "{ts, filter, above?: sibling id, parent?: folder id} — insert above a sibling, inside a folder, or at the set's top",
+            always,
+            add_adjustment
+        ),
         cmd!(
             "layer.remove",
             "Remove layer(s)",
@@ -206,6 +215,49 @@ fn add_fill(s: &mut Session, p: &Value) -> Result<Value> {
         insert_selected(s, Layer::new(id, name, LayerKind::Fill(fill), &channels_of(s)))
     })?;
     Ok(json!({ "layer": id.0 }))
+}
+
+fn add_adjustment(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "layer.add.adjustment";
+    let id_param =
+        |key: &str| -> Result<Option<u64>> { p.get(key).map(|value| value.as_u64().ok_or_else(|| bad(CMD, format!("`{key}` must be an id")))).transpose() };
+    let ts = usize::try_from(id_param("ts")?.ok_or_else(|| bad(CMD, "`ts` is required"))?).map_err(|_| bad(CMD, "invalid texture set"))?;
+    let channels = s.doc.project.texture_set(ts)?.channel_list();
+    let above = id_param("above")?.map(LayerId);
+    let parent = id_param("parent")?.map(LayerId);
+    if above.is_some() && parent.is_some() {
+        return Err(bad(CMD, "choose either a sibling or a parent"));
+    }
+    if let Some(target) = above.or(parent) {
+        if s.doc.project.locate(target).is_none_or(|(set, _, _)| set != ts) {
+            return Err(bad(CMD, "the insertion target is missing or belongs to another texture set"));
+        }
+        if parent.is_some() && !s.doc.project.layer(target)?.is_group() {
+            return Err(bad(CMD, "the parent must be a folder"));
+        }
+    }
+    let filter = strp(p, "filter").ok_or_else(|| bad(CMD, "`filter` is required"))?;
+    let kind = crate::filter_lib::build_for(CMD, filter, p)?;
+    if !kind.supports_adjustment() {
+        return Err(bad(CMD, "this filter is not supported on adjustment layers"));
+    }
+    let layer = s.edit("Add adjustment", |s| {
+        let id = s.doc.project.alloc_id();
+        let effect = s.doc.project.alloc_id();
+        let name = s.doc.project.next_layer_name(ts, "Adjustment");
+        let mut layer = Layer::new(id, name, LayerKind::Adjustment, &channels);
+        for channel in layer.channels.values_mut() {
+            channel.mode = BlendMode::Passthrough;
+        }
+        layer.content_effects.push(Effect::new(effect, kind));
+        layer.validate_adjustment()?;
+        s.doc.project.insert_layer(ts, layer, above.or(parent), parent.is_some())?;
+        s.active_set = ts;
+        s.select_one(ts, id);
+        s.target = StackTarget::Content;
+        Ok(id)
+    })?;
+    Ok(json!({"layer": layer.0}))
 }
 
 fn add_group(s: &mut Session, p: &Value) -> Result<Value> {

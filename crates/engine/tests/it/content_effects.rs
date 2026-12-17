@@ -30,6 +30,43 @@ fn id(reply: Value, key: &str) -> u64 {
 }
 
 #[test]
+fn adjustment_insertion_filters_only_the_lower_stack_in_one_edit() {
+    let mut s = session();
+    let red = id(execute(&mut s, "layer.add.fill", &json!({"color": [1.0, 0.0, 0.0]})).unwrap(), "layer");
+    let top = id(execute(&mut s, "layer.add.adjustment", &json!({"ts": 0, "filter": "invert"})).unwrap(), "layer");
+    assert!(close(center(&mut s, Channel::BaseColor), [0.0, 1.0, 1.0]));
+    s.undo().unwrap();
+    assert!(s.doc.project.layer(LayerId(top)).is_err());
+    assert!(close(center(&mut s, Channel::BaseColor), [1.0, 0.0, 0.0]));
+
+    let blue = id(execute(&mut s, "layer.add.fill", &json!({"color": [0.0, 0.0, 1.0]})).unwrap(), "layer");
+    let middle = id(execute(&mut s, "layer.add.adjustment", &json!({"ts": 0, "filter": "invert", "above": red})).unwrap(), "layer");
+    assert!(close(center(&mut s, Channel::BaseColor), [0.0, 0.0, 1.0]), "the upper fill remains unchanged");
+    execute(&mut s, "layer.visible", &json!({"layer": blue, "visible": false})).unwrap();
+    assert!(close(center(&mut s, Channel::BaseColor), [0.0, 1.0, 1.0]), "the lower fill was inverted");
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert!(s.doc.project.layer(LayerId(middle)).is_err());
+    assert!(close(center(&mut s, Channel::BaseColor), [0.0, 0.0, 1.0]));
+
+    let count = s.doc.project.layers.len();
+    let history = s.history_labels().len();
+    s.doc.project.texture_sets.push(texturecraft_engine::core::TextureSet::new("Other", 1, 256));
+    for params in [
+        json!({"ts": 0, "filter": "unknown"}),
+        json!({"ts": 0, "filter": "blurDirectional"}),
+        json!({"ts": 0, "filter": "invert", "above": middle}),
+        json!({"ts": 0, "filter": "invert", "parent": red}),
+        json!({"ts": 1, "filter": "invert", "above": red}),
+        json!({"filter": "invert"}),
+    ] {
+        assert!(execute(&mut s, "layer.add.adjustment", &params).is_err());
+        assert_eq!(s.doc.project.layers.len(), count);
+        assert_eq!(s.history_labels().len(), history);
+    }
+}
+
+#[test]
 fn content_effects_commands_inspect_and_round_trip() {
     let mut s = session();
     let layer = id(execute(&mut s, "layer.add.fill", &json!({"color": [1.0, 0.0, 0.0], "roughness": 0.2})).unwrap(), "layer");
