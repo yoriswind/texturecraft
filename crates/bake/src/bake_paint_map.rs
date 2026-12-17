@@ -24,14 +24,14 @@ pub struct BakePaintMap {
     cage_inverted: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum CageBlend {
     Add,
     Normal,
     Lighten,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct CageBrush {
     /// Zero keeps the unpainted frontal distance, while positive values increase it.
     pub strength: f32,
@@ -165,6 +165,20 @@ impl BakePaintMap {
         layout: &texturecraft_core::BlockScales,
         tip: Option<BakeTip<'_>>,
     ) -> Result<(), BakeError> {
+        self.paint_cage_samples_with_boundary(points, brush, size, layout, tip, false)
+    }
+
+    /// Paint a path whose first sample may already have been stamped by the previous segment.
+    /// Explicit dab lists always retain every supplied sample.
+    pub fn paint_cage_samples_with_boundary(
+        &mut self,
+        points: &[Vec2],
+        brush: CageBrush,
+        size: [u32; 2],
+        layout: &texturecraft_core::BlockScales,
+        tip: Option<BakeTip<'_>>,
+        skip_first: bool,
+    ) -> Result<(), BakeError> {
         let CageBrush { strength, radius, hardness, flow, spacing, dabs_only, blend } = brush;
         if ![strength, radius, hardness, flow, spacing].into_iter().all(f32::is_finite)
             || radius <= 0.0
@@ -186,7 +200,7 @@ impl BakePaintMap {
         let strength = strength.clamp(-1.0, 1.0);
         let flow = flow.clamp(0.0, 1.0);
         let hardness = hardness.clamp(0.0, MAX_HARDNESS);
-        Self::rasterize_stroke(size, points, [radius, hardness], (!dabs_only).then_some(spacing), layout, tip, |index, falloff| {
+        Self::rasterize_stroke(size, points, [radius, hardness], ((!dabs_only).then_some(spacing), skip_first), layout, tip, |index, falloff| {
             let weight = falloff * flow;
             if weight == 0.0 {
                 return;
@@ -358,7 +372,7 @@ impl BakePaintMap {
         self.validate()?;
         let (value, hardness, strength) = (value.clamp(0.0, 1.0), hardness.clamp(0.0, MAX_HARDNESS), strength.clamp(0.0, 1.0));
         let size = [self.width as usize, self.height as usize];
-        Self::rasterize_stroke(size, points, [radius, hardness], spacing, layout, tip, |index, falloff| {
+        Self::rasterize_stroke(size, points, [radius, hardness], (spacing, false), layout, tip, |index, falloff| {
             if let Some(texel) = self.values.get_mut(index) {
                 *texel += (value - *texel) * falloff * strength;
             }
@@ -370,7 +384,7 @@ impl BakePaintMap {
         size: [usize; 2],
         points: &[Vec2],
         [radius, hardness]: [f32; 2],
-        spacing: Option<f32>,
+        (spacing, skip_first): (Option<f32>, bool),
         layout: &texturecraft_core::BlockScales,
         tip: Option<BakeTip<'_>>,
         mut visit: impl FnMut(usize, f32),
@@ -454,7 +468,8 @@ impl BakePaintMap {
                         dab((start + (end - start) * (k as f64 / count as f64)).as_vec2());
                     }
                 }
-                None => dab(*p),
+                None if !skip_first => dab(*p),
+                None => {}
             }
         }
     }

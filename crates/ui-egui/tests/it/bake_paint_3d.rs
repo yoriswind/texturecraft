@@ -506,14 +506,21 @@ fn additive_cage_stroke_does_not_repeat_a_shared_frame_boundary() {
         brush.radius = ua.distance(uc) * 0.505 / brush.spacing;
         brush.hardness = 1.0;
         assert!(ub.distance(ua.lerp(uc, 0.5)) < 0.0001);
+        let prior_edits = h.state().session.steps_added();
         pointer(&mut h, a, Some(true));
         if split {
             pointer(&mut h, b, None);
         }
         pointer(&mut h, c, None);
         pointer(&mut h, c, Some(false));
-        let map = &h.state().session.doc.bake_paint[&(0, BakePaintTarget::Cage)];
-        (map.sample(ub), map.sample(uc))
+        let session = &mut h.state_mut().session;
+        let key = (0, BakePaintTarget::Cage);
+        let map = &session.doc.bake_paint[&key];
+        let samples = (map.sample(ub), map.sample(uc));
+        assert_eq!(session.steps_added(), prior_edits + 1);
+        session.undo().unwrap();
+        assert!(!session.doc.bake_paint.contains_key(&key));
+        samples
     }
 
     let (whole_middle, whole_end) = stroke(false);

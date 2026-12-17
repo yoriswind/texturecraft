@@ -245,6 +245,17 @@ fn parse_path(points: &Value) -> Result<Vec<Vec2>> {
         .collect()
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct CageBoundary {
+    point: Vec2,
+    brush: CageBrush,
+    size: u64,
+    opacity: f32,
+    alpha: Option<texturecraft_paint::BrushAlpha>,
+    angle: f32,
+    symmetry: Option<texturecraft_paint::Symmetry>,
+}
+
 #[derive(Clone)]
 pub(crate) struct BakeStroke {
     key: (usize, BakePaintTarget),
@@ -253,6 +264,7 @@ pub(crate) struct BakeStroke {
     revision: u64,
     base: Arc<BakePaintMap>,
     working: Arc<BakePaintMap>,
+    boundary: Option<CageBoundary>,
 }
 
 /// Sample in the full view before mapping each dab through the normal-paint surface mirror.
@@ -262,6 +274,7 @@ fn mirrored_dabs(
     paths: &[Vec<Vec2>],
     settings: &texturecraft_paint::BrushSettings,
     dabs_only: bool,
+    skip_first: bool,
 ) -> Vec<texturecraft_paint::UvStamp> {
     let Some(set) = session.doc.project.texture_sets.get(texture_set) else { return Vec::new() };
     let Some(cache) = session.caches.get(texture_set) else { return Vec::new() };
@@ -285,10 +298,11 @@ fn mirrored_dabs(
             copy.center = Vec2::from_array(layout.view_uv(copy.center.to_array(), copy.center.to_array()));
         }
     };
-    for path in paths {
+    for (path_index, path) in paths.iter().enumerate() {
+        let skip_initial_stamp = path_index == 0 && skip_first;
         let mut progress = crate::uv_stroke_state::UvStrokeState::default();
         let mut last = None;
-        for &point in path {
+        for (point_index, &point) in path.iter().enumerate() {
             let view = Vec2::from_array(layout.view_uv(point.to_array(), point.to_array()));
             if dabs_only {
                 add(texturecraft_paint::UvStamp { center: view, radius, angle: settings.angle, flow, hardness, seed: 0, source: None, clip: None });
@@ -296,7 +310,9 @@ fn mirrored_dabs(
                 let _ = progress.sample(settings, view, 1.0, height_over_width, |batch| {
                     for &stamp in batch.iter() {
                         last = Some(stamp.center);
-                        add(stamp);
+                        if !(skip_initial_stamp && point_index == 0 && stamp.center == view) {
+                            add(stamp);
+                        }
                     }
                     Ok::<_, ()>(())
                 });
@@ -304,7 +320,7 @@ fn mirrored_dabs(
         }
         if !dabs_only && let Some(&point) = path.last() {
             let view = Vec2::from_array(layout.view_uv(point.to_array(), point.to_array()));
-            if last != Some(view) {
+            if last != Some(view) && !(skip_initial_stamp && path.len() == 1) {
                 add(texturecraft_paint::UvStamp { center: view, radius, angle: settings.angle, flow, hardness, seed: 0, source: None, clip: None });
             }
         }
@@ -372,26 +388,10 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
 
     let set = session.doc.project.texture_set(texture_set)?;
     let layout = set.block_scales();
-    let copies = if boolp(parameters, "symmetry") == Some(true) {
-        let mut settings = session.tool.brush.sanitized();
-        settings.size = radius * 0.5;
-        settings.size_pressure = false;
-        settings.spacing = spacing * 0.5;
-        settings.flow = strength;
-        settings.hardness = hardness;
-        settings.angle = angle.to_degrees();
-        settings.follow_path = false;
-        mirrored_dabs(session, texture_set, &paths, &settings, dabs_only)
-    } else {
-        Vec::new()
-    };
-
     let has_scaled_tiles = !layout.layout().2.is_empty();
-    if has_scaled_tiles {
-        for point in paths.iter_mut().flatten() {
-            *point = Vec2::from_array(layout.view_uv(point.to_array(), point.to_array()));
-        }
-    }
+    let to_view = |point: Vec2| {
+        if has_scaled_tiles { Vec2::from_array(layout.view_uv(point.to_array(), point.to_array())) } else { point }
+    };
 
     let key = (texture_set, target);
     let continued = boolp(parameters, "continue") == Some(true);
@@ -402,6 +402,45 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
             && previous.mesh_id == session.mesh_id
             && previous.revision == session.revision
     });
+    let boundary = |point: Vec2| {
+        // A normal, regularly sampled path on the map includes its terminal point.
+        // Explicit dab lists and paths outside the map retain their old behavior.
+        let point = to_view(point);
+        let in_map = (0.0..=1.0).contains(&point.x) && (0.0..=1.0).contains(&point.y);
+        cage_brush.filter(|brush| matches!(brush.blend, CageBlend::Add) && !brush.dabs_only && in_map).map(|brush| CageBoundary {
+            point,
+            brush,
+            size,
+            opacity,
+            alpha,
+            angle,
+            symmetry: (boolp(parameters, "symmetry") == Some(true)).then(|| session.tool.brush.sanitized().symmetry),
+        })
+    };
+    let initial = paths.first().and_then(|path| path.first()).copied().and_then(boundary);
+    let terminal = paths.last().and_then(|path| path.last()).copied().and_then(boundary);
+    let skip_first =
+        boolp(parameters, "sharedBoundary") == Some(true) && initial.is_some() && previous.as_ref().is_some_and(|stroke| stroke.boundary == initial);
+    let copies = if boolp(parameters, "symmetry") == Some(true) {
+        let mut settings = session.tool.brush.sanitized();
+        settings.size = radius * 0.5;
+        settings.size_pressure = false;
+        settings.spacing = spacing * 0.5;
+        settings.flow = strength;
+        settings.hardness = hardness;
+        settings.angle = angle.to_degrees();
+        settings.follow_path = false;
+        mirrored_dabs(session, texture_set, &paths, &settings, dabs_only, skip_first)
+    } else {
+        Vec::new()
+    };
+
+    if has_scaled_tiles {
+        for point in paths.iter_mut().flatten() {
+            *point = to_view(*point);
+        }
+    }
+
     let mut recorded = None;
     let painted = session.edit_if_changed(label, previous.is_some(), |session| {
         let first_stroke = !session.doc.bake_paint.contains_key(&key);
@@ -426,7 +465,11 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
         let painted = if let Some(brush) = signed {
             let map = Arc::make_mut(map);
             let overlay_size = [map.width.max(size as u32), map.height.max(size as u32)];
-            paths.iter().try_for_each(|points| map.paint_cage_samples(points, brush, overlay_size, &layout, tip)).map(|()| map.has_cage_overlay())
+            paths
+                .iter()
+                .enumerate()
+                .try_for_each(|(index, points)| map.paint_cage_samples_with_boundary(points, brush, overlay_size, &layout, tip, index == 0 && skip_first))
+                .map(|()| map.has_cage_overlay())
         } else {
             if map.values.len() == 1 {
                 *map = Arc::new(map.resized(size as u32, size as u32).map_err(|error| bad("bake.paint", error.to_string()))?);
@@ -480,8 +523,15 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
     if !painted {
         return Ok(super::meshes_json(session));
     }
-    session.bake_stroke =
-        recorded.map(|(base, working)| BakeStroke { key, project_id: session.project_id, mesh_id: session.mesh_id, revision: session.revision, base, working });
+    session.bake_stroke = recorded.map(|(base, working)| BakeStroke {
+        key,
+        project_id: session.project_id,
+        mesh_id: session.mesh_id,
+        revision: session.revision,
+        base,
+        working,
+        boundary: terminal,
+    });
 
     let region = (!has_scaled_tiles).then(|| {
         // Bilinear sampling extends each dab's reach by one paint texel

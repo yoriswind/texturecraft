@@ -13,10 +13,21 @@ use texturecraft_engine::paint::SurfaceHit;
 use crate::TextureCraftApp;
 use crate::state::Mode;
 
-pub(super) fn paint(app: &mut TextureCraftApp, paths: &[Vec<[f32; 2]>], merge: bool) -> bool {
+#[derive(Clone, Copy)]
+struct BakeDrag {
+    owner: u64,
+    pointer: Pos2,
+    painted: bool,
+    terminal: Option<SurfaceHit>,
+}
+
+fn paint(app: &mut TextureCraftApp, paths: &[Vec<[f32; 2]>], merge: bool, shared_boundary: bool) -> bool {
     let brush = app.ui.bake_paint_brush;
     let (command, mut params) = brush.stroke_command(Vec::new(), 1.0, (false, app.session.tool.brush.symmetry.any(), 0.0), merge);
     let Some(object) = params.as_object_mut() else { return false };
+    if shared_boundary {
+        object.insert("sharedBoundary".into(), json!(true));
+    }
     if let [points] = paths {
         object.insert("points".into(), json!(points));
     } else {
@@ -30,7 +41,7 @@ pub(super) fn paint(app: &mut TextureCraftApp, paths: &[Vec<[f32; 2]>], merge: b
 pub(super) fn on_model(app: &mut TextureCraftApp, ui: &Ui, response: &Response, free: bool) {
     let brush = app.ui.bake_paint_brush;
     let key = response.id.with("bake_drag");
-    let previous = ui.data_mut(|d| d.remove_temp::<(u64, Pos2, bool)>(key));
+    let previous = ui.data_mut(|d| d.remove_temp::<BakeDrag>(key));
     if app.ui.mode != Mode::Baking || !brush.on || brush.filling || !free || super::bake_visualization(app).is_some_and(|view| !view.low_poly.shown) {
         return;
     }
@@ -47,31 +58,29 @@ pub(super) fn on_model(app: &mut TextureCraftApp, ui: &Ui, response: &Response, 
     let screen = [rect.min.x, rect.min.y, viewport.x, viewport.y].map(f32::to_bits);
     let view = key.with((screen, projection.to_cols_array().map(f32::to_bits)));
     let owner = |s: &Session| view.with((s.log_id, set, brush.target as u8, s.steps_added(), s.document_revision())).value();
-    let (origin, mut painted) = if ui.input(|i| i.pointer.button_pressed(primary)) {
-        (ui.input(|i| i.pointer.press_origin()).unwrap_or(end), false)
+    let mut drag = if ui.input(|i| i.pointer.button_pressed(primary)) {
+        BakeDrag { owner: owner(&app.session), pointer: ui.input(|i| i.pointer.press_origin()).unwrap_or(end), painted: false, terminal: None }
     } else {
-        let Some((id, start, painted)) = previous else { return };
-        if id != owner(&app.session) {
-            return;
-        }
-        (start, painted)
+        let Some(drag) = previous.filter(|drag| drag.owner == owner(&app.session)) else { return };
+        drag
     };
 
     let clicked = response.clicked_by(primary);
     if !clicked && !response.dragged_by(primary) && !response.drag_stopped_by(primary) {
         // The camera can also move before the pointer crosses the drag threshold
         if response.is_pointer_button_down_on() {
-            ui.data_mut(|d| d.insert_temp(key, (owner(&app.session), origin, painted)));
+            ui.data_mut(|d| d.insert_temp(key, drag));
         }
         return;
     }
 
-    let start = if clicked { end } else { origin };
+    let start = if clicked { end } else { drag.pointer };
     if start != end || clicked || response.drag_started_by(primary) {
         // Pick along the screen segment to detect gaps, but let the brush set its own dab spacing.
         let steps = start.distance(end).min(rect.size().length()).ceil() as usize;
         let mut paths = Vec::new();
         let mut points = Vec::new();
+        let mut first = None;
         let mut last: Option<SurfaceHit> = None;
         let mut trace = Trace::new(projection);
         for i in 0..=steps {
@@ -82,6 +91,10 @@ pub(super) fn on_model(app: &mut TextureCraftApp, ui: &Ui, response: &Response, 
                 .then(|| app.session.pick(Vec2::new(local.x, local.y), viewport))
                 .flatten()
                 .filter(|hit| app.session.texture_set_of_material(hit.material) == Some(set));
+
+            if i == 0 {
+                first = hit;
+            }
 
             // Inside a triangle the screen line is straight in UV space. Keep just
             // the ends and the edge crossings, without noisy intermediate picks.
@@ -112,16 +125,26 @@ pub(super) fn on_model(app: &mut TextureCraftApp, ui: &Ui, response: &Response, 
             paths = split_tiles(paths, &set.block_scales());
         }
 
+        // Both sides of the join must reach the same actual hit. Gaps and tile
+        // clipping can remove the first or last UV from the painted paths.
+        let shared_boundary = drag.terminal.zip(first).is_some_and(|(previous, first)| {
+            previous.tri == first.tri && previous.uv == first.uv && paths.first().and_then(|path| path.first()).copied() == Some(first.uv.to_array())
+        });
+        drag.terminal = None;
+
         // A single map copy and history edit even when the pointer crosses many islands.
         if !paths.is_empty() {
-            if !paint(app, &paths, painted) {
+            if !paint(app, &paths, drag.painted, shared_boundary) {
                 return;
             }
-            painted = true;
+            drag.painted = true;
+            drag.terminal = last.filter(|hit| paths.last().and_then(|path| path.last()).copied() == Some(hit.uv.to_array()));
         }
     }
     if response.dragged_by(primary) {
-        ui.data_mut(|d| d.insert_temp(key, (owner(&app.session), end, painted)));
+        drag.owner = owner(&app.session);
+        drag.pointer = end;
+        ui.data_mut(|d| d.insert_temp(key, drag));
     }
 }
 
