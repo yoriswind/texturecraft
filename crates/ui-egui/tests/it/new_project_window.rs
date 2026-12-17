@@ -171,6 +171,16 @@ fn create_reads_the_mesh_in_the_background_and_the_form_is_hidden_meanwhile() {
     h.state_mut().ui.new_project.file = Some(mesh_file(&dir, TILE_1002_QUAD));
     h.run_steps(2);
     let open_project = h.state().session.doc.project.name.clone();
+    let sizing_label = "Scale material fills in real-world units";
+    let sizing = h.get_by_role_and_label(Role::CheckBox, sizing_label);
+    assert!(!sizing.accesskit_node().is_disabled());
+    assert_eq!(sizing.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
+    sizing.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, sizing_label).click();
+    h.run_steps(3);
+    assert!(h.state().ui.new_project.physical_materials);
+    assert!(!h.state().session.doc.project.physical_materials, "editing the form leaves the open project alone");
 
     h.get_by_role_and_label(Role::Button, "Create").click();
     super::project_loading::step_until_submitted(&mut h);
@@ -183,6 +193,7 @@ fn create_reads_the_mesh_in_the_background_and_the_form_is_hidden_meanwhile() {
 
     assert!(!h.state().ui.windows.new_project, "the form closes when the project is ready");
     assert_eq!(h.state().session.doc.project.name, "tiles");
+    assert!(h.state().session.doc.project.physical_materials, "the new project receives the enabled setting");
 }
 
 #[test]
@@ -202,7 +213,6 @@ fn settings_not_available_yet_are_disabled_with_a_hint() {
         (Role::CheckBox, "Compute tangent space per fragment"),
         (Role::RadioButton, "Use a separate texture set for each tile"),
         (Role::RadioButton, "Custom unit scale"),
-        (Role::CheckBox, "Scale material fills in real-world units"),
     ];
     for (role, label) in unavailable {
         assert!(disabled(&h, role, label), "{label} is disabled");
