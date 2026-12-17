@@ -1124,7 +1124,7 @@ fn ambiguous_procedural_decal_replacement_is_rejected() {
     .unwrap();
     let id = LayerId(added["layer"].as_u64().unwrap());
     let layer = s.doc.project.layer_mut(id).unwrap();
-    let blend = layer.channels[&Channel::Roughness].clone();
+    let blend = layer.channels[&Channel::Roughness];
     layer.channels.insert(Channel::BaseColor, blend);
     let LayerKind::Fill(fill) = &mut layer.kind else { panic!("fill") };
     let source = fill.sources[&Channel::Roughness].clone();
