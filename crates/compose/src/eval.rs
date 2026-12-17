@@ -7397,6 +7397,37 @@ soft {soft:?}"
     }
 
     #[test]
+    fn regional_adjustments_transform_the_lower_stair_step() {
+        for filter in [Filter::DirectionalBlur { radius: 16.0, angle: 0.0 }, Filter::Sharpen { amount: 1.0 }, Filter::Fxaa { alpha: false }] {
+            let mut f = fixture();
+            fill_layer(&mut f.project, [0.2; 3], 0.2);
+            let paint = f.project.alloc_id();
+            f.project.insert_layer(0, Layer::new(paint, "Step", LayerKind::Paint, &[Channel::BaseColor]), None, false).unwrap();
+            let pixels = f.pixels.layer_mut(paint, Channel::BaseColor, (64, 64));
+            for y in 0..64 {
+                for x in y + 1..64 {
+                    pixels.set(x, y, &[45875, 45875, 45875, u16::MAX]);
+                }
+            }
+            let before = run(&f, None);
+            let adjustment = f.project.alloc_id();
+            f.project.insert_layer(0, Layer::new(adjustment, "Filter", LayerKind::Adjustment, &[Channel::BaseColor]), None, false).unwrap();
+            content_fx(&mut f, adjustment, EffectKind::Filter(filter));
+            let after = run(&f, None);
+            assert!(
+                (0..64).any(|y| (0..64).any(|x| {
+                    let a = before.value(Channel::BaseColor, x, y);
+                    let b = after.value(Channel::BaseColor, x, y);
+                    (a[0] - b[0]).abs() > 1e-3
+                })),
+                "the regional filter changes the lower edge"
+            );
+            fill_layer(&mut f.project, [0.0, 0.0, 1.0], 0.7);
+            assert!(close(run(&f, None).value(Channel::BaseColor, 32, 32), [0.0, 0.0, 1.0]));
+        }
+    }
+
+    #[test]
     fn adjustment_blur_reads_across_tiles_and_refreshes_after_lower_edits() {
         const WIDTH: u32 = (BLOCK + 1) * TILE;
         const HEIGHT: u32 = TILE;

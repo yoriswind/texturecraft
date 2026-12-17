@@ -214,7 +214,7 @@ impl Layer {
     /// Check the effect constraints of an adjustment layer.
     pub fn validate_adjustment(&self) -> crate::Result<()> {
         if matches!(self.kind, LayerKind::Adjustment) && !EffectKind::valid_adjustment_stack(self.content_effects.iter().map(|effect| &effect.kind)) {
-            return Err(crate::CoreError::Invalid("adjustment layers support point corrections and one bounded non-wrapped blur".into()));
+            return Err(crate::CoreError::Invalid("adjustment layers support point corrections and one bounded spatial filter".into()));
         }
         Ok(())
     }
@@ -2350,13 +2350,18 @@ fn is_saved_compare_hardness(hardness: &f32) -> bool {
 impl EffectKind {
     /// Validate the complete adjustment stack, including its single spatial stage.
     pub fn valid_adjustment_stack<'a>(effects: impl IntoIterator<Item = &'a EffectKind>) -> bool {
-        let mut blurs = 0;
+        let mut spatial = 0;
         effects.into_iter().all(|kind| {
-            if matches!(kind, Self::Filter(Filter::Blur { .. })) {
-                blurs += 1;
+            if kind.adjustment_spatial() {
+                spatial += 1;
             }
-            kind.supports_adjustment() && blurs <= 1
+            kind.supports_adjustment() && spatial <= 1
         })
+    }
+
+    /// Spatial stages need a lower-stack region and may occur only once per adjustment.
+    pub fn adjustment_spatial(&self) -> bool {
+        matches!(self, Self::Filter(Filter::Blur { .. } | Filter::DirectionalBlur { .. } | Filter::Sharpen { .. } | Filter::Fxaa { .. }))
     }
 
     /// Filters currently evaluated against the incoming adjustment material.
@@ -2385,6 +2390,9 @@ impl EffectKind {
                 )
             )
             || matches!(self, Self::Filter(Filter::Blur { radius, wrap: false }) if radius.is_finite() && *radius > 0.0 && *radius <= 8.0)
+            || matches!(self, Self::Filter(Filter::DirectionalBlur { radius, angle }) if radius.is_finite() && *radius > 0.0 && *radius <= 16.0 && angle.is_finite())
+            || matches!(self, Self::Filter(Filter::Sharpen { amount }) if amount.is_finite() && (0.0..=10.0).contains(amount))
+            || matches!(self, Self::Filter(Filter::Fxaa { alpha: false }))
     }
 
     pub fn name(&self) -> &'static str {
@@ -2585,8 +2593,17 @@ mod tests {
         let invert = EffectKind::Filter(Filter::Invert);
         let blur = EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: false });
         let wrapped = EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: true });
+        let directional = EffectKind::Filter(Filter::DirectionalBlur { radius: 16.0, angle: 0.0 });
+        let sharpen = EffectKind::Filter(Filter::Sharpen { amount: 1.0 });
+        let fxaa = EffectKind::Filter(Filter::Fxaa { alpha: false });
         assert!(EffectKind::valid_adjustment_stack([&invert, &blur, &invert]));
         assert!(!EffectKind::valid_adjustment_stack([&blur, &blur]));
+        assert!(EffectKind::valid_adjustment_stack([&invert, &directional]));
+        assert!(EffectKind::valid_adjustment_stack([&sharpen]));
+        assert!(EffectKind::valid_adjustment_stack([&fxaa]));
+        assert!(!EffectKind::valid_adjustment_stack([&directional, &sharpen]));
+        assert!(!EffectKind::valid_adjustment_stack([&blur, &fxaa]));
+        assert!(!EffectKind::valid_adjustment_stack([&EffectKind::Filter(Filter::Fxaa { alpha: true })]));
         assert!(!EffectKind::valid_adjustment_stack([&wrapped]));
     }
 
