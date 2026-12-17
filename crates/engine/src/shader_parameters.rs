@@ -8,26 +8,45 @@ use texturecraft_formats::export::{file_name_key, sanitize_file_stem};
 use crate::Result;
 use crate::commands::bad;
 
-/// The project's one shader, its parameters and the names of `sets` (they all use it)
+/// Export each selected shader instance with the sets that use it.
 pub fn shader_parameters(project: &Project, sets: &[usize]) -> Value {
-    let display = &project.display;
-    let model = if display.spec_gloss { "specularGlossiness" } else { "metallicRoughness" };
-    let names: Vec<&str> = sets.iter().filter_map(|ts| project.texture_sets.get(*ts)).map(|set| set.name.as_str()).collect();
-
-    json!({
-        "shaders": [{
-            "model": model,
-            "parameters": {
-                "aoIntensity": display.ao_intensity,
-                "ior": display.ior,
-                "scatterColor": display.scatter_color,
-                "scatterRadius": display.scatter_radius,
-                "displacement": display.displacement,
-                "parallax": display.parallax,
-            },
-            "textureSets": names,
-        }]
-    })
+    let mut groups: Vec<(Option<&str>, Vec<&str>)> = Vec::new();
+    for set in sets.iter().filter_map(|index| project.texture_sets.get(*index)) {
+        let instance = set.shader.as_deref().filter(|name| project.shaders.contains_key(*name));
+        if let Some((_, names)) = groups.iter_mut().find(|(name, _)| *name == instance) {
+            names.push(&set.name);
+        } else {
+            groups.push((instance, vec![&set.name]));
+        }
+    }
+    // Retain the legacy empty export shape when no sets were selected.
+    if groups.is_empty() {
+        groups.push((None, Vec::new()));
+    }
+    let shaders: Vec<Value> = groups
+        .into_iter()
+        .map(|(name, sets)| {
+            let settings = name.and_then(|name| project.shaders.get(name)).cloned().unwrap_or_else(|| (&project.display).into());
+            let model = if settings.spec_gloss { "specularGlossiness" } else { "metallicRoughness" };
+            let mut shader = json!({
+                "model": model,
+                "parameters": {
+                    "aoIntensity": settings.ao_intensity,
+                    "ior": settings.ior,
+                    "scatterColor": settings.scatter_color,
+                    "scatterRadius": settings.scatter_radius,
+                    "displacement": settings.displacement,
+                    "parallax": settings.parallax,
+                },
+                "textureSets": sets,
+            });
+            if let Some(name) = name {
+                shader["name"] = json!(name);
+            }
+            shader
+        })
+        .collect();
+    json!({"shaders": shaders})
 }
 
 /// The JSON file's name for project `name`
@@ -77,6 +96,31 @@ pub fn shader_parameters_param(project: &Project, params: &Value, sets: &[usize]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_groups_shared_instances_without_merging_equal_independent_settings() {
+        let mut session = crate::sample_session(128, 32).unwrap();
+        for (command, params) in [
+            ("shader.create", json!({"ts": 0, "name": "Shared"})),
+            ("shader.assign", json!({"ts": 1, "name": "Shared"})),
+            ("shader.settings", json!({"name": "Shared", "settings": {"spec_gloss": true}})),
+        ] {
+            crate::execute(&mut session, command, &params).unwrap();
+        }
+        let project = &mut session.doc.project;
+        let mut independent = project.texture_sets[0].clone();
+        independent.name = "Independent set".into();
+        independent.shader = Some("Independent".into());
+        project.shaders.insert("Independent".into(), project.shaders["Shared"].clone());
+        project.texture_sets.push(independent);
+        let value = shader_parameters(project, &[0, 1, 2]);
+        let shaders = value["shaders"].as_array().unwrap();
+        assert_eq!(shaders.len(), 2);
+        assert_eq!(shaders[0]["name"], "Shared");
+        assert_eq!(shaders[0]["model"], "specularGlossiness");
+        assert_eq!(shaders[0]["textureSets"].as_array().unwrap().len(), 2);
+        assert_eq!(shaders[1]["name"], "Independent");
+    }
 
     #[test]
     fn the_json_names_the_shader_its_settings_and_its_texture_sets() {
