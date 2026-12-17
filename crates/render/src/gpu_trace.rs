@@ -345,7 +345,7 @@ impl GpuTracer {
         staging.slice(..).map_async(wgpu::MapMode::Read, move |result| drop(sender.send(result)));
         device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).ok()?;
         receiver.recv().ok()?.ok()?;
-        let mapped = staging.slice(..).get_mapped_range();
+        let mapped = staging.slice(..).get_mapped_range().ok()?;
         let pixels: &[[f32; 4]] = bytemuck::cast_slice(&mapped);
         let mut means = [[0.0; 4]; 3];
         for (slot, mean) in means.iter_mut().enumerate() {
