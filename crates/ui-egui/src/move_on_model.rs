@@ -340,9 +340,11 @@ mod tests {
         for (window, after) in [(root, Some(target)), (child, None)] {
             let mut input = egui::RawInput { viewport_id: window, ..Default::default() };
             input.viewports.insert(child, egui::ViewportInfo { parent: Some(root), ..Default::default() });
-            let _ = ctx.run_ui(input, |ui| {
+            let mut output = ctx.run_ui(input, |ui| {
+                assert_eq!(ui.ctx().viewport_id(), window);
                 assert!(holding(harness.state_mut(), ui.ctx()));
             });
+            output.textures_delta.clear();
             assert_eq!(harness.state().moving_on_model, after);
         }
     }

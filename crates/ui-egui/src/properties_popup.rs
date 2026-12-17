@@ -141,12 +141,14 @@ mod tests {
             let key = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
             let mut input = egui::RawInput { viewport_id: window, events: vec![key], ..Default::default() };
             input.viewports.insert(child, egui::ViewportInfo { parent: Some(root), ..Default::default() });
-            let _ = ctx.run_ui(input, |ui| {
+            let mut output = ctx.run_ui(input, |ui| {
+                assert_eq!(ui.ctx().viewport_id(), window);
                 if window == root {
                     crate::menus::shortcuts(harness.state_mut(), ui.ctx());
                 }
                 show(harness.state_mut(), ui.ctx());
             });
+            output.textures_delta.clear();
             assert_eq!(harness.state().properties_popup, after);
         }
         assert_eq!(harness.state().properties_popup_owner, None);
