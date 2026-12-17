@@ -15,7 +15,6 @@ use crate::picker_tab::PickerTab;
 use crate::property_sheet::{PropertySheet, option_row};
 use crate::resource_picker;
 use crate::resource_picker_item::ResourcePickerItem;
-use crate::shader_settings::INSTANCE_NAME;
 use crate::theme::{Tokens, semibold};
 
 /// A channel row's height, and its name and format text sizes
@@ -105,8 +104,20 @@ fn general(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, ts: usize, 
         app.run("textureSet.uvTiles", json!({"ts": ts, "enabled": tiled}));
     }
 
-    // The project has one shader: the list holds it
-    sheet.dropdown(tr("Shader Instance"), 0, &[0], |_| tr(INSTANCE_NAME).to_owned(), None);
+    let names: Vec<_> = app.session.doc.project.shaders.keys().cloned().collect();
+    let choices: Vec<usize> = (0..=names.len()).collect();
+    let current = set.shader.as_ref().and_then(|name| names.iter().position(|entry| entry == name)).map_or(0, |index| index + 1);
+    let (picked, _) = sheet.dropdown(
+        tr("Shader Instance"),
+        current,
+        &choices,
+        |index| index.checked_sub(1).and_then(|index| names.get(index)).cloned().unwrap_or_else(|| tr(crate::shader_settings::INSTANCE_NAME).to_owned()),
+        None,
+    );
+    if let Some(index) = picked {
+        let name = index.checked_sub(1).and_then(|index| names.get(index)).cloned();
+        app.run("shader.assign", json!({"ts": ts, "name": name}));
+    }
 }
 
 /// Add or remove channels, a row per channel (name, format and its list, ×), then how they mix

@@ -9,7 +9,6 @@ use crate::TextureCraftApp;
 use crate::i18n::{tr, trf};
 use crate::layer_toolbar::{AddItem, ItemIcon, MENU_PADDING, MenuIcon, Pick, menu_button, menu_frame, menu_row, menu_width};
 use crate::property_sheet::option_row;
-use crate::shader_settings::INSTANCE_NAME;
 use crate::theme::{Tokens, semibold};
 use crate::widgets::elided;
 
@@ -295,11 +294,24 @@ fn set_row(app: &mut TextureCraftApp, ui: &mut Ui, state: &mut ListState, index:
         tokens.text
     };
     if rect.width() >= SHADER_MIN_ROW_WIDTH {
-        let shader = tr(INSTANCE_NAME);
+        let selected = app.session.doc.project.texture_sets.get(index).and_then(|set| set.shader.clone());
+        let shader = selected.as_deref().unwrap_or(crate::shader_settings::INSTANCE_NAME);
+        let names: Vec<_> = app.session.doc.project.shaders.keys().cloned().collect();
+        let mut picked = None;
         let name = trf("Shader of {name}", &[("name", &row.name)]);
         let dropdown = row_dropdown(ui, ("ts_shader", index), pos2(right, rect.center().y), (shader, &name), true, tokens, |ui| {
-            let _ = option_row(ui, shader, true);
+            if option_row(ui, crate::shader_settings::INSTANCE_NAME, selected.is_none()).clicked() {
+                picked = Some(None);
+            }
+            for name in &names {
+                if option_row(ui, name, selected.as_ref() == Some(name)).clicked() {
+                    picked = Some(Some(name.clone()));
+                }
+            }
         });
+        if let Some(name) = picked {
+            app.run("shader.assign", json!({"ts": index, "name": name}));
+        }
         right = dropdown.left() - DROPDOWN_GAP;
     }
     if rect.width() >= SIZE_MIN_ROW_WIDTH {

@@ -2,7 +2,8 @@
 
 use egui::{RichText, Ui, vec2};
 use egui_phosphor::regular as ic;
-use texturecraft_engine::core::project::{DisplaySettings, MAX_INDEX_OF_REFRACTION, MIN_INDEX_OF_REFRACTION};
+use serde_json::json;
+use texturecraft_engine::core::project::{DisplaySettings, MAX_INDEX_OF_REFRACTION, MIN_INDEX_OF_REFRACTION, ShaderSettings};
 
 use crate::TextureCraftApp;
 use crate::i18n::tr;
@@ -67,14 +68,45 @@ const RESET_QUERY_SIZE: f32 = 22.0;
 
 /// The Shader Settings panel body (a dock tab or rail popup)
 pub(crate) fn body(app: &mut TextureCraftApp, ui: &mut Ui) {
-    header(ui);
+    if app.session.doc.project.texture_sets.get(app.session.ts()).is_none() {
+        ui.label(tr("Select a texture set to edit its shader."));
+        return;
+    }
+    header(app, ui);
 
+    let ts = app.session.ts();
+    let instance = app.session.doc.project.texture_sets.get(ts).and_then(|set| set.shader.clone());
     let mut display = app.session.doc.project.display.clone();
+    if let Some(name) = &instance {
+        if let Some(settings) = app.session.doc.project.shaders.get(name) {
+            display.spec_gloss = settings.spec_gloss;
+            display.ao_intensity = settings.ao_intensity;
+            display.ior = settings.ior;
+            display.ior_specular = settings.ior_specular;
+            display.scatter_color = settings.scatter_color;
+            display.scatter_radius = settings.scatter_radius;
+            display.displacement = settings.displacement;
+            display.parallax = settings.parallax;
+        }
+    }
+    let before = display.clone();
     let mut ior_specular = display.ior_specular;
     section_page::show(ui, "shader_settings", &SECTIONS, |ui, index| match index {
         0 => shader_parameters(ui, &mut display, &mut ior_specular),
         _ => displacement(ui, &mut display),
     });
+
+    if let Some(name) = instance {
+        ui.label(tr("Named shaders cannot be saved until the project format supports them."));
+        display.ior_specular = ior_specular;
+        let settings = ShaderSettings::from(&display);
+        if settings != ShaderSettings::from(&before) {
+            if let Ok(settings) = serde_json::to_value(settings) {
+                app.run("shader.settings", json!({"name": name, "settings": settings}));
+            }
+        }
+        return;
+    }
 
     if display != app.session.doc.project.display {
         app.session.doc.project.display = display;
@@ -87,7 +119,7 @@ pub(crate) fn body(app: &mut TextureCraftApp, ui: &mut Ui) {
 }
 
 /// Undo and Redo of the shader's settings, the shader button and the instance name
-fn header(ui: &mut Ui) {
+fn header(app: &mut TextureCraftApp, ui: &mut Ui) {
     ui.columns(2, |columns| {
         let width = columns[0].available_width();
         unavailable::greyed(&mut columns[0], |ui| ui.add_sized([width, ui.spacing().interact_size.y], egui::Button::new(tr("Undo"))));
@@ -97,11 +129,57 @@ fn header(ui: &mut Ui) {
     let shader = ui.add_sized([ui.available_width(), ui.spacing().interact_size.y], egui::Button::new(CURRENT_SHADER));
     egui::Popup::menu(&shader).id(ui.make_persistent_id("shader_choice")).show(shader_choice);
 
+    let ts = app.session.ts();
+    let selected = app.session.doc.project.texture_sets.get(ts).and_then(|set| set.shader.clone());
+    let names: Vec<_> = app.session.doc.project.shaders.keys().cloned().collect();
+    if let Some(name) = instance_picker(ui, selected.as_deref(), &names) {
+        app.run("shader.assign", json!({"ts": ts, "name": name}));
+    }
+    if ui.add_enabled(app.session.doc.project.texture_sets.get(ts).is_some(), egui::Button::new(tr("Create shader instance"))).clicked() {
+        let mut number = 1;
+        let name = loop {
+            let name = format!("Shader {number}");
+            if !app.session.doc.project.shaders.contains_key(&name) {
+                break name;
+            }
+            number += 1;
+        };
+        app.run("shader.create", json!({"ts": ts, "name": name}));
+    }
     ui.horizontal(|ui| {
         ui.label(tr("Instance name"));
-        let mut name = tr(INSTANCE_NAME).to_string();
-        unavailable::greyed(ui, |ui| ui.add(egui::TextEdit::singleline(&mut name).desired_width(ui.available_width())));
+        if let Some(name) = selected.as_deref().filter(|name| names.iter().any(|existing| existing == name)) {
+            let id = ui.make_persistent_id(("shader_name", ts, name));
+            let mut draft = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| name.to_owned());
+            let response = ui.add(egui::TextEdit::singleline(&mut draft).desired_width(ui.available_width()));
+            ui.data_mut(|data| data.insert_temp(id, draft.clone()));
+            if response.lost_focus() {
+                if draft.trim() != name {
+                    app.run("shader.rename", json!({"name": name, "newName": draft}));
+                }
+                ui.data_mut(|data| data.remove::<String>(id));
+            }
+        } else {
+            unavailable::greyed(ui, |ui| ui.label(tr(INSTANCE_NAME)));
+        }
     });
+}
+
+/// Pick a shared instance, returning a change to the legacy or named assignment.
+pub(crate) fn instance_picker(ui: &mut Ui, selected: Option<&str>, names: &[String]) -> Option<Option<String>> {
+    let mut picked = None;
+    let label = selected.unwrap_or(INSTANCE_NAME);
+    egui::ComboBox::from_id_salt("shader_instance").selected_text(label).show_ui(ui, |ui| {
+        if ui.selectable_label(selected.is_none(), tr(INSTANCE_NAME)).clicked() {
+            picked = Some(None);
+        }
+        for name in names {
+            if ui.selectable_label(selected == Some(name.as_str()), name).clicked() {
+                picked = Some(Some(name.clone()));
+            }
+        }
+    });
+    picked
 }
 
 /// The shader choice under the shader button: a search, and a tile for each shader the reference lists (only the current one works)
