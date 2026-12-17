@@ -399,9 +399,7 @@ fn placement_rows(
     {
         let new_tiling = if physical_sizes.is_some() {
             let changed = std::array::from_fn::<_, 2, _>(|axis| values[axis] != shown[axis]);
-            let mesh_lengths = std::array::from_fn(|axis| {
-                if changed[axis] { (f64::from(values[axis]) / centimeters_per_unit) as f32 } else { 1.0 }
-            });
+            let mesh_lengths = std::array::from_fn(|axis| if changed[axis] { (f64::from(values[axis]) / centimeters_per_unit) as f32 } else { 1.0 });
 
             // The length helper floors smaller inputs, which would apply a different size
             if mesh_lengths.into_iter().all(|value| value.is_finite() && value >= f32::EPSILON) {

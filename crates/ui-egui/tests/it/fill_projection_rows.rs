@@ -114,9 +114,8 @@ fn an_explicit_centimeter_edit_changes_a_fractional_physical_size() {
     harness.run_steps(SETTLE_FRAMES);
     click_label(&mut harness, "Physical size");
 
-    let read_size = |harness: &Harness<'_, TextureCraftApp>| {
-        harness.get_by_role_and_label(egui::Role::Slider, "Size (cm)").accesskit_node().numeric_value().unwrap()
-    };
+    let read_size =
+        |harness: &Harness<'_, TextureCraftApp>| harness.get_by_role_and_label(egui::Role::Slider, "Size (cm)").accesskit_node().numeric_value().unwrap();
     let original = projection(&harness, layer);
     let history_count = harness.state().session.iter_history_labels().len();
     assert!((read_size(&harness) - 1.4).abs() < 1e-4);

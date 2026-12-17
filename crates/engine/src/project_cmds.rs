@@ -110,9 +110,7 @@ impl Session {
     }
 
     pub(crate) fn validate_mesh_unit_scale(&self, amount: Option<f64>) -> Result<()> {
-        if amount.is_some_and(|value| {
-            !valid_mesh_unit_centimeters(value) || !valid_mesh_unit_centimeters(value / self.source_meters_per_unit)
-        }) {
+        if amount.is_some_and(|value| !valid_mesh_unit_centimeters(value) || !valid_mesh_unit_centimeters(value / self.source_meters_per_unit)) {
             return Err(bad("project.unitScale", "the custom unit scale is outside the range supported by this mesh"));
         }
 

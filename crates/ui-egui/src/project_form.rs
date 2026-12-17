@@ -225,17 +225,11 @@ pub(crate) fn physical_size(ui: &mut Ui, id: &str, default_open: bool, draft: &m
             |ui| ui.radio_value(&mut draft.custom, false, tr("Use the mesh file’s unit scale")),
             |_| {},
         );
-        check_row(
-            ui,
-            Some(tr("Set the size of one unit yourself")),
-            |ui| ui.radio_value(&mut draft.custom, true, tr("Custom unit scale")),
-            |_| {},
-        );
+        check_row(ui, Some(tr("Set the size of one unit yourself")), |ui| ui.radio_value(&mut draft.custom, true, tr("Custom unit scale")), |_| {});
         ui.horizontal(|ui| {
             ui.add_space(3.0 * ROW_INDENT_POINTS);
             let label = ui.label(tr("1 unit ="));
-            ui.add_enabled(draft.custom, egui::TextEdit::singleline(&mut draft.centimeters).desired_width(UNIT_FIELD_WIDTH_POINTS))
-                .labelled_by(label.id);
+            ui.add_enabled(draft.custom, egui::TextEdit::singleline(&mut draft.centimeters).desired_width(UNIT_FIELD_WIDTH_POINTS)).labelled_by(label.id);
             ui.label(tr("cm"));
         });
         check_row(

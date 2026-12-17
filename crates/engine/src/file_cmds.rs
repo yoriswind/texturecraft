@@ -8,9 +8,9 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use texturecraft_core::project::CENTIMETERS_PER_METER;
 #[cfg(not(target_arch = "wasm32"))]
 use texturecraft_core::{NormalFormat, PROJECT_EXT};
-use texturecraft_core::project::CENTIMETERS_PER_METER;
 use texturecraft_core::{Project, TextureSet};
 use texturecraft_formats::PlannedFile;
 use texturecraft_formats::mesh_import::{MeshUvSource, import_mesh_geometry_with_units};

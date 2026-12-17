@@ -45,12 +45,7 @@ impl PropertySheet<'_> {
     }
 
     /// A preview whose size field preserves the exact value while typing
-    pub(crate) fn preview_block_with_precise_size(
-        &mut self,
-        picture: &dyn Fn(&Painter, Rect),
-        size: PreviewSize<'_>,
-        lower: PreviewLower<'_>,
-    ) -> PreviewEdit {
+    pub(crate) fn preview_block_with_precise_size(&mut self, picture: &dyn Fn(&Painter, Rect), size: PreviewSize<'_>, lower: PreviewLower<'_>) -> PreviewEdit {
         self.draw_preview_block(picture, size, lower, None)
     }
 
@@ -116,9 +111,7 @@ impl PropertySheet<'_> {
                     let center_y = y + PART_LINE / 2.0;
                     let start = self.direction_glyph(x0, center_y, part);
                     let label = format_args!("{offset}{}", part_suffix(part));
-                    if let Some(merge) =
-                        self.side_slider(label, start, track_end, value_right, center_y, &mut values[part], (&range, &typed), Some(2), true)
-                    {
+                    if let Some(merge) = self.side_slider(label, start, track_end, value_right, center_y, &mut values[part], (&range, &typed), Some(2), true) {
                         edit.lower = Some(edit.lower.unwrap_or(true) && merge);
                     }
                     y += PART_LINE;
@@ -127,9 +120,7 @@ impl PropertySheet<'_> {
             PreviewLower::Slider { label, value, range, decimals } => {
                 self.side_caption(x0, y, label);
                 y += CAPTION_LINE;
-                if let Some(merge) =
-                    self.side_slider(label, x0, track_end, value_right, y + PART_LINE / 2.0, value, (&range, &range), Some(decimals), false)
-                {
+                if let Some(merge) = self.side_slider(label, x0, track_end, value_right, y + PART_LINE / 2.0, value, (&range, &range), Some(decimals), false) {
                     edit.lower = Some(merge);
                 }
             }

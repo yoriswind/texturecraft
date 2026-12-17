@@ -49,10 +49,7 @@ pub(crate) fn open(app: &mut TextureCraftApp) {
         preserve: true,
         draft_name: None,
         normal_format: None,
-        unit_scale: crate::project_form::UnitScaleDraft::new(
-            app.session.doc.project.mesh_unit_centimeters,
-            app.session.source_unit_centimeters(),
-        ),
+        unit_scale: crate::project_form::UnitScaleDraft::new(app.session.doc.project.mesh_unit_centimeters, app.session.source_unit_centimeters()),
         color_management: crate::project_form::ColorManagement::Legacy,
         confirm: false,
         project: app.session.project_id,
@@ -377,8 +374,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
         mesh_applied
             && unit_scale.is_ok_and(|change| {
                 change.is_none_or(|amount| {
-                    amount == app.session.doc.project.mesh_unit_centimeters
-                        || app.run("project.unitScale", json!({ "meshUnitCentimeters": amount })).is_some()
+                    amount == app.session.doc.project.mesh_unit_centimeters || app.run("project.unitScale", json!({ "meshUnitCentimeters": amount })).is_some()
                 })
             })
             && match format {

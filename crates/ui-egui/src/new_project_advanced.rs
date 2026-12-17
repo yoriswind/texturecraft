@@ -88,11 +88,8 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             // Lay out the actual footer first so it cannot make the window grow each frame
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                let disabled_hint = if app.ui.new_project.file.is_none() {
-                    Some(tr("Select a 3D mesh first"))
-                } else {
-                    app.ui.new_project.unit_scale.amount().err().map(tr)
-                };
+                let disabled_hint =
+                    if app.ui.new_project.file.is_none() { Some(tr("Select a 3D mesh first")) } else { app.ui.new_project.unit_scale.amount().err().map(tr) };
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         create = ui
