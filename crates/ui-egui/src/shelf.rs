@@ -93,6 +93,7 @@ pub enum Asset {
     Alpha(&'static str),
     Library(String),
     Texture(String),
+    Procedural(texturecraft_engine::core::ProceduralKind),
 }
 
 impl Asset {
@@ -103,7 +104,7 @@ impl Asset {
 
     /// Assets a 3D view drop puts on the texture set under the pointer
     pub fn goes_onto_set(&self) -> bool {
-        self.is_material() || matches!(self, Asset::Texture(_))
+        self.is_material() || matches!(self, Asset::Texture(_) | Asset::Procedural(_) | Asset::SmartMask(_) | Asset::SavedMask(_))
     }
 }
 
@@ -140,6 +141,7 @@ pub fn apply(app: &mut TextureCraftApp, asset: &Asset) {
             return;
         }
         Asset::Alpha(id) => ("tool.brush", json!({"alpha": {"library": id}})),
+        Asset::Procedural(_) => return,
         Asset::Texture(name) => ("layer.add.image", json!({"name": name})),
     };
 
@@ -215,16 +217,22 @@ pub fn drop_target(app: &mut TextureCraftApp, ui: &Ui, response: &egui::Response
     let accepts = |drag: &ShelfDrag| match drag.asset {
         Asset::Alpha(_) => true,
         Asset::Material(_) | Asset::Library(_) => zone != DropZone::Brush,
-        Asset::Texture(_) => zone == DropZone::View3d,
-        Asset::SmartMask(_) | Asset::SavedMask(_) | Asset::Filter(_) => false,
+        Asset::Texture(_) | Asset::Procedural(_) => zone == DropZone::View3d,
+        Asset::SmartMask(_) | Asset::SavedMask(_) => zone == DropZone::View3d,
+        Asset::Filter(_) => false,
     };
     let onto_set = |asset: &Asset| zone == DropZone::View3d && asset.goes_onto_set();
     if let Some(drag) = response.dnd_hover_payload::<ShelfDrag>().filter(|drag| accepts(drag)) {
-        // The 3D view outlines the set under the pointer itself; its background takes nothing
         if !onto_set(&drag.asset) {
             crate::shelf_drag_ghost::outline_target(ui, response.rect);
-        } else if set_under_pointer(app, ui, response).is_some() {
-            crate::shelf_drag_ghost::accept(ui.ctx());
+        } else {
+            let accepted = match &drag.asset {
+                Asset::Texture(_) | Asset::Procedural(_) => crate::decal_drop::show_decal_footprint(app, ui, response, &drag.asset),
+                _ => set_under_pointer(app, ui, response).is_some(),
+            };
+            if accepted {
+                crate::shelf_drag_ghost::accept(ui.ctx());
+            }
         }
     }
 
@@ -232,12 +240,26 @@ pub fn drop_target(app: &mut TextureCraftApp, ui: &Ui, response: &egui::Response
     let Some(drag) = dnd_release::<ShelfDrag>(response).filter(|drag| accepts(drag)) else { return };
 
     match (&drag.asset, pointer) {
+        (Asset::SmartMask(name), _) if zone == DropZone::View3d => {
+            if let Some(ts) = set_under_pointer(app, ui, response) {
+                app.run("mask.smart.fill", json!({"ts": ts, "name": name}));
+            }
+        }
+        (Asset::SavedMask(path), _) if zone == DropZone::View3d => {
+            if let Some(ts) = set_under_pointer(app, ui, response) {
+                app.run("mask.smart.fill", json!({"ts": ts, "path": path}));
+            }
+        }
         // The background takes nothing
-        (Asset::Texture(name), Some(position)) => {
+        (Asset::Texture(_) | Asset::Procedural(_), Some(position)) => {
             let Some(texture_set) = set_under_pointer(app, ui, response) else { return };
 
+            let Ok(set) = app.session.doc.project.texture_set(texture_set) else { return };
             let drop = DecalDrop {
-                image: name.clone(),
+                texture_material: set.material,
+                project_id: app.session.project_id,
+                mesh_id: app.session.mesh_id,
+                asset: drag.asset.clone(),
                 texture_set,
                 view_position: position - response.rect.min,
                 view_size: response.rect.size(),

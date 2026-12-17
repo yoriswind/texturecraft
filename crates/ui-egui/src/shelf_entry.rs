@@ -212,7 +212,7 @@ impl ShelfEntry {
         })
     }
 
-    /// The drag payload's asset; brushes and procedurals don't drag
+    /// The drag payload's asset; brushes and environments do not drag
     pub(crate) fn asset(&self) -> Option<Asset> {
         match self {
             ShelfEntry::Material(material) => Some(Asset::Material(material.id)),
@@ -220,7 +220,8 @@ impl ShelfEntry {
             ShelfEntry::Filter(filter) => Some(Asset::Filter(filter.id)),
             ShelfEntry::Alpha(alpha) => Some(Asset::Alpha(&alpha.id)),
             ShelfEntry::Image(name) => Some(Asset::Texture(name.clone())),
-            ShelfEntry::Brush(_) | ShelfEntry::SavedBrush { .. } | ShelfEntry::Procedural(_) | ShelfEntry::Environment(_) => None,
+            ShelfEntry::Procedural(kind) => Some(Asset::Procedural(*kind)),
+            ShelfEntry::Brush(_) | ShelfEntry::SavedBrush { .. } | ShelfEntry::Environment(_) => None,
         }
     }
 

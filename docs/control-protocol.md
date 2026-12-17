@@ -855,6 +855,7 @@ images they read.
 |---|---|
 | `mask.smart.create` | `{layer?, path, name?}`: save the layer's mask (an instance without its own mask saves its source's) to `path` (`.tcmask` is appended if missing, folders are made); `name` defaults to the layer's name. Returns `{path}` |
 | `mask.smart.apply` | `{path, layer?}`: replace the layer's mask with the one in a `.tcmask` file (one undo step; images it needs are added to the project, painted pixels are fitted to the texture set) |
+| `mask.smart.fill` | `{ts, name}` or `{ts, path}`: add a top-level fill with the built-in or saved mask to the specified texture set in one undo step. Returns `{layer}`. Host paths are unavailable through automation. |
 
 In the app: right-click a layer > *Create smart mask* saves into the library folder next to the smart
 materials (never over an earlier file), and the shelf lists it under *My smart masks* (Smart masks tab,
@@ -863,18 +864,21 @@ available through `command_run` on the MCP server, which rejects host paths.
 
 ## Geometry decals
 
-`layer.add.decal {image, ...}` places an image as a decal and `layer.decal.set {layer? | effect?, ...}` edits
-one (`command.list` shows every param). Three of them keep the image's look:
+`layer.add.decal {image | procedural, ...}` places an imported image or named shelf pattern as a decal.
+`layer.decal.set {layer? | effect?, ...}` edits the frame. `command.list` lists all parameters.
 
-- `keepProportions: true` keeps the image's aspect (the decal's current ratio when it shows no image). A
-  height (`size: 0.2`) sets the width; a `[w, h]` pair or no `size` sets the height from the width. It acts
+- `keepProportions: true` keeps the image's aspect (the decal's current ratio when it shows no image). New procedural
+  decals start square. A height (`size: 0.2`) sets the width; a `[w, h]` pair or no `size` sets the height from the width. It acts
   in that call only and is not saved: the desktop Properties panel's "Keep proportions" box (on for every
   decal) sends it with each Width or Height edit.
 - `flipU` / `flipV`: mirror the image left to right / top to bottom inside the frame. They are saved with
   the decal (`flip: [u, v]`, left out while both are false, so older projects load and save unchanged).
 
-`layer.add.decal {image, position?, normal?, up?, size?, rotation?, depth?, symmetry?, symmetryFlip?}`
-places an image on the surface; `layer.decal.set` moves, resizes or turns it later. `symmetry`
+`layer.add.decal` accepts a surface position and normal, or a point in viewport pixels. For a
+confirmed viewport drop, `expectedTarget: {index, material}` rejects a point if it now hits a different
+texture set. With
+`channel: "mask"` it creates a fill layer masked by the source's luminance. `layer.decal.set` moves,
+resizes or turns the decal later. `symmetry`
 (`x`, `y`, `z` or `off`) adds a mirrored copy on the other side of the mesh: the decal reflected
 through the plane across the mesh center, perpendicular to that axis. The copy is part of the
 decal, not a second layer, so it follows every later edit and is saved with the project.

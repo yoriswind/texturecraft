@@ -590,10 +590,14 @@ pub(crate) fn viewport_of(s: &Session, p: &Value) -> Vec2 {
         Some(a) if a.len() == 2 => {
             let w = a[0].as_f64().unwrap_or(0.0) as f32;
             let h = a[1].as_f64().unwrap_or(0.0) as f32;
-            if w.is_finite() && h.is_finite() && w >= 16.0 && h >= 16.0 { Vec2::new(w.min(16384.0), h.min(16384.0)) } else { s.viewport }
+            checked_viewport_size(Vec2::new(w, h)).unwrap_or(s.viewport)
         }
         _ => s.viewport,
     }
+}
+
+pub(crate) fn checked_viewport_size(size: Vec2) -> Option<Vec2> {
+    (size.is_finite() && size.min_element() >= 16.0).then(|| size.min(Vec2::splat(16384.0)))
 }
 
 /// A `[[x, y], ...]` param of finite points, None when the key is absent.

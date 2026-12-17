@@ -992,3 +992,146 @@ fn malformed_warp_corners_copy_flips_and_a_warps_own_placement_are_rejected_and_
     assert_eq!(projection(&s, layer), before);
     assert_eq!(s.history_labels().len(), steps, "no undo step for a rejected edit");
 }
+
+/// The hover frame matches the default viewport command and does not edit the project.
+#[test]
+fn a_texture_drag_previews_the_frame_placed_at_the_same_viewport_point() {
+    use texturecraft_engine::geom::glam::Vec2;
+    let mut s = session();
+    let image = s.import_resource_bytes("ramp.png", ramp_png()).unwrap();
+    let viewport = Vec2::new(800.0, 600.0);
+    let point = viewport * 0.5;
+    let project = s.doc.project.clone();
+    let steps = s.history_labels().len();
+    let frame = texturecraft_engine::decal_cmds::preview_decal(&s, &image, point, viewport).expect("sphere at view center");
+    assert_eq!(s.history_labels().len(), steps);
+    assert!(texturecraft_engine::decal_cmds::preview_decal(&s, &image, Vec2::new(-1.0, 0.0), viewport).is_none());
+    assert!(texturecraft_engine::decal_cmds::preview_decal(&s, &image, point, Vec2::ZERO).is_none());
+    assert!(texturecraft_engine::decal_cmds::preview_decal(&s, &image, Vec2::ZERO, Vec2::splat(800.0)).is_none(), "background has no surface");
+    assert!(texturecraft_engine::decal_cmds::preview_decal(&s, "missing image", point, viewport).is_none());
+    assert_eq!(s.doc.project, project);
+    let added = execute(&mut s, "layer.add.decal", &json!({"image": image, "x": point.x, "y": point.y, "viewport": [800, 600]})).unwrap();
+    let Projection::Planar { placed: Some(placed), .. } = projection(&s, LayerId(added["layer"].as_u64().unwrap())) else { panic!("placed decal") };
+    assert_eq!(frame, placed);
+}
+
+/// Procedural decals retain their source and frame on the chosen channel or mask.
+#[test]
+fn procedural_decal_uses_a_square_frame_and_one_edit_for_channels_and_masks() {
+    use texturecraft_engine::core::{Procedural, ProceduralKind, Source};
+    use texturecraft_engine::geom::glam::Vec2;
+    for channel in ["baseColor", "mask"] {
+        let mut s = session();
+        let viewport = Vec2::new(800.0, 600.0);
+        let point = viewport * 0.5;
+        let frame = texturecraft_engine::decal_cmds::preview_procedural_decal(&s, point, viewport).unwrap();
+        assert_eq!(frame.size[0], frame.size[1]);
+        let steps = s.history_labels().len();
+        let result =
+            execute(&mut s, "layer.add.decal", &json!({"procedural": "Checker", "channel": channel, "x": point.x, "y": point.y, "viewport": [800, 600]}))
+                .unwrap();
+        assert_eq!(s.history_labels().len(), steps + 1);
+        let id = LayerId(result["layer"].as_u64().unwrap());
+        assert_eq!(result["decal"], json!(frame));
+        let expected = Source::Procedural { pattern: Procedural::new(ProceduralKind::Checker), low: [0.1; 3], high: [0.9; 3], ramp: Vec::new() };
+        if channel != "mask" {
+            let LayerKind::Fill(fill) = &s.doc.project.layer(id).unwrap().kind else { panic!("fill") };
+            assert_eq!(fill.sources.get(&Channel::BaseColor), Some(&expected));
+            assert_eq!(fill.projection, Projection::decal(frame));
+            let saved = serde_json::to_value(fill).unwrap();
+            let restored: texturecraft_engine::core::Fill = serde_json::from_value(saved).unwrap();
+            assert_eq!(&restored, fill);
+        } else {
+            let layer = s.doc.project.layer(id).unwrap();
+            let mask = layer.mask.as_ref().unwrap();
+            let texturecraft_engine::core::EffectKind::Fill { source, projection, .. } = &mask.effects[0].kind else { panic!("mask fill") };
+            assert_eq!(source, &expected);
+            assert_eq!(*projection, Projection::decal(frame));
+        }
+    }
+}
+
+/// Invalid procedural drops leave the project unchanged.
+#[test]
+fn invalid_procedural_decals_are_rejected() {
+    let mut s = session();
+    let steps = s.history_labels().len();
+    for params in [
+        json!({"procedural": "not a pattern"}),
+        json!({"procedural": "Checker", "image": "missing"}),
+        json!({"procedural": "Checker", "x": 0, "y": 0, "viewport": [800, 800]}),
+    ] {
+        assert!(execute(&mut s, "layer.add.decal", &params).is_err());
+    }
+    assert_eq!(s.history_labels().len(), steps);
+}
+
+/// A stale target cannot redirect a drop or create an undo step.
+#[test]
+fn decal_drop_rejects_a_changed_target() {
+    use texturecraft_engine::geom::glam::Vec2;
+    let mut s = session();
+    let point = Vec2::new(400.0, 300.0);
+    let material = s.doc.project.texture_set(0).unwrap().material;
+    let steps = s.history_labels().len();
+    let params = json!({"procedural": "Checker", "x": point.x, "y": point.y, "viewport": [800, 600],
+        "expectedTarget": {"index": 0, "material": material + 1}});
+    assert!(execute(&mut s, "layer.add.decal", &params).is_err());
+    assert_eq!(s.history_labels().len(), steps);
+}
+
+/// Replacing a procedural decal changes its enabled channel, including non-color channels.
+#[test]
+fn decal_image_replaces_the_enabled_roughness_source() {
+    let mut s = session();
+    let image = s.import_resource_bytes("ramp.png", ramp_png()).unwrap();
+    let added = execute(
+        &mut s,
+        "layer.add.decal",
+        &json!({"procedural": "Checker", "channel": "roughness",
+        "position": [0, 0, 1], "normal": [0, 0, 1]}),
+    )
+    .unwrap();
+    let id = LayerId(added["layer"].as_u64().unwrap());
+    use texturecraft_engine::core::Source;
+    let layer = s.doc.project.layer_mut(id).unwrap();
+    assert!(!layer.channels.contains_key(&Channel::BaseColor));
+    let LayerKind::Fill(fill) = &mut layer.kind else { panic!("fill") };
+    // An inactive image must not make replacement look like a no-op
+    fill.sources.insert(Channel::BaseColor, Source::image(&image));
+
+    let steps = s.history_labels().len();
+    execute(&mut s, "layer.decal.set", &json!({"layer": id.0, "image": image})).unwrap();
+    assert_eq!(s.history_labels().len(), steps + 1);
+    let layer = s.doc.project.layer(id).unwrap();
+    let LayerKind::Fill(fill) = &layer.kind else { panic!("fill") };
+    assert_eq!(fill.sources.get(&Channel::Roughness), Some(&Source::image(&image)));
+    assert!(!layer.channels.contains_key(&Channel::BaseColor));
+    execute(&mut s, "layer.decal.set", &json!({"layer": id.0, "image": image})).unwrap();
+    assert_eq!(s.history_labels().len(), steps + 1, "replacing the enabled image with itself changes nothing");
+}
+
+#[test]
+fn ambiguous_procedural_decal_replacement_is_rejected() {
+    let mut s = session();
+    let image = s.import_resource_bytes("ramp.png", ramp_png()).unwrap();
+    let added = execute(
+        &mut s,
+        "layer.add.decal",
+        &json!({"procedural": "Checker", "channel": "roughness",
+        "position": [0, 0, 1], "normal": [0, 0, 1]}),
+    )
+    .unwrap();
+    let id = LayerId(added["layer"].as_u64().unwrap());
+    let layer = s.doc.project.layer_mut(id).unwrap();
+    let blend = layer.channels[&Channel::Roughness].clone();
+    layer.channels.insert(Channel::BaseColor, blend);
+    let LayerKind::Fill(fill) = &mut layer.kind else { panic!("fill") };
+    let source = fill.sources[&Channel::Roughness].clone();
+    fill.sources.insert(Channel::BaseColor, source);
+    let before = projection(&s, id);
+    let steps = s.history_labels().len();
+    assert!(execute(&mut s, "layer.decal.set", &json!({"layer": id.0, "image": image})).is_err());
+    assert_eq!(projection(&s, id), before);
+    assert_eq!(s.history_labels().len(), steps);
+}

@@ -4,7 +4,7 @@ use egui::{Event, Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use texturecraft_engine::Tool;
-use texturecraft_engine::core::Channel;
+use texturecraft_engine::core::{Channel, LayerKind, ProceduralKind, Projection, Source};
 use texturecraft_engine::geom::glam::Vec2;
 use texturecraft_ui_egui::TextureCraftApp;
 use texturecraft_ui_egui::shelf::{Asset, ShelfDrag};
@@ -86,6 +86,27 @@ fn a_material_dropped_on_the_background_changes_nothing() {
     assert_eq!(harness.state().session.history_labels().len(), history);
 }
 
+#[test]
+fn a_smart_mask_drop_adds_one_fill_only_on_the_hit_set() {
+    let mut harness = sample_app();
+    let before = stack_sizes(&harness);
+    let history = harness.state().session.history_labels().len();
+    let background = point_over(&harness, None);
+    drop_asset(&mut harness, Asset::SmartMask("edge_wear"), background);
+    assert_eq!(stack_sizes(&harness), before);
+    assert_eq!(harness.state().session.history_labels().len(), history);
+
+    let model = point_over(&harness, Some(1));
+    drop_asset(&mut harness, Asset::SmartMask("edge_wear"), model);
+    assert_eq!(stack_sizes(&harness), vec![before[0], before[1] + 1]);
+    let session = &harness.state().session;
+    let id = *session.doc.project.texture_sets[1].stack.last().unwrap();
+    assert!(session.doc.project.layer(id).unwrap().mask.as_ref().is_some_and(|mask| !mask.effects.is_empty()));
+    assert_eq!(session.history_labels().len(), history + 1);
+    harness.state_mut().session.undo().unwrap();
+    assert_eq!(stack_sizes(&harness), before);
+}
+
 /// Import a small white image and return its resource name
 fn import_white_image(harness: &mut Harness<'_, TextureCraftApp>) -> String {
     let mut png = Vec::new();
@@ -125,9 +146,57 @@ fn an_image_dropped_on_another_set_asks_for_a_channel_then_goes_to_that_set() {
     assert_eq!(layer.channels.keys().copied().collect::<Vec<_>>(), [Channel::Roughness], "the image fills the picked channel");
 }
 
+#[test]
+fn a_procedural_drop_asks_for_a_channel_and_keeps_the_pattern_on_that_set() {
+    let mut harness = sample_app();
+    harness.state_mut().ui.prefs.language = "en".into();
+    let asset = Asset::Procedural(ProceduralKind::Checker);
+    let before = stack_sizes(&harness);
+
+    let background = point_over(&harness, None);
+    drop_asset(&mut harness, asset.clone(), background);
+    assert!(!menu_open(&harness, background));
+    assert_eq!(stack_sizes(&harness), before);
+
+    let position = point_over(&harness, Some(1));
+    drop_asset(&mut harness, asset, position);
+    harness.run_steps(2);
+    assert!(menu_open(&harness, position));
+    assert_eq!(stack_sizes(&harness), before, "opening the menu does not place the decal");
+
+    let distance = |node: &egui_kittest::Node<'_>| node.rect().center().distance(position);
+    harness.get_all_by_label("Roughness").min_by(|a, b| distance(a).total_cmp(&distance(b))).unwrap().click();
+    harness.run_steps(2);
+
+    let app = harness.state();
+    assert_eq!(app.session.ts(), 1);
+    assert_eq!(stack_sizes(&harness), vec![before[0], before[1] + 1]);
+    let layer = app.session.selected_layer().and_then(|id| app.session.doc.project.layer(id).ok()).unwrap();
+    let LayerKind::Fill(fill) = &layer.kind else { panic!("expected a fill layer") };
+    assert!(matches!(fill.sources.get(&Channel::Roughness), Some(Source::Procedural { pattern, .. }) if pattern.kind == ProceduralKind::Checker));
+    assert!(matches!(&fill.projection, Projection::Planar { placed: Some(frame), .. } if frame.size[0] == frame.size[1]));
+}
+
 /// Whether the drop menu is open at `position` (its Mask item near there)
 fn menu_open(harness: &Harness<'_, TextureCraftApp>, position: Pos2) -> bool {
     harness.query_all_by_label("Mask").any(|node| node.rect().center().distance(position) < MENU_REACH)
+}
+
+#[test]
+fn a_pending_decal_drop_closes_when_a_control_command_replaces_the_project() {
+    let (mut harness, position) = drop_image(Some(1));
+    let session = &harness.state().session;
+    let original_project = session.project_id;
+    let camera = session.camera;
+    assert!(menu_open(&harness, position));
+
+    let session = &mut harness.state_mut().session;
+    texturecraft_engine::execute(session, "project.new", &serde_json::json!({"mesh": "sphere", "resolution": 128})).unwrap();
+    session.camera = camera;
+    assert_ne!(session.project_id, original_project);
+    harness.run_steps(4);
+
+    assert!(!menu_open(&harness, position));
 }
 
 /// Press and release the primary button at `position`

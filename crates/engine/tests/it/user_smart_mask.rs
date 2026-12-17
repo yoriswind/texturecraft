@@ -78,6 +78,50 @@ fn a_saved_mask_applies_to_another_layer_with_parameters_pixels_and_images() {
 }
 
 #[test]
+fn dropping_a_builtin_mask_adds_one_fill_and_undo_restores_the_stack() {
+    let mut s = session(128);
+    let before = s.doc.project.layers.len();
+    let result = execute(&mut s, "mask.smart.fill", &json!({"ts": 0, "name": "edge_wear"})).unwrap();
+    let id = LayerId(result["layer"].as_u64().unwrap());
+    let layer = s.doc.project.layer(id).unwrap();
+    assert!(matches!(layer.kind, texturecraft_engine::core::LayerKind::Fill(_)));
+    assert!(layer.mask.as_ref().is_some_and(|mask| !mask.effects.is_empty()));
+    assert_eq!(s.doc.project.layers.len(), before + 1);
+    s.undo().unwrap();
+    assert_eq!(s.doc.project.layers.len(), before);
+    s.redo().unwrap();
+    assert!(s.doc.project.layer(id).unwrap().mask.is_some());
+    let count = s.doc.project.layers.len();
+    for params in [json!({"name": "edge_wear"}), json!({"ts": "0", "name": "edge_wear"}), json!({"ts": -1, "name": "edge_wear"})] {
+        assert!(execute(&mut s, "mask.smart.fill", &params).is_err());
+        assert_eq!(s.doc.project.layers.len(), count);
+    }
+}
+
+#[test]
+fn dropping_a_saved_mask_imports_pixels_and_resources_in_one_edit() {
+    let mut s = session(128);
+    let (source, image) = multi_effect_mask(&mut s);
+    let bytes = s.smart_mask_bytes(source, "Stencil").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stencil.tcmask");
+    std::fs::write(&path, bytes).unwrap();
+    let before = s.doc.project.layers.len();
+    let result = execute(&mut s, "mask.smart.fill", &json!({"ts": 0, "path": path})).unwrap();
+    let id = LayerId(result["layer"].as_u64().unwrap());
+    assert_eq!(effects(&s, id), effects(&s, source));
+    assert_eq!(painted(&s, id), painted(&s, source));
+    assert!(s.doc.resources.contains_key(&image));
+    s.undo().unwrap();
+    assert_eq!(s.doc.project.layers.len(), before);
+    s.redo().unwrap();
+    assert_eq!(painted(&s, id), painted(&s, source));
+    let before = s.doc.project.layers.len();
+    assert!(execute(&mut s, "mask.smart.fill", &json!({"ts": 0, "path": dir.path().join("missing.tcmask")})).is_err());
+    assert_eq!(s.doc.project.layers.len(), before);
+}
+
+#[test]
 fn a_saved_mask_applies_in_a_fresh_project_of_another_size() {
     let mut s = session(256);
     let (source, image) = multi_effect_mask(&mut s);
