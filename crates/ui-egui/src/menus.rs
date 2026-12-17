@@ -176,8 +176,7 @@ pub fn enabled(app: &TextureCraftApp, id: &str) -> bool {
         return app.session.project_open && app.ui.mode == Mode::Painting;
     }
     if id.starts_with("ui.manipulator.") {
-        use crate::frame_gizmo::warp_toolbar::{GizmoMode, TransformTarget};
-        return TransformTarget::of(app).is_some_and(|target| id != "ui.manipulator.surface" || target.supports(GizmoMode::PlaceOnSurface));
+        return crate::frame_gizmo::warp_toolbar::WarpTarget::of(app).is_some();
     }
     if id == "ui.soloTextureSet" {
         return app.session.project_open && app.session.doc.project.texture_sets.len() > 1;
@@ -287,11 +286,7 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
         "ui.selectAllLayers" => crate::dock::request_select_all(app, ctx),
         // The viewport reads the resolved key for the duration of the hold
         "ui.pickLayer" | "ui.hold.stencil" | "ui.hold.clone" | "ui.hold.ignoreStencil" | "ui.hold.resume" => {}
-        key if key.starts_with("ui.manipulator.") => {
-            if let Some(target) = crate::frame_gizmo::warp_toolbar::TransformTarget::of(app) {
-                target.settings(app).shortcut(key);
-            }
-        }
+        key if key.starts_with("ui.manipulator.") => app.ui.warp_toolbar.shortcut(key),
         "ui.toggleSymmetry" => crate::symmetry::toggle_brush(app),
         "ui.toggleLazy" => {
             let lazy = crate::toolbar::toggled_lazy_distance(app.session.tool.brush.lazy);
@@ -714,44 +709,15 @@ pub fn shortcuts(app: &mut TextureCraftApp, ctx: &egui::Context) {
     }
     crate::texture_set_list::take_keys(ctx, set_list_keys.0, set_list_keys.1);
 
-    for (id, view) in commands_to_invoke {
-        run_local_shortcut(app, ctx, &id, view);
-    }
-}
-
-/// A click frames the pressed canvas. A local key uses the hovered canvas
-fn run_local_shortcut(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str, clicked: Option<egui::Id>) {
-    if id != "viewport.frame" {
-        return run_shortcut(app, ctx, id);
-    }
-
-    // An earlier shortcut may have changed the mode or layout since these views were drawn
-    let uv_visible = app.ui.layout != ViewLayout::Only3D && (app.ui.mode == Mode::Painting || crate::viewport::bake_painting(app));
-    let targets = |id| match clicked {
-        Some(view) => view == id,
-        None => ctx.read_response(id).is_some_and(|view| view.enabled() && view.contains_pointer()),
-    };
-    let target_uv = targets(crate::viewport::view_2d_id());
-    let target_model = targets(crate::viewport::view_3d_id());
-    if uv_visible && (target_uv || (target_model && app.ui.layout == ViewLayout::Only2D)) {
-        if enabled(app, id) {
-            app.uv_view_reset = true;
-        }
-    } else {
-        // Preserve earlier UV requests over 3D. A shortcut outside the canvases still frames both
-        let camera_only = target_uv || target_model;
-        let pending = app.uv_view_reset;
-        invoke(app, ctx, id);
-        if camera_only {
-            app.uv_view_reset = pending;
-        }
+    for id in &commands_to_invoke {
+        run_shortcut(app, ctx, id);
     }
 }
 
 /// A viewport click that ended a text edit should run without dispatching any keys typed into the field
 pub(crate) fn after_edit(app: &mut TextureCraftApp, ctx: &egui::Context) {
-    for (id, view) in app.bindings.take_editing_clicks() {
-        run_local_shortcut(app, ctx, id, Some(view));
+    for id in app.bindings.take_editing_clicks() {
+        run_shortcut(app, ctx, id);
         ctx.request_repaint();
     }
 }
