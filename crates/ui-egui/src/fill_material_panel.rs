@@ -62,9 +62,6 @@ const PATTERN_CONTRAST: std::ops::RangeInclusive<f32> = 0.0..=2.0;
 /// Pattern balance a procedural's slider runs over: below the middle darker, above lighter
 const PATTERN_BALANCE: std::ops::RangeInclusive<f32> = -1.0..=1.0;
 
-/// The size a pattern's Resolution reads the texture set at when none is open: a new project's default
-const FALLBACK_TEXTURE_SET_SIZE: u32 = 2048;
-
 /// The Material section of the fill at `base`; `on` holds the channels the fill writes
 pub(crate) fn material_section(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, fill: &Fill, base: &Value, on: &[Channel], reader: LayerId) {
     sheet.section(tr("Material"), false);
