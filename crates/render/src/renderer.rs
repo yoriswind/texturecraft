@@ -24,12 +24,14 @@
 mod environment_filter;
 mod paint_retry;
 mod prepared_environment;
+mod uv_pipelines;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod viewport_composite_tests;
 mod viewport_height;
 pub use environment_filter::EnvironmentFilter;
 use paint_retry::PaintRetry;
 pub use prepared_environment::PreparedEnvironment;
+use uv_pipelines::UvPipelines;
 pub use viewport_height::ViewportHeight;
 
 use crate::cached_pipelines::CachedPipelines as _;
@@ -184,7 +186,7 @@ pub struct Shade {
     pub height_to_normal: texturecraft_core::HeightToNormalMethod,
     /// -1 for DirectX normal maps in the normal channel, 1 for OpenGL.
     pub normal_y: f32,
-    /// 0 material, 1 channel, 2 mesh map (aux texture), 3 UV checker.
+    /// 0 material, 1 channel, 2 mesh map (aux texture), 3 UV checker, 4 combined normal, 5 flat grey (2D view only)
     pub view_mode: u32,
     /// Channel index for view mode 1 (channel order, see the shader).
     pub channel: u32,
@@ -641,6 +643,7 @@ struct Geometry {
 struct MeshGpu {
     id: u64,
     geo: Geometry,
+    uv_vertices: Option<wgpu::Buffer>,
     /// The vertices and indices of a mesh coarse enough to subdivide for displacement, until
     /// its dense copy is built.
     coarse: Option<(Vec<Vertex>, Vec<u32>)>,
@@ -754,8 +757,7 @@ pub struct Renderer {
     mesh_pipeline: wgpu::RenderPipeline,
     /// The scene behind transmissive surfaces: `fs_mesh` without them.
     opaque_pipeline: wgpu::RenderPipeline,
-    uv_pipeline: wgpu::RenderPipeline,
-    wire_pipeline: wgpu::RenderPipeline,
+    uv_pipelines: [UvPipelines; 2],
     wire3d_pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
     /// The highlighted set's mesh edges, wider and in the highlight color
@@ -767,7 +769,6 @@ pub struct Renderer {
     missing_seam_pipeline: wgpu::RenderPipeline,
     /// The missing seams along the cage, and in the 2D view
     cage_missing_seam_pipeline: wgpu::RenderPipeline,
-    uv_missing_seam_pipeline: wgpu::RenderPipeline,
     bg_pipeline: wgpu::RenderPipeline,
     blit_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
@@ -1324,9 +1325,20 @@ impl Renderer {
             MSAA,
             Some(depth_state(true, wgpu::CompareFunction::Less)),
         );
-        let uv_pipeline = pipeline(device, "tc_uv", &layout, &module, "vs_uv", &vertex_layout, hdr_target("fs_uv", None), MSAA, always());
         let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
-        let wire_pipeline = pipeline(device, "tc_wire", &layout, &module, "vs_uv", &vertex_layout, hdr_target("fs_wire", blend), MSAA, always());
+        let tiled_layout = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<[f32; 4]>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x4],
+        })];
+        let uv_pipelines = [("vs_uv", &vertex_layout), ("vs_uv_tiles", &tiled_layout)].map(|(vs, buffers)| {
+            let make = |label, fs, blend| pipeline(device, label, &layout, &module, vs, buffers, hdr_target(fs, blend), MSAA, always());
+            UvPipelines {
+                surface: make("tc_uv", "fs_uv", None),
+                wire: make("tc_wire", "fs_wire", blend),
+                missing_seam: make("tc_uv_missing_seam", "fs_wire_missing_seam", blend),
+            }
+        });
         let wire3d_depth = Some(depth_state(false, wgpu::CompareFunction::LessEqual));
         let wire3d_pipeline =
             pipeline(device, "tc_wire3d", &layout, &module, "vs_wire3d", &vertex_layout, hdr_target("fs_wire3d", blend), MSAA, wire3d_depth.clone());
@@ -1403,8 +1415,6 @@ impl Renderer {
             MSAA,
             wire3d_depth.clone(),
         );
-        let uv_missing_seam_pipeline =
-            pipeline(device, "tc_uv_missing_seam", &layout, &module, "vs_uv", &vertex_layout, hdr_target("fs_wire_missing_seam", blend), MSAA, always());
         let missing_seam_pipeline = pipeline(
             device,
             "tc_missing_seam",
@@ -1540,8 +1550,7 @@ impl Renderer {
             refr_black: refraction_black,
             mesh_pipeline,
             opaque_pipeline,
-            uv_pipeline,
-            wire_pipeline,
+            uv_pipelines,
             wire3d_pipeline,
             overlay_pipeline,
             highlight_pipeline,
@@ -1550,7 +1559,6 @@ impl Renderer {
             cage_wire_pipeline,
             missing_seam_pipeline,
             cage_missing_seam_pipeline,
-            uv_missing_seam_pipeline,
             bg_pipeline,
             blit_pipeline,
             post_pipeline,
@@ -1661,6 +1669,11 @@ impl Renderer {
 
     /// Upload the mesh when `id` changed.
     pub fn set_mesh(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mesh: &Mesh, id: u64) {
+        self.set_mesh_with_uv_view(device, queue, mesh, id, None);
+    }
+
+    /// Like set_mesh, with optional (view u, view v, atlas u, atlas v) per vertex for mixed UV tile sizes.
+    pub fn set_mesh_with_uv_view(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mesh: &Mesh, id: u64, uv: Option<&[[f32; 4]]>) {
         if self.mesh.as_ref().is_some_and(|m| m.id == id) {
             return;
         }
@@ -1707,7 +1720,8 @@ impl Renderer {
         let world_per_uv = subdivide::world_per_uv(&vertices, &mesh.indices).unwrap_or(radius);
         let coarse = (subdivide::level_for(triangles) > 0).then(|| (vertices, mesh.indices.clone()));
         let geo = Geometry { vb, ib, draws, triangles };
-        self.mesh = Some(MeshGpu { id, geo, coarse, dense: None, world_per_uv, lines, line_draws, center, radius });
+        let uv_vertices = uv.filter(|v| v.len() == mesh.positions.len()).map(|v| upload("tc_uv_vertices", bytemuck::cast_slice(v), wgpu::BufferUsages::VERTEX));
+        self.mesh = Some(MeshGpu { id, geo, uv_vertices, coarse, dense: None, world_per_uv, lines, line_draws, center, radius });
         self.content_rev += 1;
     }
 
@@ -3948,7 +3962,7 @@ impl Renderer {
             }
         };
 
-        // A lit single-channel view is shaded like the material; the other data views bypass exposure, tone mapping, effects and shadows
+        // Only a lit channel uses material lighting and post effects in a data view
         let solo_lit = s.solo_lit && s.view_mode == 1 && s.channel <= SOLO_LIT_LAST_CHANNEL && uv_view < 0.5;
         let data = uv_view > 0.5 || (s.view_mode != 0 && !solo_lit);
         let fx = |v: f32| if s.post_effects && !data { v.clamp(0.0, 1.0) } else { 0.0 };
@@ -3983,17 +3997,24 @@ impl Renderer {
         let fx_on = dof.is_some() || sss.is_some();
         let refraction = s.refraction && !data && frame.kind == ViewKind::Scene && self.mesh.is_some();
         let cam = &frame.camera;
-        let half_h = (cam.fov.clamp(5.0, 150.0).to_radians() * 0.5).tan();
+
+        // Match the camera projection and keep the focal scale finite near the eye
+        const MIN_DEPTH: f32 = 1e-6;
+        const MIN_FOV_DEGREES: f32 = 5.0;
+        const MAX_FOV_DEGREES: f32 = 150.0;
+
+        let half_fov_tangent = (cam.fov.clamp(MIN_FOV_DEGREES, MAX_FOV_DEGREES).to_radians() * 0.5).tan();
         let height = frame.size[1].max(1) as f32;
 
         // Perspective pixels per world unit vary with depth
-        let k = if cam.ortho { height / (2.0 * cam.distance.max(1e-6) * half_h) } else { height / (2.0 * half_h) };
-        let ppw = |z: f32| if cam.ortho { k } else { k / z.max(1e-6) };
+        let projection_scale = if cam.ortho { height / (2.0 * cam.distance.max(MIN_DEPTH) * half_fov_tangent) } else { height / (2.0 * half_fov_tangent) };
+        let pixels_per_world_unit = |z: f32| if cam.ortho { projection_scale } else { projection_scale / z.max(MIN_DEPTH) };
         let dof_c = dof.map_or([0.0; 4], |[focus, aperture]| {
-            let f = if focus > 0.0 { focus } else { cam.distance };
-            [aperture.max(0.0) * radius * ppw(f), f, MAX_COC * height, sample as f32]
+            let focus_distance = if focus > 0.0 { focus } else { cam.distance };
+            [aperture.max(0.0) * radius * pixels_per_world_unit(focus_distance), focus_distance, MAX_COC * height, sample as f32]
         });
-        let sss_d = sss.map_or([0.0; 4], |m| [m[0] * radius, m[1] * radius, m[2] * radius, k]);
+        let sss_d = sss.map_or([0.0; 4], |m| [m[0] * radius, m[1] * radius, m[2] * radius, projection_scale]);
+
         let fwd = cam.forward();
         let raw = GlobalsRaw {
             view_proj: vp.to_cols_array_2d(),
@@ -4197,7 +4218,10 @@ impl Renderer {
         };
         let (pipe, wire) = match uv_ts {
             None => (&self.mesh_pipeline, frame.shade.wireframe_3d.then_some(&self.wire3d_pipeline)),
-            Some(_) => (&self.uv_pipeline, frame.shade.wireframe.then_some(&self.wire_pipeline)),
+            Some(_) => {
+                let pipelines = &self.uv_pipelines[usize::from(self.mesh.as_ref().is_some_and(|mesh| mesh.uv_vertices.is_some()))];
+                (&pipelines.surface, frame.shade.wireframe.then_some(&pipelines.wire))
+            }
         };
 
         // Transmissive surfaces refract the current behind pass
@@ -4254,9 +4278,10 @@ impl Renderer {
         let hover_set = frame.shade.set_hover.filter(|_| uv_set.is_none()).map(|hover| hover.set);
 
         // The wireframe and the highlight draw the mesh's own edges (displaced in the vertex shader too)
+        let uv_vertices = uv_set.and(mesh.uv_vertices.as_ref());
         let passes = [
-            (low_poly_shown.then_some(mesh_pipeline), &geometry.vb, &geometry.ib, &geometry.draws, uv_set, 1, hover_set),
-            (wire.filter(|_| low_poly_shown), &mesh.geo.vb, &mesh.lines, &mesh.line_draws, uv_set, 1, None),
+            (low_poly_shown.then_some(mesh_pipeline), uv_vertices.unwrap_or(&geometry.vb), &geometry.ib, &geometry.draws, uv_set, 1, hover_set),
+            (wire.filter(|_| low_poly_shown), uv_vertices.unwrap_or(&mesh.geo.vb), &mesh.lines, &mesh.line_draws, uv_set, 1, None),
             (highlight, &mesh.geo.vb, &mesh.lines, &mesh.line_draws, highlight_set, HIGHLIGHT_SHIFTS, None),
         ];
         for (pipeline, vertices, indices, ranges, only_set, instances, hover_set) in passes {
@@ -4280,8 +4305,8 @@ impl Renderer {
             && frame.shade.bake.is_some_and(|bake| bake.missing_seams.shown)
             && let Some(seams) = self.missing_seams.as_ref().filter(|seams| seams.mesh_id == mesh.id)
         {
-            pass.set_pipeline(&self.uv_missing_seam_pipeline);
-            pass.set_vertex_buffer(0, mesh.geo.vb.slice(..));
+            pass.set_pipeline(&self.uv_pipelines[usize::from(uv_vertices.is_some())].missing_seam);
+            pass.set_vertex_buffer(0, uv_vertices.unwrap_or(&mesh.geo.vb).slice(..));
             pass.set_index_buffer(seams.lines.slice(..), wgpu::IndexFormat::Uint32);
             for (range, _, set) in self.drawable(&seams.line_draws, &frame.visible, Some(texture_set)) {
                 pass.set_bind_group(1, &set.bind_group, &[]);

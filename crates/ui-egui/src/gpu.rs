@@ -111,6 +111,7 @@ pub type MissingSeamEdges = Vec<Vec<(u32, u32)>>;
 #[derive(Default)]
 pub struct SceneSync {
     pub mesh: Option<(Arc<Mesh>, u64)>,
+    uv_vertices: Option<Vec<[f32; 4]>>,
     mesh_id: u64,
     /// (texels across and down, material) per texture set, the mesh material count and the
     /// viewport texture resolution (display shift).
@@ -1268,6 +1269,7 @@ impl GpuLink {
 
         if self.mesh_id != session.mesh_id {
             out.mesh = Some((session.mesh.clone(), session.mesh_id));
+            out.uv_vertices = session.uv_view_vertices();
             self.mesh_id = session.mesh_id;
             self.aux.clear();
             self.aux_retried.clear();
@@ -1777,7 +1779,7 @@ impl GpuLink {
             }
 
             // Streamed bake maps replace document maps while the bake is visible
-            let preview = session.bake_preview_baked(texture_set);
+            let preview = session.bake_preview_baked(texture_set).filter(|_| session.bake_preview_takes_view());
             let baked = preview.or_else(|| session.doc.baked.get(&texture_set));
             let have = baked.and_then(|baked| baked.maps.get(&map));
             let revision = have.map(|data| Arc::as_ptr(data) as u64).unwrap_or(0);
@@ -1942,7 +1944,7 @@ impl CallbackTrait for ViewCallback {
         let mut composite_waiting = false;
         if let Some(mut sync) = sync {
             if let Some((mesh, id)) = &sync.mesh {
-                gpu.renderer.set_mesh(device, queue, mesh, *id);
+                gpu.renderer.set_mesh_with_uv_view(device, queue, mesh, *id, sync.uv_vertices.as_deref());
             }
             #[cfg(not(target_arch = "wasm32"))]
             let apply_started = gpu.diagnostics.as_ref().map(|_| crate::now_ms());
