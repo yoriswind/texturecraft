@@ -25,7 +25,7 @@ const PANE_MIN_HEIGHT_POINTS: f32 = 40.0;
 /// The built-in saved search after "All" that shows only the favorite assets
 const FAVORITES: &str = n_("Favorites");
 /// The reference's other built-in saved searches, shown greyed until they work
-const UNAVAILABLE_SEARCHES: [&str; 2] = [n_("3D Assets"), n_("Flattened layers")];
+const UNAVAILABLE_SEARCHES: [&str; 1] = [n_("3D Assets")];
 /// The reference's font libraries after the asset libraries, shown greyed until they work
 const FONT_LIBRARIES: [&str; 2] = [n_("System fonts"), n_("User fonts")];
 /// The pane header's caption size in points
@@ -223,7 +223,8 @@ fn header(ui: &mut Ui, title: &str, button: impl FnOnce(&mut Ui)) {
 /// Saved searches' first rows: "All", then Favorites, then the searches that aren't available
 const ALL_ROW: usize = 0;
 const FAVORITES_ROW: usize = 1;
-const FIXED_SEARCH_ROWS: usize = 2;
+const FLATTENED_ROW: usize = 2;
+const FIXED_SEARCH_ROWS: usize = 3;
 
 /// "All", Favorites, then the saved queries; the header's button saves the current one, a right-click deletes one
 fn saved_searches(app: &mut TextureCraftApp, ui: &mut Ui) {
@@ -238,7 +239,11 @@ fn saved_searches(app: &mut TextureCraftApp, ui: &mut Ui) {
     });
 
     let favorites_only = app.ui.shelf_favorites_only;
-    let all_selected = !favorites_only && app.ui.shelf_filter.is_empty() && app.ui.shelf_path.is_empty() && app.ui.shelf_tab == crate::shelf_tabs::NO_TYPE;
+    let all_selected = !app.ui.shelf_flattened_only
+        && !favorites_only
+        && app.ui.shelf_filter.is_empty()
+        && app.ui.shelf_path.is_empty()
+        && app.ui.shelf_tab == crate::shelf_tabs::NO_TYPE;
     let first_saved_row = FIXED_SEARCH_ROWS + UNAVAILABLE_SEARCHES.len();
     let row_height = ui.spacing().interact_size.y;
     let total_rows = first_saved_row + app.ui.shelf_saved_searches.len();
@@ -266,6 +271,14 @@ fn saved_searches(app: &mut TextureCraftApp, ui: &mut Ui) {
                     continue;
                 }
 
+                if row == FLATTENED_ROW {
+                    if ui.selectable_label(app.ui.shelf_flattened_only, tr("Flattened layers")).clicked() {
+                        crate::shelf_toolbar::reset_query(app);
+                        app.ui.shelf_flattened_only = true;
+                    }
+                    continue;
+                }
+
                 if let Some(name) = UNAVAILABLE_SEARCHES.get(row - FIXED_SEARCH_ROWS) {
                     ui.add_enabled(false, egui::Button::selectable(false, tr(name))).on_disabled_hover_text(tr(NOT_AVAILABLE));
                     continue;
@@ -274,7 +287,8 @@ fn saved_searches(app: &mut TextureCraftApp, ui: &mut Ui) {
                 let saved_index = row - first_saved_row;
                 let Some(saved) = app.ui.shelf_saved_searches.get(saved_index) else { continue };
 
-                let selected = saved.favorites_only == favorites_only
+                let selected = saved.flattened_only == app.ui.shelf_flattened_only
+                    && saved.favorites_only == favorites_only
                     && saved.filter == app.ui.shelf_filter
                     && saved.tab == app.ui.shelf_tab
                     && saved.path == app.ui.shelf_path;
@@ -282,6 +296,7 @@ fn saved_searches(app: &mut TextureCraftApp, ui: &mut Ui) {
                 if response.clicked() {
                     (app.ui.shelf_filter, app.ui.shelf_tab, app.ui.shelf_path) = (saved.filter.clone(), saved.tab, saved.path.clone());
                     app.ui.shelf_favorites_only = saved.favorites_only;
+                    app.ui.shelf_flattened_only = saved.flattened_only;
                 }
 
                 response.context_menu(|ui| {
@@ -309,11 +324,13 @@ fn current_query(app: &TextureCraftApp) -> SavedSearch {
         filter.as_str()
     } else if let Some(folder) = path.last() {
         crate::shelf_folders::name(path.len() - 1, folder)
+    } else if app.ui.shelf_flattened_only {
+        tr("Flattened layers")
     } else if favorites_only {
         tr(FAVORITES)
     } else {
         TABS.get(tab).map_or_else(|| tr("All"), |(_, _, label)| tr(label))
     };
 
-    SavedSearch { name: name.to_owned(), filter: filter.clone(), tab, path: path.clone(), favorites_only }
+    SavedSearch { name: name.to_owned(), filter: filter.clone(), tab, path: path.clone(), favorites_only, flattened_only: app.ui.shelf_flattened_only }
 }

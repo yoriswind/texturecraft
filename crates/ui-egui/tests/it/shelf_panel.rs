@@ -92,6 +92,40 @@ fn the_search_narrows_the_picked_type_and_greys_types_without_matches() {
 }
 
 #[test]
+fn flattened_layers_search_shows_generated_images_and_excludes_identical_imports() {
+    use serde_json::{Value, json};
+    use texturecraft_engine::{Session, execute};
+
+    let mut harness = shelf(REFERENCE_WINDOW);
+    let session = &mut harness.state_mut().session;
+    let folder = execute(session, "layer.add.group", &Value::Null).unwrap()["layer"].as_u64().unwrap();
+    execute(session, "layer.add.fill", &json!({"color": [0.7, 0.1, 0.2]})).unwrap();
+    execute(session, "layer.flatten", &json!({"layer": folder})).unwrap();
+    let generated = session.doc.project.flattened_resources.first().unwrap().clone();
+    let png = session.doc.resources[&generated].as_ref().clone();
+    let imported = session.import_resource_bytes("Imported copy.png", png).unwrap();
+
+    let project = Session::from_project_bytes(&session.to_project_bytes().unwrap()).unwrap();
+    harness.state_mut().session = project;
+    harness.run_steps(3);
+    button(&harness, "Saved searches").click();
+    harness.run_steps(3);
+    harness.get_by_label("Flattened layers").click();
+    harness.run_steps(3);
+
+    assert!(harness.state().ui.shelf_flattened_only);
+    assert!(harness.query_by_label(&generated).is_some());
+    assert!(harness.query_by_label(&imported).is_none());
+
+    button(&harness, "Reset query").click();
+    harness.run_steps(3);
+    assert!(!harness.state().ui.shelf_flattened_only);
+    harness.state_mut().ui.shelf_filter = "Imported copy".into();
+    harness.run_steps(3);
+    assert!(harness.query_by_label(&imported).is_some());
+}
+
+#[test]
 fn unavailable_project_images_do_not_make_textures_match() {
     let mut harness = shelf(REFERENCE_WINDOW);
     harness.state_mut().session.doc.resources.insert("unavailable-preview.png".into(), vec![0].into());
@@ -214,6 +248,7 @@ fn many_saved_searches_keep_the_path_filter_reachable() {
             tab: MATERIALS_TYPE,
             path: Vec::new(),
             favorites_only: false,
+            flattened_only: false,
         })
         .collect();
     harness.run_steps(3);
@@ -234,6 +269,7 @@ fn a_long_saved_search_list_can_select_the_last_query() {
             tab: MATERIALS_TYPE,
             path: Vec::new(),
             favorites_only: false,
+            flattened_only: false,
         })
         .collect();
     harness.run_steps(3);
@@ -474,8 +510,14 @@ fn the_smallest_saved_search_pane_can_scroll_to_and_select_the_last_query() {
     harness.state_mut().ui.shelf_panes.saved_searches = true;
     harness.state_mut().ui.shelf_panes.filter_by_path = true;
     harness.state_mut().ui.shelf_panes_split = 0.0;
-    harness.state_mut().ui.shelf_saved_searches =
-        vec![SavedSearch { name: "Rust search".into(), filter: "rust".into(), tab: MATERIALS_TYPE, path: Vec::new(), favorites_only: false }];
+    harness.state_mut().ui.shelf_saved_searches = vec![SavedSearch {
+        name: "Rust search".into(),
+        filter: "rust".into(),
+        tab: MATERIALS_TYPE,
+        path: Vec::new(),
+        favorites_only: false,
+        flattened_only: false,
+    }];
     harness.run_steps(3);
 
     scroll_pane_to_end(&mut harness, "SAVED SEARCHES");

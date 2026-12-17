@@ -11,6 +11,7 @@ fn swap_query(ui: &mut crate::state::UiState, query: &mut ShelfQuery) {
     std::mem::swap(&mut ui.shelf_tab, &mut query.tab);
     std::mem::swap(&mut ui.shelf_path, &mut query.path);
     std::mem::swap(&mut ui.shelf_favorites_only, &mut query.favorites_only);
+    std::mem::swap(&mut ui.shelf_flattened_only, &mut query.flattened_only);
 }
 
 /// The second Assets panel's body: the Assets panel drawn with its own query

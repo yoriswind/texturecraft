@@ -280,6 +280,9 @@ pub fn body(app: &mut TextureCraftApp, ui: &mut Ui) {
 
         all_entries
             .into_iter()
+            .filter(|entry| {
+                !app.ui.shelf_flattened_only || matches!(entry, ShelfEntry::Image(name) if app.session.doc.project.flattened_resources.contains(name))
+            })
             .filter(|entry| entry.matches(&filter))
             .filter_map(|entry| {
                 let rank = if ranks.is_empty() { None } else { ranks.get(&entry.identity()).copied() };
@@ -304,14 +307,15 @@ pub fn body(app: &mut TextureCraftApp, ui: &mut Ui) {
 
     // Saved smart materials and masks count toward their tabs even without tiles; they can't be favorites yet
     let favorites_only = app.ui.shelf_favorites_only;
-    let in_user_library = !favorites_only && folder.len() <= 1 && folder.first().is_none_or(|library| library == crate::shelf_entry::USER);
+    let in_user_library =
+        !app.ui.shelf_flattened_only && !favorites_only && folder.len() <= 1 && folder.first().is_none_or(|library| library == crate::shelf_entry::USER);
     let saved_materials_matching = saved_matching(app, &filter, false);
     let saved_masks_matching = saved_matching(app, &filter, true);
     for (tab, saved) in [(Tab::Smart, saved_materials_matching), (Tab::Masks, saved_masks_matching)] {
         if in_user_library && let Some(count) = TABS.iter().position(|(shown, _, _)| *shown == tab).and_then(|position| counts.get_mut(position)) {
             *count += saved;
         }
-        if path_pane_open && !favorites_only && saved > 0 && crate::shelf_tabs::shows(picked_tab, tab) {
+        if path_pane_open && !app.ui.shelf_flattened_only && !favorites_only && saved > 0 && crate::shelf_tabs::shows(picked_tab, tab) {
             applicable.push(vec![crate::shelf_entry::USER.to_string()]);
         }
     }
@@ -323,7 +327,8 @@ pub fn body(app: &mut TextureCraftApp, ui: &mut Ui) {
 
     let tab = app.ui.shelf_tab;
     let shown_tab = TABS.get(tab).map(|(shown, _, _)| *shown);
-    let show_user_brushes = !favorites_only
+    let show_user_brushes = !app.ui.shelf_flattened_only
+        && !favorites_only
         && crate::shelf_tabs::shows(tab, Tab::Brushes)
         && folder.len() <= 2
         && folder.iter().zip([crate::shelf_entry::USER, "Brushes"]).all(|(selected, part)| selected == part);
