@@ -469,3 +469,43 @@ fn a_map_preview_paints_the_visible_low_poly_even_if_hidden_in_setup() {
     pointer(&mut h, at, Some(false));
     assert!(h.state().session.doc.bake_paint.contains_key(&(0, BakePaintTarget::Cage)));
 }
+
+#[test]
+fn additive_cage_stroke_does_not_repeat_a_shared_frame_boundary() {
+    fn stroke(split: bool) -> (f32, f32) {
+        let mut h = harness(BakePaintTarget::Cage);
+        let center = h.state().viewport_rect.center();
+        let [a, b, c] = [-20.0, 0.0, 20.0].map(|x| center + vec2(x, 0.0));
+        let [ua, ub, uc] = [a, b, c].map(|p| picked(h.state(), p));
+        let brush = &mut h.state_mut().ui.bake_paint_brush;
+        brush.cage_blend = texturecraft_ui_egui::bake_mode::CagePaintBlend::Add;
+        brush.value = -0.1;
+        brush.spacing = 0.5;
+        // One interval per half, two intervals for the whole line.
+        brush.radius = ua.distance(uc) * 0.505 / brush.spacing;
+        brush.hardness = 1.0;
+        assert!(ub.distance(ua.lerp(uc, 0.5)) < 0.0001);
+        pointer(&mut h, a, Some(true));
+        if split {
+            pointer(&mut h, b, None);
+        }
+        pointer(&mut h, c, None);
+        pointer(&mut h, c, Some(false));
+        let map = &h.state().session.doc.bake_paint[&(0, BakePaintTarget::Cage)];
+        (map.sample(ub), map.sample(uc))
+    }
+
+    let (whole_middle, whole_end) = stroke(false);
+    let (split_middle, split_end) = stroke(true);
+    assert!(whole_middle < 0.99 && whole_end < 0.99, "both middle and terminal coverage are required");
+    assert!((whole_middle - split_middle).abs() < 0.001, "shared boundary was stamped twice");
+    assert!((whole_end - split_end).abs() < 0.001, "terminal coverage changed");
+
+    // Distinct overlapping dabs must still accumulate under Add.
+    let mut h = harness(BakePaintTarget::Cage);
+    let s = &mut h.state_mut().session;
+    let params = serde_json::json!({"points":[[0.5,0.5],[0.51,0.5]],"radius":0.05,"hardness":1.0,"signedStrength":-0.1,"blend":"add","dabsOnly":true});
+    texturecraft_engine::execute(s, "bake.cage.paint", &params).unwrap();
+    let sample = s.doc.bake_paint[&(s.ts(), BakePaintTarget::Cage)].sample(Vec2::new(0.505, 0.5));
+    assert!(sample < 0.85, "distinct overlapping dabs must accumulate");
+}
