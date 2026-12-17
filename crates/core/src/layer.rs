@@ -2362,8 +2362,8 @@ impl EffectKind {
     pub fn content_only(&self) -> Option<bool> {
         match self {
             EffectKind::Material(_) => Some(true),
-            EffectKind::Fill { .. } | EffectKind::Generator(_) | EffectKind::ColorSelection { .. } | EffectKind::Compare { .. } => Some(false),
-            EffectKind::Paint | EffectKind::Path(_) | EffectKind::Levels(_) | EffectKind::Filter(_) | EffectKind::Anchor => None,
+            EffectKind::Fill { .. } | EffectKind::ColorSelection { .. } | EffectKind::Compare { .. } => Some(false),
+            EffectKind::Generator(_) | EffectKind::Paint | EffectKind::Path(_) | EffectKind::Levels(_) | EffectKind::Filter(_) | EffectKind::Anchor => None,
         }
     }
 

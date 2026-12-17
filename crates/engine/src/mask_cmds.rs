@@ -877,7 +877,11 @@ fn add_generator(session: &mut Session, params: &Value) -> Result<Value> {
     let mut generator = Generator::new(kind);
     generator_from("effect.add.generator", params, &mut generator)?;
     let selected_layer = layer_param(session, "effect.add.generator", params)?;
-    let reader = session.doc.project.mask_owner(selected_layer);
+    let reader = if content_target(params, "effect.add.generator")? {
+        session.doc.project.content_layer(selected_layer).map_or(selected_layer, |source| source.id)
+    } else {
+        session.doc.project.mask_owner(selected_layer)
+    };
     if let Some(edit) = AnchoredMicroEdit::parse(session, "effect.add.generator", reader, params)? {
         edit.apply("effect.add.generator", &mut generator)?;
     }

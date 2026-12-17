@@ -554,7 +554,11 @@ fn neighbourhood_filters(effects: &[Effect], res: u32, channel: Option<Channel>)
 
             // Use reference-resolution reach so all callers classify the same filters as stages
             EffectKind::Generator(generator)
-                if generator.applied_global().blur > 0.0 || generator.resolution.can_reduce() || sections::generator_blur_sigma(generator) > 0.0 =>
+                if (generator.applied_global().blur > 0.0 || generator.resolution.can_reduce() || sections::generator_blur_sigma(generator) > 0.0)
+                    && channel.is_none_or(|channel| {
+                        let blend = effect.applied_blend(Some(channel));
+                        blend.mode != BlendMode::Disable && blend.opacity > 0.0
+                    }) =>
             {
                 let section_blur = sections::generator_blur_sigma(generator);
                 let section_reach = if section_blur > 0.0 { texels(section_blur) } else { 0.0 };
@@ -1760,7 +1764,15 @@ fn filter_region(
         (Job::Mask(_), Some((EffectKind::Generator(generator), blend))) => Some((generator, blend)),
         _ => None,
     };
+    let content_generator = match job {
+        Job::Content(channel) => effects.iter().filter(|effect| effect.visible).nth(index).and_then(|effect| match &effect.kind {
+            EffectKind::Generator(generator) => Some((generator, effect.applied_blend(Some(channel)))),
+            _ => None,
+        }),
+        Job::Mask(_) => None,
+    };
     let components = match job {
+        Job::Content(_) if content_generator.is_some() => 6,
         Job::Mask(_) if generator.is_some() => GENERATOR_STAGE_COMPONENTS,
         Job::Mask(_) => 1,
         Job::Content(_) => 4,
@@ -1811,6 +1823,9 @@ fn filter_region(
                 Job::Content(channel) => {
                     nodes = plan_in(inputs, &[id], &[channel], tile_x, tile_y, 0, Some(below), place, None);
                     if let Some(channel_plan) = nodes.first_mut().and_then(|node| node.chans.first_mut()) {
+                        if content_generator.is_some() {
+                            generator_maps = channel_plan.effects.get(index).map(|effect| effect.maps.clone()).unwrap_or_default();
+                        }
                         channel_plan.effects.truncate(index);
                         channel_plan.start = start;
                     }
@@ -1858,7 +1873,12 @@ fn filter_region(
                 }
 
                 coverage[offset_in_band] = 1.0;
-                values[offset_in_band * components..(offset_in_band + 1) * components].copy_from_slice(&value[..components]);
+                let pixel = &mut values[offset_in_band * components..(offset_in_band + 1) * components];
+                pixel[..4.min(components)].copy_from_slice(&value[..4.min(components)]);
+                if let Some((generator, _)) = content_generator {
+                    pixel[4] = texel.generator_ramp(generator, &generator_maps);
+                    pixel[5] = texel.generator_texture(generator).unwrap_or(0.0);
+                }
             }
         }
     };
@@ -1923,6 +1943,25 @@ fn filter_region(
     };
     let filtered = |scale: f32| -> Vec<f32> {
         let tile_resolution = ((inputs.tile_res() as f32 * scale).round() as u32).max(1);
+        if let Some((generator, applied)) = content_generator {
+            let texture_set = inputs.project.texture_set(inputs.ts).map_or(inputs.tile_res(), |set| set.resolution);
+            let packed: Vec<f32> = stack_values.par_chunks(6).map(|p| [0.0, p[4], p[5]]).flatten().collect();
+            let signals =
+                generator_region(generator, BlendMode::Replace, 1.0, &packed, &cover, (region_x, region_y, width, height), (tile_resolution, texture_set));
+            return stack_values
+                .par_chunks(6)
+                .zip(signals.par_iter())
+                .map(|(p, signal)| {
+                    let cov = p[3];
+                    let original = if cov > 0.0 { [p[0] / cov, p[1] / cov, p[2] / cov] } else { [0.0; 3] };
+                    let a = if applied.mode == BlendMode::Disable { 0.0 } else { applied.opacity.clamp(0.0, 1.0) };
+                    let components = channel.map_or(1, Channel::components);
+                    let (result, next_cov) = over_components(components, applied.mode, original, cov, [*signal; 3], a);
+                    [result[0] * next_cov, result[1] * next_cov, result[2] * next_cov, next_cov]
+                })
+                .flatten()
+                .collect();
+        }
         if let Some((generator, blend)) = generator {
             let texture_set = inputs.project.texture_set(inputs.ts).map_or(inputs.tile_res(), |set| set.resolution);
             return generator_region(generator, blend, opacity, &stack_values, &cover, (region_x, region_y, width, height), (tile_resolution, texture_set));
@@ -2023,7 +2062,13 @@ fn filter_region(
     let (first, rest) = levels.split_first().map_or((1.0, &[][..]), |(first, rest)| (*first, rest));
 
     // A generator stage's field is the mask alone
-    let field_components = if generator.is_some() { 1 } else { components };
+    let field_components = if generator.is_some() {
+        1
+    } else if content_generator.is_some() {
+        4
+    } else {
+        components
+    };
     let mut result = filtered(first);
     for &scale in rest {
         let rescaled = filtered(scale);
@@ -3076,11 +3121,15 @@ fn blend_chan(c: &ChanPlan, mode: BlendMode, a: [f32; 3], b: [f32; 3]) -> [f32; 
 
 /// Lay value `p` with weight `a` over a straight value and coverage (premultiplied "over")
 fn over(c: &ChanPlan, mode: BlendMode, v: [f32; 3], cov: f32, p: [f32; 3], a: f32) -> ([f32; 3], f32) {
+    over_components(c.comps, mode, v, cov, p, a)
+}
+
+fn over_components(comps: usize, mode: BlendMode, v: [f32; 3], cov: f32, p: [f32; 3], a: f32) -> ([f32; 3], f32) {
     if a <= 0.0 {
         return (v, cov);
     }
 
-    let b = if cov > 0.0 { blend_chan(c, mode, v, p) } else { p };
+    let b = if cov > 0.0 { if comps == 3 { blend3(mode, v, p) } else { [blend1(mode, v[0], p[0]); 3] } } else { p };
     let nc = a + cov * (1.0 - a);
     (mix3(v, b, a / nc.max(1e-5)), nc)
 }
@@ -4675,10 +4724,13 @@ impl<'a, 'b> Texel<'a, 'b> {
 
             // Neighbourhood filters come precomputed through `ChanPlan::start`
             EffectKind::Filter(filter) => (effect.point(filter, chan_plan.kind, value).map_or(value, |out| mix3(value, out, opacity)), coverage),
-            // Anchors are recorded by `eval`; mask-only effects leave content as it is
-            EffectKind::Anchor | EffectKind::Fill { .. } | EffectKind::Generator(_) | EffectKind::ColorSelection(_) | EffectKind::Compare { .. } => {
-                (value, coverage)
+            // A generator lays its scalar signal over the covered content of each enabled channel.
+            EffectKind::Generator(generator) => {
+                let generated = self.generator(generator, &effect.maps);
+                over(chan_plan, effect.blend, value, coverage, [generated; 3], opacity)
             }
+            // Anchors are recorded by `eval`; mask-only effects leave content as it is
+            EffectKind::Anchor | EffectKind::Fill { .. } | EffectKind::ColorSelection(_) | EffectKind::Compare { .. } => (value, coverage),
         }
     }
 }
@@ -7264,6 +7316,60 @@ soft {soft:?}"
         let eid = f.project.alloc_id();
         f.project.layer_mut(id).unwrap().content_effects.push(Effect::new(eid, kind));
         eid
+    }
+
+    #[test]
+    fn reduced_content_generator_schedules_only_enabled_channel() {
+        let mut f = fixture();
+        let id = fill_layer(&mut f.project, [1.0, 0.0, 0.0], 0.2);
+        let generator =
+            Generator { resolution: OutputResolution { mode: ResolutionMode::Custom, custom: 32, factor: 0 }, ..Generator::new(GeneratorKind::Position) };
+        let effect = content_fx(&mut f, id, EffectKind::Generator(generator));
+        let fx = f.project.effect_mut(effect).unwrap();
+        fx.off_channels = Channel::ALL.into_iter().filter(|channel| *channel != Channel::Roughness).collect();
+        let effects = &f.project.layer(id).unwrap().content_effects;
+        assert_eq!(neighbourhood_filters(effects, 256, Some(Channel::Roughness)).count(), 1);
+        assert_eq!(neighbourhood_filters(effects, 256, Some(Channel::BaseColor)).count(), 0);
+        let out = run(&f, None);
+        assert!(close(out.value(Channel::BaseColor, 5, 5), [1.0, 0.0, 0.0]));
+        let reduced = out.value(Channel::Roughness, 5, 5);
+        f.project.effect_mut(effect).unwrap().visible = false;
+        let baseline = run(&f, None).value(Channel::Roughness, 5, 5);
+        assert!(close(baseline, [0.2; 3]));
+        assert!(!close(reduced, baseline), "reduced generator must affect roughness");
+    }
+
+    #[test]
+    fn mask_generator_field_is_unchanged_by_content_generators() {
+        let (mut f, id) = ridge_fixture(100);
+        let mut generator = ridge_generator();
+        generator.resolution.factor = -3;
+        let mask_effect = generator_effect(&mut f, generator.clone());
+        let before = mask_row(&mut f, id, vec![mask_effect.clone()], 80..121);
+        content_fx(&mut f, id, EffectKind::Generator(generator));
+        let after = mask_row(&mut f, id, vec![mask_effect], 80..121);
+        assert_eq!(before, after);
+        assert!(before.iter().any(|v| *v > 0.1));
+    }
+
+    #[test]
+    fn content_generator_respects_channel_switches_and_opacity() {
+        let mut f = fixture();
+        let id = fill_layer(&mut f.project, [1.0, 0.0, 0.0], 0.2);
+        let generator = Generator { noise_amount: 0.0, ..Generator::new(GeneratorKind::EdgeWear) };
+        let effect = content_fx(&mut f, id, EffectKind::Generator(generator));
+        let fx = f.project.effect_mut(effect).unwrap();
+        fx.off_channels = Channel::ALL.into_iter().filter(|channel| *channel != Channel::Roughness).collect();
+        fx.opacity = 0.5;
+        let out = run(&f, None);
+        assert!(close(out.value(Channel::BaseColor, 5, 5), [1.0, 0.0, 0.0]));
+        let roughness = out.value(Channel::Roughness, 5, 5)[0];
+        f.project.effect_mut(effect).unwrap().opacity = 1.0;
+        let full = run(&f, None).value(Channel::Roughness, 5, 5)[0];
+        assert!((full - 0.2).abs() > 0.01);
+        assert!((roughness - (0.2 + full) * 0.5).abs() < 0.002);
+        f.project.effect_mut(effect).unwrap().opacity = 0.0;
+        assert!(close(run(&f, None).value(Channel::Roughness, 5, 5), [0.2; 3]));
     }
 
     #[test]

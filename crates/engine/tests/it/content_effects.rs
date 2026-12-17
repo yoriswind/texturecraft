@@ -39,8 +39,21 @@ fn content_effects_commands_inspect_and_round_trip() {
     assert!(s.doc.project.layer(LayerId(layer)).unwrap().mask.is_none(), "content effects don't create a mask");
     assert_eq!(s.target, StackTarget::Effect(LayerId(hsl)));
 
-    // Mask-only effects refuse the content, unknown targets are errors
-    assert!(execute(&mut s, "effect.add.generator", &json!({"target": "content"})).is_err());
+    // Content generators can target roughness without changing base color.
+    let generator = id(execute(&mut s, "effect.add.generator", &json!({"target": "content", "generator": "position"})).unwrap(), "effect");
+    let channels: serde_json::Map<String, Value> =
+        Channel::ALL.into_iter().map(|channel| (channel.id().to_string(), json!(channel == Channel::Roughness))).collect();
+    execute(&mut s, "effect.set", &json!({"effect": generator, "channels": channels})).unwrap();
+    let effect = s.doc.project.effect(LayerId(generator)).unwrap().1;
+    assert!(effect.off_channels.contains(&Channel::BaseColor));
+    let color = center(&mut s, Channel::BaseColor);
+    assert!(close(color, [0.0, 1.0, 0.0]));
+    let bytes = s.to_project_bytes().unwrap();
+    let restored = Session::from_project_bytes(&bytes).unwrap();
+    assert_eq!(restored.doc.project, s.doc.project);
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    assert!(s.doc.project.effect(LayerId(generator)).is_none());
     assert!(execute(&mut s, "effect.add.filter", &json!({"target": "nope"})).is_err());
 
     execute(&mut s, "effect.set", &json!({"effect": hsl, "hue": 0.0, "lightness": -1.0})).unwrap();
@@ -445,7 +458,7 @@ fn effects_copy_and_paste_between_layers_and_stacks() {
 
     assert_eq!(order, [pasted, again, inv]);
 
-    // A generator needs a mask even when content is selected
+    // The default target remains the mask, including when content was selected.
     execute(&mut s, "layer.select", &json!({"layer": high})).unwrap();
     let generator = id(execute(&mut s, "effect.add.generator", &Value::Null).unwrap(), "effect");
     execute(&mut s, "effect.cut", &json!({"effect": generator})).unwrap();
@@ -454,9 +467,8 @@ fn effects_copy_and_paste_between_layers_and_stacks() {
 
     execute(&mut s, "layer.select", &json!({"layer": low})).unwrap();
 
-    assert!(execute(&mut s, "effect.paste", &json!({"target": "content"})).is_err());
-
-    execute(&mut s, "effect.paste", &Value::Null).unwrap();
+    execute(&mut s, "effect.paste", &json!({"target": "content"})).unwrap();
+    execute(&mut s, "effect.paste", &json!({"target": "mask"})).unwrap();
     let mask = &s.doc.project.layer(LayerId(low)).unwrap().mask;
 
     assert!(mask.as_ref().is_some_and(|mask| mask.effects.iter().any(|effect| matches!(effect.kind, EffectKind::Generator(_)))));
