@@ -24,6 +24,7 @@ use crate::state::ViewLayout;
 use crate::theme::Tokens;
 use crate::toolbar::{MAX_BRUSH_SIZE, MIN_BRUSH_SIZE};
 
+mod bake_brush;
 mod closed_viewport_callback;
 mod material_priority;
 
@@ -1256,8 +1257,7 @@ fn view_3d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
 
     let gizmo_handle = gizmo_free && !app.session.stroke_active() && began_on_handle;
 
-    let painting = tool_acts(app)
-        && !popup
+    let brush_free = !popup
         && !navigating_left
         && !adjusting
         && !stencil_held
@@ -1272,6 +1272,8 @@ fn view_3d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
         && !symmetry_handle
         && !gizmo_handle
         && !DecalDrop::blocks_input(ui.ctx());
+    bake_brush::on_model(app, ui, &response, brush_free && !navigating && !holding && !focus_lost(ui.ctx()));
+    let painting = brush_free && tool_acts(app);
     let path_tool = app.session.tool.tool == Tool::Path;
     let viewport = app.session.viewport;
     let show = |app: &TextureCraftApp, point: Vec3| project(app, rect, point);
@@ -2853,10 +2855,9 @@ fn paint_2d_input(
     }
 }
 
-/// Paint the skew map under the pointer in the 2D view (a click is one dab, a drag a stroke).
+/// Paint the cage or skew map under the pointer in the 2D view
 fn bake_paint_input(app: &mut TextureCraftApp, ui: &Ui, resp: &egui::Response, to_uv: &dyn Fn(egui::Pos2) -> Vec2) {
     let last = ui.scope_id().with(("bake_paint_last", app.session.ts(), app.ui.bake_paint_brush.target as u8));
-    let brush = app.ui.bake_paint_brush;
     let started = resp.drag_started_by(PointerButton::Primary) || resp.clicked_by(PointerButton::Primary);
     if !(started || resp.dragged_by(PointerButton::Primary)) {
         return;
@@ -2866,11 +2867,7 @@ fn bake_paint_input(app: &mut TextureCraftApp, ui: &Ui, resp: &egui::Response, t
     let uv = to_uv(p);
     let previous: Option<[f32; 2]> = if started { None } else { ui.data(|d| d.get_temp(last)) };
     let points: Vec<[f32; 2]> = previous.into_iter().chain([[uv.x, uv.y]]).collect();
-    let command = match brush.target {
-        texturecraft_engine::core::BakePaintTarget::Skew => "bake.skew.paint",
-        texturecraft_engine::core::BakePaintTarget::Cage => "bake.cage.paint",
-    };
-    if app.run(command, json!({"points": points, "radius": brush.radius, "value": brush.value, "hardness": brush.hardness, "continue": !started})).is_some() {
+    if bake_brush::paint(app, &[points], !started) {
         ui.data_mut(|d| d.insert_temp(last, [uv.x, uv.y]));
     }
 }

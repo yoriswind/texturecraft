@@ -68,8 +68,21 @@ impl BakePaintMap {
         strength: f32,
         layout: &texturecraft_core::BlockScales,
     ) -> Result<(), BakeError> {
+        self.paint_paths(&[points], radius, value, hardness, strength, layout)
+    }
+
+    /// Validate the map once and restart dab spacing at each disconnected path.
+    pub fn paint_paths(
+        &mut self,
+        paths: &[impl AsRef<[Vec2]>],
+        radius: f32,
+        value: f32,
+        hardness: f32,
+        strength: f32,
+        layout: &texturecraft_core::BlockScales,
+    ) -> Result<(), BakeError> {
         let ok = radius.is_finite() && radius > 0.0 && value.is_finite() && hardness.is_finite() && strength.is_finite();
-        if !ok || points.iter().any(|p| !p.is_finite()) {
+        if !ok || paths.iter().any(|path| path.as_ref().iter().any(|p| !p.is_finite())) {
             return Err(BakeError::Invalid("the bake brush needs finite numbers and a radius above 0".into()));
         }
 
@@ -90,8 +103,12 @@ impl BakePaintMap {
         let reach = f64::from(radius) * f64::from(aspect.max(1.0));
         let view_distance = |delta: DVec2| DVec2::new(delta.x, delta.y / f64::from(aspect)).length();
 
-        for (i, p) in points.iter().enumerate() {
-            match i.checked_sub(1).and_then(|j| points.get(j)) {
+        let segments = paths.iter().flat_map(|path| {
+            let mut previous = None;
+            path.as_ref().iter().map(move |point| (previous.replace(point), point))
+        });
+        for (previous, p) in segments {
+            match previous {
                 Some(prev) => {
                     // Only dabs that can reach the map are visited, so a stroke far off it costs nothing
                     let (from, delta) = (prev.as_dvec2(), p.as_dvec2() - prev.as_dvec2());

@@ -671,6 +671,27 @@ fn painting_skew_widens_a_map_and_bad_strokes_change_nothing() {
 }
 
 #[test]
+fn disjoint_bake_paths_leave_gaps_and_apply_as_one_edit() {
+    use texturecraft_engine::geom::glam::Vec2;
+    let mut session = plane_session();
+    let key = (0, texturecraft_core::BakePaintTarget::Cage);
+    let command = "bake.cage.paint";
+    for bad in [json!({"paths": []}), json!({"paths": [[[0.2, 0.5]], [[0.8]]]}), json!({"points": [[0.2, 0.5]], "paths": [[[0.8, 0.5]]]})] {
+        assert!(execute(&mut session, command, &bad).is_err(), "{bad}");
+        assert!(!session.doc.bake_paint.contains_key(&key));
+    }
+
+    let paths = [[[0.1, 0.5], [0.3, 0.5]], [[0.7, 0.5], [0.9, 0.5]]];
+    execute(&mut session, command, &json!({"paths": paths, "size": 64, "radius": 0.04, "value": 0.0, "hardness": 1.0})).unwrap();
+    let map = &session.doc.bake_paint[&key];
+    assert!(map.sample(Vec2::new(0.2, 0.5)) < 0.5);
+    assert!(map.sample(Vec2::new(0.8, 0.5)) < 0.5);
+    assert_eq!(map.sample(Vec2::new(0.5, 0.5)), 1.0);
+    session.undo().unwrap();
+    assert!(!session.doc.bake_paint.contains_key(&key));
+}
+
+#[test]
 fn bake_brush_strokes_are_undoable_and_continuations_merge() {
     use texturecraft_core::BakePaintTarget;
     let mut session = plane_session();

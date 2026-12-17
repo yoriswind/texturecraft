@@ -1378,6 +1378,12 @@ impl Session {
         self.steps_added
     }
 
+    /// Changes on saved document edits, including merged steps, undo and redo.
+    /// A drag can continue only while it still owns the latest edit.
+    pub fn document_revision(&self) -> u64 {
+        self.save_revision
+    }
+
     /// The done steps, the oldest first
     pub fn history_labels(&self) -> Vec<String> {
         self.iter_history_labels().map(str::to_owned).collect()

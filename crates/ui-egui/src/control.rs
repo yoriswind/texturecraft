@@ -393,9 +393,26 @@ pub fn handle(app: &mut TextureCraftApp, ctx: &egui::Context, method: &str, para
             }
 
             let command_params = params.get("params").unwrap_or(&Value::Null);
+            // The undo label distinguishes skew and cage, but not the writer or texture set.
+            let bake_set = matches!(id, "bake.cage.paint" | "bake.skew.paint")
+                .then(|| command_params.get("ts").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or_else(|| app.session.ts()));
+            let bake_edit = |session: &texturecraft_engine::Session| bake_set.map(|set| (session.log_id, session.document_revision(), set));
+            let mut separate;
+            let command_params = if bake_set.is_some() && command_params["continue"] == true && app.control_bake_edit != bake_edit(&app.session) {
+                separate = command_params.clone();
+                separate["continue"] = json!(false);
+                &separate
+            } else {
+                command_params
+            };
+
             let before = app.session.camera;
             match texturecraft_engine::execute(&mut app.session, id, command_params) {
                 Ok(value) => {
+                    if bake_set.is_some() {
+                        app.control_bake_edit = bake_edit(&app.session);
+                    }
+
                     if matches!(id, "brush.preset.store" | "brush.preset.rename" | "brush.preset.delete") {
                         app.thumbs.forget_saved_files();
                     }

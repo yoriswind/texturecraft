@@ -18,7 +18,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Paint Skew Correction",
             [],
             None,
-            "{ts?, points: [[u,v],...], radius?: 0.03, value?: 1, hardness?: 0.5, strength?: 1, size?: 1024, continue?: false}",
+            "{ts?, points: [[u,v],...] | paths: [[[u,v],...],...], radius?: 0.03, value?: 1, hardness?: 0.5, strength?: 1, size?: 1024, continue?: false}",
             always,
             |session, parameters| paint(session, parameters, BakePaintTarget::Skew)
         ),
@@ -28,7 +28,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Paint Cage",
             [],
             None,
-            "{ts?, points: [[u,v],...], radius?: 0.03, value?: 1 (frontal distance multiplier, 0..1), hardness?: 0.5, strength?: 1, size?: 1024, continue?: false}",
+            "{ts?, points: [[u,v],...] | paths: [[[u,v],...],...], radius?: 0.03, value?: 1 (frontal distance multiplier, 0..1), hardness?: 0.5, strength?: 1, size?: 1024, continue?: false}",
             always,
             |session, parameters| paint(session, parameters, BakePaintTarget::Cage)
         ),
@@ -94,15 +94,11 @@ const DEFAULT_HARDNESS: f32 = 0.5;
 const DEFAULT_PAINT_SIZE_TEXELS: u64 = 1024;
 const PAINT_SIZE_RANGE_TEXELS: std::ops::RangeInclusive<u64> = 16..=4096;
 
-fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> Result<Value> {
-    let texture_set = texture_set(session, parameters)?;
-    let points = parameters
-        .get("points")
-        .and_then(Value::as_array)
+fn parse_path(points: &Value) -> Result<Vec<Vec2>> {
+    points
+        .as_array()
         .filter(|points| !points.is_empty())
-        .ok_or_else(|| bad("bake.paint", "points must contain at least one UV coordinate"))?;
-
-    let mut points = points
+        .ok_or_else(|| bad("bake.paint", "points must contain at least one UV coordinate"))?
         .iter()
         .map(|point| {
             let coordinate = |index| point.get(index).and_then(Value::as_f64).map(|value| value as f32).filter(|value| value.is_finite());
@@ -111,7 +107,16 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
                 _ => Err(bad("bake.paint", "each point must contain two finite UV coordinates")),
             }
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect()
+}
+
+fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> Result<Value> {
+    let texture_set = texture_set(session, parameters)?;
+    let mut paths = match (parameters.get("points"), parameters.get("paths")) {
+        (Some(points), None) => vec![parse_path(points)?],
+        (None, Some(Value::Array(paths))) if !paths.is_empty() => paths.iter().map(parse_path).collect::<Result<Vec<_>>>()?,
+        _ => return Err(bad("bake.paint", "provide either points or a nonempty list of paths")),
+    };
 
     let value = number(parameters, "value", 1.0, 0.0, 1.0)?;
     let radius = number(parameters, "radius", DEFAULT_RADIUS, MIN_RADIUS, 1.0)?;
@@ -137,7 +142,7 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
     let layout = session.doc.project.texture_set(texture_set)?.block_scales();
     let has_scaled_tiles = !layout.layout().2.is_empty();
     if has_scaled_tiles {
-        for point in &mut points {
+        for point in paths.iter_mut().flatten() {
             *point = Vec2::from_array(layout.view_uv(point.to_array(), point.to_array()));
         }
     }
@@ -154,14 +159,14 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
         if map.values.len() == 1 {
             *map = Arc::new(map.resized(size as u32, size as u32).map_err(|error| bad("bake.paint", error.to_string()))?);
         }
-        Arc::make_mut(map).paint_tiles(&points, radius, value, hardness, strength, &layout).map_err(|error| bad("bake.paint", error.to_string()))
+        Arc::make_mut(map).paint_paths(&paths, radius, value, hardness, strength, &layout).map_err(|error| bad("bake.paint", error.to_string()))
     })?;
 
     let region = (!has_scaled_tiles).then(|| {
         // Bilinear sampling extends each dab's reach by one paint texel
         let paint_texel = session.doc.bake_paint.get(&(texture_set, target)).map_or(0.0, |map| 1.0 / map.width.min(map.height).max(1) as f32);
         let reach = Vec2::splat(radius + paint_texel);
-        let (uv_min, uv_max) = points.iter().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(min, max), point| (min.min(*point), max.max(*point)));
+        let (uv_min, uv_max) = paths.iter().flatten().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(min, max), point| (min.min(*point), max.max(*point)));
         (uv_min - reach, uv_max + reach)
     });
     session.note_bake_paint(texture_set, region);

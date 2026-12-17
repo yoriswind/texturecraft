@@ -484,6 +484,15 @@ whole. The first `bake.skew.paint` stroke of a set (no skew map yet) turns Auto-
 `normal` map when the set has none, in the stroke's undo step. The headless CLI does not rebake by
 itself: run `bake.run` there.
 
+`bake.skew.paint` and `bake.cage.paint` take either `points` for one UV stroke or `paths` for
+disconnected strokes, for example `{"paths":[[[0.1,0.2],[0.2,0.2]],[[0.8,0.2]]]}`. The command
+checks all paths before painting and applies them as one edit without joining their endpoints.
+Over the desktop control channel, `continue: true` only extends the last control stroke
+on the same map and texture set. A viewport stroke, another document edit or undo starts
+a new undo step for the next command.
+Older engines require `points` and reject a request with only `paths`. Send each stroke separately
+to those engines to preserve the gaps.
+
 A minimal client (Python, for illustration):
 
 ```python
