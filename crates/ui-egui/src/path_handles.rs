@@ -321,7 +321,7 @@ pub(crate) fn mode_control(app: &mut TextureCraftApp, ui: &mut Ui, index: usize)
         Some(_) => 3,
     };
     let labels = ["Automatic tangents", "Mirrored tangents", "Aligned tangents", "Broken tangents"];
-    egui::ComboBox::from_id_salt("path_tangent_mode").selected_text(tr(labels[current])).show_ui(ui, |ui| {
+    egui::ComboBox::new("path_tangent_mode", tr("Tangent mode")).selected_text(tr(labels[current])).show_ui(ui, |ui| {
         for (mode, label) in labels.into_iter().enumerate() {
             if ui.selectable_label(current == mode, tr(label)).clicked() && current != mode {
                 let mut handles = seed;
