@@ -7408,6 +7408,68 @@ soft {soft:?}"
     }
 
     #[test]
+    fn private_folder_reader_observes_its_anchor_cut_through_the_mask() {
+        let render = |anchor_first: bool| {
+            let mut f = fixture();
+            let base = f.project.alloc_id();
+            let mut fill = Fill::default();
+            fill.sources.insert(
+                Channel::BaseColor,
+                Source::Procedural { pattern: Procedural::new(ProceduralKind::Checker), low: [0.1; 3], high: [0.9; 3], ramp: Vec::new() },
+            );
+            f.project.insert_layer(0, Layer::new(base, "Backdrop", LayerKind::Fill(fill), &[Channel::BaseColor]), None, false).unwrap();
+            let folder = f.project.alloc_id();
+            let mut group = Layer::new(folder, "Folder", LayerKind::folder(), &[Channel::BaseColor]);
+            group.channels.insert(Channel::BaseColor, ChannelBlend { mode: BlendMode::Passthrough, opacity: 0.5 });
+            f.project.insert_layer(0, group, None, false).unwrap();
+            let child = f.project.alloc_id();
+            let mut fill = Fill::default();
+            fill.sources.insert(Channel::BaseColor, Source::Uniform([0.2; 3]));
+            let mut layer = Layer::new(child, "Child", LayerKind::Fill(fill), &[Channel::BaseColor]);
+            let mut mask = Mask::new(MaskBackground::Black);
+            mask.effects.push(Effect::new(
+                f.project.alloc_id(),
+                EffectKind::Fill {
+                    source: Source::Procedural { pattern: Procedural::new(ProceduralKind::Checker), low: [0.0; 3], high: [1.0; 3], ramp: Vec::new() },
+                    projection: Projection::default(),
+                    sampling: Default::default(),
+                },
+            ));
+            layer.mask = Some(mask);
+            f.project.insert_layer(0, layer, Some(folder), true).unwrap();
+            let anchor = f.project.alloc_id();
+            let invert = f.project.alloc_id();
+            let mut effects = vec![Effect::new(anchor, EffectKind::Anchor), Effect::new(invert, EffectKind::Filter(Filter::Invert))];
+            if !anchor_first {
+                effects.reverse();
+            }
+            f.project.layer_mut(folder).unwrap().content_effects = effects;
+            let reader = f.project.alloc_id();
+            let mut fill = Fill::default();
+            fill.sources.insert(Channel::BaseColor, Source::Anchor { anchor, channel: Channel::BaseColor, ramp: Vec::new() });
+            f.project.insert_layer(0, Layer::new(reader, "Reader", LayerKind::Fill(fill), &[Channel::BaseColor]), None, false).unwrap();
+            try_private_folder(&f, folder).unwrap()
+        };
+        let before = render(true);
+        let after = render(false);
+        let mut changed = 0;
+        let mut unchanged = 0;
+        for y in 0..64 {
+            for x in 0..64 {
+                let a = before.value(Channel::BaseColor, x, y)[0];
+                let b = after.value(Channel::BaseColor, x, y)[0];
+                if (a - b).abs() < 0.002 {
+                    unchanged += 1;
+                } else {
+                    assert!((b - a - 0.3).abs() < 0.002, "before {a}, after {b}");
+                    changed += 1;
+                }
+            }
+        }
+        assert!(changed > 0 && unchanged > 0);
+    }
+
+    #[test]
     fn private_folder_invert_changes_only_nested_masked_child_coverage() {
         let mut f = fixture();
         let base = f.project.alloc_id();
