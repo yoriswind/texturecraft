@@ -679,8 +679,8 @@ mod tests {
     }
 
     /// Pixelate with Alpha off matches the CPU in Base Color, Roughness, Height and the mask: at
-    /// the library's size, below full opacity under a Multiply layer, set to Disable (the mask
-    /// applies it anyway), after a blur and before one, and in a partial update that reads the halo.
+    /// the library's size, below full opacity under a Multiply layer, set to Disable,
+    /// after a blur and before one, and in a partial update that reads the halo.
     #[test]
     fn pixelate_keeping_alpha_matches_the_cpu() {
         let Some(mut gpu) = headless() else { return };

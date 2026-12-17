@@ -216,6 +216,7 @@ impl PipelineFeatures {
             ),
             include_str!("../shaders/decal_point.wgsl"),
             include_str!("../shaders/stack_read.wgsl"),
+            include_str!("../shaders/blend.wgsl"),
             include_str!("../shaders/composite.wgsl"),
         ]
         .into_iter()

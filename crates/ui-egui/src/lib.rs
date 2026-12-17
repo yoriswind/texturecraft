@@ -457,9 +457,9 @@ pub struct TextureCraftApp {
     /// When the next autosave is due (seconds of app time; desktop only).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     next_autosave: f64,
-    /// The unsaved project (its id) and the stable filename of its autosave copy.
+    /// Stable autosave names for the unsaved project, before and after the filter blend format change
     #[cfg(not(target_arch = "wasm32"))]
-    unsaved_autosave_file: Option<(u64, String)>,
+    unsaved_autosave_files: [Option<(u64, String)>; 2],
     /// The dialog opening that owns the Project name widget's undo state.
     #[cfg(not(target_arch = "wasm32"))]
     project_name_editor_opening: Option<u64>,
@@ -474,9 +474,9 @@ pub struct TextureCraftApp {
     /// This run's marker in the autosave folder
     #[cfg(not(target_arch = "wasm32"))]
     session_marker: Option<texturecraft_engine::session_marker::SessionMarker>,
-    /// Keeps other running apps off the copy name this one writes a saved project's autosave to
+    /// Hold each saved project's copy names across undo and redo at the format boundary
     #[cfg(not(target_arch = "wasm32"))]
-    autosave_claim: Option<autosave_claim::AutosaveClaim>,
+    autosave_claims: [Option<autosave_claim::AutosaveClaim>; 2],
     /// What interrupted runs left to recover
     #[cfg(not(target_arch = "wasm32"))]
     autosave_recovery: Option<autosave_recovery::AutosaveRecovery>,
@@ -677,7 +677,7 @@ impl TextureCraftApp {
             last_time: 0.0,
             next_autosave,
             #[cfg(not(target_arch = "wasm32"))]
-            unsaved_autosave_file: None,
+            unsaved_autosave_files: [None, None],
             #[cfg(not(target_arch = "wasm32"))]
             project_name_editor_opening: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -689,7 +689,7 @@ impl TextureCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             session_marker: None,
             #[cfg(not(target_arch = "wasm32"))]
-            autosave_claim: None,
+            autosave_claims: [None, None],
             #[cfg(not(target_arch = "wasm32"))]
             autosave_recovery: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1461,16 +1461,15 @@ impl TextureCraftApp {
 
         self.next_autosave = now + period;
         let dir = user_dir(autosave_name::AUTOSAVE_DIR);
-        let path = match self.autosave_path(&dir) {
-            Ok(path) => path,
+        let snapshot = self.session.project_snapshot();
+        let (path, claim) = match self.autosave_destination(&dir, snapshot.project.format_version) {
+            Ok(destination) => destination,
             Err(error) => {
                 self.autosave_notice.reporter(ctx).report(dir, Err(error.to_string()));
                 return;
             }
         };
 
-        let claim = self.autosave_claim.as_ref().map(|claim| Arc::clone(&claim.lock));
-        let snapshot = self.session.project_snapshot();
         let saved_project = self.session.path.clone().map(std::path::PathBuf::from);
         let run = self.session_marker.as_ref().map(|marker| marker.id().to_owned());
         let reporter = self.autosave_notice.reporter(ctx);
