@@ -138,6 +138,44 @@ fn cycles_are_refused_and_removed_sources_detach() {
 }
 
 #[test]
+fn flattening_keeps_the_hidden_source_of_linked_destination_sets() {
+    let mut s = Session::new_project("linked", primitives::crate_scene(), "builtin:crate", None, 128).unwrap();
+    let src = id(execute(&mut s, "layer.add.fill", &json!({"roughness": 0.8})).unwrap(), "layer");
+    let made = execute(&mut s, "layer.instantiateAll", &json!({"layer": src.0})).unwrap();
+    let linked: Vec<_> = made["layers"].as_array().unwrap().iter().map(|value| LayerId(value.as_u64().unwrap())).collect();
+    assert_eq!(linked.len(), 2);
+    for set in 0..3 {
+        assert!((rough(&mut s, set) - 0.8).abs() < 1e-3);
+    }
+
+    let flat = id(execute(&mut s, "layer.flatten", &json!({"layer": src.0})).unwrap(), "layer");
+    assert!(matches!(s.doc.project.layer(flat).unwrap().kind, LayerKind::Paint));
+    assert!(!s.doc.project.layer(src).unwrap().visible);
+    for (index, layer) in linked.into_iter().enumerate() {
+        assert_eq!(s.doc.project.layer(layer).unwrap().instance_source(), Some(src));
+        assert_eq!(s.doc.project.locate(layer).unwrap().0, index + 1);
+    }
+
+    execute(&mut s, "layer.fill.set", &json!({"layer": src.0, "channel": "roughness", "value": 0.35})).unwrap();
+    assert!((rough(&mut s, 0) - 0.8).abs() < 1e-3, "the visible flatten remains baked");
+    for set in 1..3 {
+        assert!((rough(&mut s, set) - 0.35).abs() < 1e-3, "texture set {set} follows the original");
+    }
+
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert!(s.doc.project.layer(src).unwrap().visible);
+    assert!(s.doc.project.layer(flat).is_err());
+    s.redo().unwrap();
+    s.redo().unwrap();
+    assert!(!s.doc.project.layer(src).unwrap().visible);
+    assert!((rough(&mut s, 0) - 0.8).abs() < 1e-3);
+    for set in 1..3 {
+        assert!((rough(&mut s, set) - 0.35).abs() < 1e-3, "texture set {set} still follows the original");
+    }
+}
+
+#[test]
 fn paste_as_instance_and_instantiate_or_copy_across_sets() {
     let mut s = session();
     let src = id(execute(&mut s, "layer.add.fill", &json!({"roughness": 0.7})).unwrap(), "layer");
@@ -160,9 +198,12 @@ fn paste_as_instance_and_instantiate_or_copy_across_sets() {
     // Flattening an instance makes it an independent paint layer with the same look.
     let look = rough(&mut s, 1);
     execute(&mut s, "layer.remove", &json!({"layer": copy.0})).unwrap();
-    execute(&mut s, "layer.flatten", &json!({"layer": inst.0})).unwrap();
-    let l = s.doc.project.layer(inst).unwrap();
+    let flat = id(execute(&mut s, "layer.flatten", &json!({"layer": inst.0})).unwrap(), "layer");
+    let l = s.doc.project.layer(flat).unwrap();
     assert!(matches!(l.kind, LayerKind::Paint) && l.blend(Channel::Roughness).is_some());
+    assert_eq!(l.flattened_from, Some(inst));
+    assert_eq!(s.doc.project.layer(inst).unwrap().instance_source(), Some(src));
+    assert!(!s.doc.project.layer(inst).unwrap().visible);
     assert!((rough(&mut s, 1) - look).abs() < 2e-3);
 }
 

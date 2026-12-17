@@ -60,9 +60,13 @@ row, with the channels drawn by its source.
 result as image resources, and hides the folder; it is refused for a texture set with several UV
 tiles, for a visible folder holding an anchor point that a layer outside it reads, and for a
 folder whose layers' blend modes go past a channel's range (an image would clip the result).
+On a paint or fill layer, flatten creates a new paint layer above the original and hides
+the original with its effects, mask, and paint intact. Flattening a visible layer is refused
+if hiding it would remove an anchor an outside layer reads. Assets can filter the embedded
+images created by flattening a folder.
 `layer.flattenInstances {layer?}` flattens every instance of the layer (or of an instance's
-source), in every texture set, as `layer.flatten` does, in one undo step, and replies `{layers}`;
-the source layer stays as it is.
+source) across texture sets in one undo step and replies `{layers}`. Plain instances become
+paint in place, and folder instances are hidden below their new fill. The source layer is kept.
 
 `mask.export {layer?, path}` writes the layer's evaluated mask as a 16-bit grayscale PNG at the
 texture set's resolution: black where the mesh does not cover the texture, with the orientation

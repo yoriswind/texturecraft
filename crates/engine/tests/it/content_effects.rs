@@ -349,10 +349,40 @@ fn painting_into_a_content_paint_effect() {
     execute(&mut s, "tool.stroke", &json!({"points": [[180, 200], [220, 200]]})).unwrap();
     assert!(s.doc.pixels.layer(LayerId(e), Channel::Roughness).is_some());
     assert!(center(&mut s, Channel::Roughness)[0] > 0.85, "{:?}", center(&mut s, Channel::Roughness));
-    // Flattening bakes the effect into a paint layer and drops its pixels.
-    execute(&mut s, "layer.flatten", &Value::Null).unwrap();
-    assert!(s.doc.pixels.layer(LayerId(e), Channel::Roughness).is_none());
+    let source = s.selected_layer().unwrap();
+    let flat = LayerId(id(execute(&mut s, "layer.flatten", &Value::Null).unwrap(), "layer"));
+    assert_ne!(flat, source);
+    assert_eq!(s.selected_layer(), Some(flat));
+    assert_eq!(s.doc.project.layer(flat).unwrap().flattened_from, Some(source));
+    assert_eq!(s.doc.project.effect(LayerId(e)).unwrap().0, source);
+    assert!(!s.doc.project.layer(source).unwrap().visible);
+    assert!(s.doc.pixels.layer(LayerId(e), Channel::Roughness).is_some());
     assert!(center(&mut s, Channel::Roughness)[0] > 0.85);
+
+    let reopened = Session::from_project_bytes(&s.to_project_bytes().unwrap()).unwrap();
+    assert_eq!(reopened.doc.project.effect(LayerId(e)).unwrap().0, source);
+    assert!(reopened.doc.pixels.layer(LayerId(e), Channel::Roughness).is_some());
+    s.undo().unwrap();
+    assert!(s.doc.project.layer(source).unwrap().visible);
+    assert!(s.doc.project.layer(flat).is_err());
+    s.redo().unwrap();
+    assert!(!s.doc.project.layer(source).unwrap().visible);
+    assert_eq!(s.doc.project.layer(flat).unwrap().flattened_from, Some(source));
+}
+
+#[test]
+fn flattening_a_layer_protects_anchors_read_by_other_layers() {
+    let mut s = session();
+    let source = id(execute(&mut s, "layer.add.fill", &json!({"roughness": 0.3})).unwrap(), "layer");
+    let anchor = id(execute(&mut s, "effect.add.anchor", &json!({})).unwrap(), "effect");
+    execute(&mut s, "layer.add.fill", &Value::Null).unwrap();
+    execute(&mut s, "effect.add.fill", &json!({"anchor": anchor, "anchorChannel": "roughness"})).unwrap();
+    let before = s.doc.project.clone();
+    let history = s.history_labels();
+
+    assert!(execute(&mut s, "layer.flatten", &json!({"layer": source})).unwrap_err().to_string().contains("anchor"));
+    assert_eq!(s.doc.project, before);
+    assert_eq!(s.history_labels(), history);
 }
 
 #[test]

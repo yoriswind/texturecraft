@@ -656,6 +656,9 @@ pub struct Project {
     /// reads them again). Resources made in the app or imported without a file path have none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resource_sources: BTreeMap<String, crate::ResourceSource>,
+    /// Encoded project images created by flattening, keyed by their exact resource names.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub flattened_resources: BTreeSet<String>,
 }
 
 impl Project {
@@ -675,6 +678,7 @@ impl Project {
             cameras: Vec::new(),
             swatches: Vec::new(),
             resource_sources: BTreeMap::new(),
+            flattened_resources: BTreeSet::new(),
         }
     }
 
