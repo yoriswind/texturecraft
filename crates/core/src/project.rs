@@ -659,6 +659,14 @@ pub struct Project {
 }
 
 impl Project {
+    /// Whether the project uses content-generator semantics without an archive floor.
+    pub fn has_authored_content_generators(&self) -> bool {
+        self.layers
+            .values()
+            .flat_map(|layer| &layer.content_effects)
+            .any(|effect| effect.authored_content_generator && matches!(effect.kind, crate::EffectKind::Generator(_)))
+    }
+
     pub fn new(name: impl Into<String>, mesh: impl Into<String>) -> Project {
         Project {
             format_version: TANGENT_BENT_NORMAL_VERSION,
@@ -1451,15 +1459,5 @@ mod tests {
         let mut q = project();
         q.format_version = FORMAT_VERSION + 1;
         assert!(q.validate().is_err());
-    }
-}
-
-impl Project {
-    /// Whether the project uses content-generator semantics without an archive floor.
-    pub fn has_authored_content_generators(&self) -> bool {
-        self.layers
-            .values()
-            .flat_map(|layer| &layer.content_effects)
-            .any(|effect| effect.authored_content_generator && matches!(effect.kind, crate::EffectKind::Generator(_)))
     }
 }
