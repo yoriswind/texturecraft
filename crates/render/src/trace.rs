@@ -17,12 +17,13 @@
 //! refraction through the mesh (tinted by the base color on the way in). Depth of field comes from
 //! a thin-lens camera ([`TraceScene::lens`]).
 
+use std::collections::BTreeMap;
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
 use rayon::prelude::*;
 use texturecraft_compose::{Composite, ImageRes};
-use texturecraft_core::project::{DisplaySettings, EnvAlignment, LEGACY_DIELECTRIC_F0_SCALE, ToneMapping};
+use texturecraft_core::project::{DisplaySettings, EnvAlignment, LEGACY_DIELECTRIC_F0_SCALE, Project, ToneMapping};
 use texturecraft_core::{Channel, HeightToNormalMethod};
 use texturecraft_geom::glam::{Vec2, Vec3};
 use texturecraft_geom::{Bvh, Mesh, OrbitCamera};
@@ -81,6 +82,8 @@ pub struct TraceScene {
     pub(crate) light: Option<Arc<EnvSampler>>,
     /// Specular/glossiness shading (Specular color is F0, base color is diffuse).
     pub spec_gloss: bool,
+    /// Resolved named shader overrides keyed by mesh material.
+    material_shaders: BTreeMap<usize, TraceShader>,
     /// Ray offset off surfaces, scaled to the mesh.
     pub(crate) eps: f32,
     /// Subsurface scattering extinction per color channel (1 / mean free path, world units).
@@ -94,6 +97,15 @@ pub struct TraceScene {
     /// Thin lens: focus depth along the view axis (0: the camera's orbit target) and lens radius
     /// as a fraction of the mesh's bounding radius (the viewport's depth of field).
     pub lens: Option<[f32; 2]>,
+}
+
+/// Material properties used by CPU shading and transmission.
+#[derive(Clone, Copy)]
+struct TraceShader {
+    spec_gloss: bool,
+    ior: f32,
+    dielectric_f0_scale: f32,
+    scatter_sigma: Vec3,
 }
 
 /// Width of the built-in environments traced (texels).
@@ -127,6 +139,7 @@ impl TraceScene {
             tri_set: Arc::new(tri_set),
             light,
             spec_gloss: false,
+            material_shaders: BTreeMap::new(),
             eps,
             scatter_sigma: Vec3::ONE,
             radius,
@@ -137,6 +150,28 @@ impl TraceScene {
         let d = DisplaySettings::default();
         scene.set_scatter(d.scatter_color, d.scatter_radius);
         scene
+    }
+
+    /// Resolve named shaders for this scene. Unassigned sets retain the scene's display settings.
+    pub fn set_project_shaders(&mut self, project: &Project) {
+        self.material_shaders.clear();
+        for set in &project.texture_sets {
+            let Some(settings) = set.shader.as_ref().and_then(|name| project.shaders.get(name)) else { continue };
+            let display =
+                DisplaySettings { spec_gloss: settings.spec_gloss, ior: settings.ior, ior_specular: settings.ior_specular, ..project.display.clone() };
+            let floor = self.eps * 4.0;
+            let scatter_sigma = Vec3::from(settings.scatter_color.map(|c| 1.0 / (settings.scatter_radius * c * self.radius).max(floor)));
+            self.material_shaders.insert(
+                set.material,
+                TraceShader { spec_gloss: settings.spec_gloss, ior: settings.ior, dielectric_f0_scale: display.dielectric_f0_scale(), scatter_sigma },
+            );
+        }
+    }
+
+    fn shader_for_triangle(&self, triangle: u32) -> TraceShader {
+        self.tri_set.get(triangle as usize).and_then(|index| self.sets.get(*index)).and_then(|set| self.material_shaders.get(&set.material)).copied().unwrap_or(
+            TraceShader { spec_gloss: self.spec_gloss, ior: self.ior, dielectric_f0_scale: self.dielectric_f0_scale, scatter_sigma: self.scatter_sigma },
+        )
     }
 
     /// Subsurface scattering: the mean free path of each color channel is `radius` (a fraction
@@ -608,6 +643,7 @@ struct Surface {
     sheen: Vec3,
     sheen_roughness: f32,
     scatter: f32,
+    shader: TraceShader,
     /// Transmissive part of the base, its tint (the base color), and whether the ray enters the
     /// mesh here (it hit the outside of the triangle).
     transmission: f32,
@@ -699,13 +735,14 @@ fn surface(scene: &TraceScene, triangle: u32, u: f32, v: f32, origin: Vec3, dire
         Some((set, _, _)) if set.composite.channels.contains_key(&Channel::Glossiness) => 1.0 - sample_channel(Channel::Glossiness)[0],
         _ => sample_channel(Channel::Roughness)[0],
     };
-    let (diffuse, f0, metallic) = if scene.spec_gloss {
+    let shader = scene.shader_for_triangle(triangle);
+    let (diffuse, f0, metallic) = if shader.spec_gloss {
         let f0 = Vec3::from(sample_channel(Channel::Specular)).clamp(Vec3::ZERO, Vec3::ONE);
         (base * (1.0 - f0.max_element()), f0, 0.0)
     } else {
         let metallic = sample_channel(Channel::Metallic)[0].clamp(0.0, 1.0);
         let level = sample_channel(Channel::SpecularLevel)[0].clamp(0.0, 1.0);
-        (base * (1.0 - metallic), Vec3::splat(scene.dielectric_f0_scale * level).lerp(base, metallic), metallic)
+        (base * (1.0 - metallic), Vec3::splat(shader.dielectric_f0_scale * level).lerp(base, metallic), metallic)
     };
     let coat_base = if interpolated_normal.dot(-direction) > 0.0 { interpolated_normal } else { geo };
     let coat_n = match surface_texel {
@@ -734,6 +771,7 @@ fn surface(scene: &TraceScene, triangle: u32, u: f32, v: f32, origin: Vec3, dire
         sheen: Vec3::from(sample_channel(Channel::SheenColor)).clamp(Vec3::ZERO, Vec3::ONE) * scalar(Channel::SheenWeight),
         sheen_roughness: scalar(Channel::SheenRoughness).max(SHEEN_ROUGHNESS_FLOOR),
         scatter: scalar(Channel::ScatterWeight),
+        shader,
         transmission: scalar(Channel::Transmission) * (1.0 - metallic),
         base: base.clamp(Vec3::ZERO, Vec3::ONE),
         front,
@@ -1028,7 +1066,7 @@ const WALK_STEPS: usize = 48;
 /// average density over the channels) and scatter isotropically until the path leaves the
 /// mesh. Returns the exit point, the outward geometric normal there and the per-channel weight.
 fn random_walk(scene: &TraceScene, s: &Surface, rng: &mut Rng) -> Option<(Vec3, Vec3, Vec3)> {
-    let sigma = scene.scatter_sigma;
+    let sigma = s.shader.scatter_sigma;
     let mean = |v: Vec3| (v.x + v.y + v.z) / 3.0;
     let mut p = s.pos - s.geo * scene.eps;
     let mut d = cosine_around(-s.geo, rng);
@@ -1135,7 +1173,7 @@ fn trace(scene: &TraceScene, mut o: Vec3, mut d: Vec3, settings: &TraceSettings,
             });
         }
         let (wi, geo) = if glass {
-            let Some((wi, w)) = dielectric(&s, -d, scene.ior, rng) else { break };
+            let Some((wi, w)) = dielectric(&s, -d, s.shader.ior, rng) else { break };
             thr *= w;
             brdf_pdf = Some(UNSAMPLED_PDF);
             o = s.pos;
@@ -1401,6 +1439,46 @@ mod tests {
             env,
             0.0,
         )
+    }
+
+    #[test]
+    fn named_shaders_change_cpu_surface_and_keep_legacy_fallback() {
+        let env = Arc::new(EnvImage { width: 8, height: 4, data: vec![[1.0; 3]; 32] });
+        let mut scene = material_scene(env, &[(Channel::BaseColor, [0.7, 0.3, 0.1]), (Channel::Metallic, [1.0; 3]), (Channel::Specular, [0.1, 0.2, 0.3])]);
+        let mut second = scene.sets[0].clone();
+        second.material = 1;
+        scene.sets.push(second);
+        let mut project = Project::new("test", "builtin:sphere");
+        let mut first = texturecraft_core::TextureSet::new("First", 0, 128);
+        first.shader = Some("Gloss".into());
+        let mut second = texturecraft_core::TextureSet::new("Second", 1, 128);
+        second.shader = Some("Metal".into());
+        project.texture_sets = vec![first, second];
+        let mut gloss = project.shader_settings(0);
+        gloss.spec_gloss = true;
+        gloss.ior = 1.8;
+        project.shaders.insert("Gloss".into(), gloss);
+        let mut metal = project.shader_settings(1);
+        metal.ior = 1.3;
+        metal.ior_specular = true;
+        project.shaders.insert("Metal".into(), metal);
+        scene.set_project_shaders(&project);
+
+        let shade = |scene: &TraceScene| surface(scene, 0, 0.2, 0.3, Vec3::new(0.0, 0.0, 3.0), Vec3::NEG_Z, 2.0).unwrap();
+        scene.tri_set = Arc::new(vec![0]);
+        let gloss = shade(&scene);
+        scene.tri_set = Arc::new(vec![1]);
+        let metal = shade(&scene);
+        assert!(!gloss.f0.abs_diff_eq(metal.f0, 0.01));
+        assert!(gloss.shader.ior > metal.shader.ior);
+
+        project.texture_sets[1].shader = Some("Gloss".into());
+        scene.set_project_shaders(&project);
+        assert!(shade(&scene).f0.abs_diff_eq(gloss.f0, 0.001));
+        project.texture_sets[1].shader = None;
+        scene.set_project_shaders(&project);
+        assert!(!scene.shader_for_triangle(0).spec_gloss);
+        assert_eq!(scene.shader_for_triangle(0).ior, scene.ior);
     }
 
     /// How far the shaded normal of a plane leans from straight up under a height ramp along x or along y over `texture_set`'s atlas

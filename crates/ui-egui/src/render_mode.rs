@@ -418,7 +418,9 @@ fn trace_scene(app: &TextureCraftApp, cpu_materials: bool) -> TraceScene {
         }
     };
 
-    TraceScene::for_display_env(mesh, bvh, sets, display, env)
+    let mut scene = TraceScene::for_display_env(mesh, bvh, sets, display, env);
+    scene.set_project_shaders(&session.doc.project);
+    scene
 }
 
 fn settings(app: &TextureCraftApp) -> TraceSettings {

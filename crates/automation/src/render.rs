@@ -375,7 +375,8 @@ fn trace_inputs(session: &mut Session, background: [[f32; 3]; 2], cpu_shading: b
     let display = &session.doc.project.display;
     let env_image = display.environment_resource().and_then(|n| session.images.get(n));
     let (mesh, bvh) = trace_geometry(&session.mesh, &session.bvh, &sets, display);
-    let scene = TraceScene::for_display(mesh, bvh, sets, display, env_image.map(|i| i.as_ref()));
+    let mut scene = TraceScene::for_display(mesh, bvh, sets, display, env_image.map(|i| i.as_ref()));
+    scene.set_project_shaders(&session.doc.project);
     (scene, TraceDisplay { denoise: true, background, ..TraceDisplay::from_display(display) })
 }
 
