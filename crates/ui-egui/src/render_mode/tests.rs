@@ -830,7 +830,7 @@ fn ground_shadows_are_displayed_and_saved() {
     let baseline = frame(&mut app);
     texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"ground": {"enabled": true}})).unwrap();
     let grounded = frame(&mut app);
-    let darker = baseline.chunks_exact(4).zip(grounded.chunks_exact(4)).filter(|(off, on)| i16::from(off[0]) - i16::from(on[0]) > 10).count();
+    let darker = baseline.as_chunks::<4>().0.iter().zip(grounded.as_chunks::<4>().0).filter(|(off, on)| i16::from(off[0]) - i16::from(on[0]) > 10).count();
     assert!(darker > 24, "the displayed ground must cast a visible shadow, got {darker} darker pixels");
     texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"ground": {"enabled": false}})).unwrap();
     assert_eq!(frame(&mut app), baseline, "disabling Ground restores the original frame");

@@ -1081,8 +1081,9 @@ mod tests {
             };
             let (gpu_off, cpu_off) = render(false);
             let (gpu_on, cpu_on) = render(true);
-            let darker_pixels =
-                |off: &[u8], on: &[u8]| off.chunks_exact(4).zip(on.chunks_exact(4)).filter(|(off, on)| i16::from(off[0]) - i16::from(on[0]) > 10).count();
+            let darker_pixels = |off: &[u8], on: &[u8]| {
+                off.as_chunks::<4>().0.iter().zip(on.as_chunks::<4>().0).filter(|(off, on)| i16::from(off[0]) - i16::from(on[0]) > 10).count()
+            };
             gpu_darkens.push(darker_pixels(&gpu_off, &gpu_on));
             cpu_darkens.push(darker_pixels(&cpu_off, &cpu_on));
         }
@@ -1110,7 +1111,7 @@ mod tests {
         scene.ground = Ground::new(GroundSettings { reflectivity: [1.0, 0.0, 0.0], shadow_strength: 0.0, ..Default::default() }, lo, hi);
         let reflected = pixels(&scene);
         let tint = |pixel: &[u8]| i16::from(pixel[0]) - i16::from(pixel[1]);
-        assert!(before.chunks_exact(4).zip(reflected.chunks_exact(4)).any(|(off, on)| tint(on) - tint(off) > 24));
+        assert!(before.as_chunks::<4>().0.iter().zip(reflected.as_chunks::<4>().0).any(|(off, on)| tint(on) - tint(off) > 24));
     }
 
     fn upload_post_effect_fixture(headless: &Headless, tracer: &mut GpuTracer, rows: impl Iterator<Item = [[f32; 4]; 4]>) {
