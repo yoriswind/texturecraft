@@ -517,7 +517,7 @@ fn folder_content_menus_add_a_filter_and_anchor_to_the_folder() {
     let at = h.get_by_label("Select the layer content (Folder effects)").rect().center();
     right_click(&mut h, at);
     assert!(h.query_by_label_contains("Add generator").is_none());
-    h.get_by_label_contains("Invert").click();
+    h.get_by_role_and_label(egui::Role::Button, &format!("{}  Invert", egui_phosphor::regular::FUNNEL)).click();
     h.run_steps(3);
     assert_eq!(h.state().session.selected_layer(), Some(folder));
     let owner = &h.state().session.doc.project.layers[&folder];
