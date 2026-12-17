@@ -77,17 +77,17 @@ pub(crate) fn body(app: &mut TextureCraftApp, ui: &mut Ui) {
     let ts = app.session.ts();
     let instance = app.session.doc.project.texture_sets.get(ts).and_then(|set| set.shader.clone());
     let mut display = app.session.doc.project.display.clone();
-    if let Some(name) = &instance {
-        if let Some(settings) = app.session.doc.project.shaders.get(name) {
-            display.spec_gloss = settings.spec_gloss;
-            display.ao_intensity = settings.ao_intensity;
-            display.ior = settings.ior;
-            display.ior_specular = settings.ior_specular;
-            display.scatter_color = settings.scatter_color;
-            display.scatter_radius = settings.scatter_radius;
-            display.displacement = settings.displacement;
-            display.parallax = settings.parallax;
-        }
+    if let Some(name) = &instance
+        && let Some(settings) = app.session.doc.project.shaders.get(name)
+    {
+        display.spec_gloss = settings.spec_gloss;
+        display.ao_intensity = settings.ao_intensity;
+        display.ior = settings.ior;
+        display.ior_specular = settings.ior_specular;
+        display.scatter_color = settings.scatter_color;
+        display.scatter_radius = settings.scatter_radius;
+        display.displacement = settings.displacement;
+        display.parallax = settings.parallax;
     }
     let before = display.clone();
     let mut ior_specular = display.ior_specular;
@@ -100,10 +100,10 @@ pub(crate) fn body(app: &mut TextureCraftApp, ui: &mut Ui) {
         ui.label(tr("Named shaders cannot be saved until the project format supports them."));
         display.ior_specular = ior_specular;
         let settings = ShaderSettings::from(&display);
-        if settings != ShaderSettings::from(&before) {
-            if let Ok(settings) = serde_json::to_value(settings) {
-                app.run("shader.settings", json!({"name": name, "settings": settings}));
-            }
+        if settings != ShaderSettings::from(&before)
+            && let Ok(settings) = serde_json::to_value(settings)
+        {
+            app.run("shader.settings", json!({"name": name, "settings": settings}));
         }
         return;
     }
