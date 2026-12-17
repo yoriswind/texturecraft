@@ -2517,7 +2517,11 @@ fn fields_of(inp: &EvaluationInputs, channels: &[Channel], (list, around): (&[La
             insert_mask_field(inp, channels, &mut out, (id, place), mask, tiles, mask_margin);
         }
 
-        if !layer.is_group() && neighbourhood(&layer.content_effects, working_width).is_some() {
+        let private_blur = inp.private_folder.0 == Some(id)
+            && layer.is_group()
+            && layer.content_effects.iter().filter(|e| e.visible).count() == 1
+            && layer.content_effects.iter().filter(|e| e.visible).all(|e| matches!(e.kind, EffectKind::Filter(Filter::Blur { .. })));
+        if (!layer.is_group() || private_blur) && neighbourhood(&layer.content_effects, working_width).is_some() {
             for channel in field_channel_order(layer, channels).iter().filter(|channel| layer.channels.contains_key(channel)) {
                 let mut key = FieldKey::content(id, *channel, place.offset);
                 if place.instance != 0 {
@@ -4364,7 +4368,15 @@ impl<'a, 'b> Texel<'a, 'b> {
                     }
                     for c in &node.chans {
                         let ch = c.ch;
-                        for effect in &c.effects {
+                        let start = c.start.and_then(|(stage, field)| field.get(self.x, self.y).map(|pixel| (stage, pixel)));
+                        let skip = if let Some((stage, pixel)) = start {
+                            values[ch] = [pixel[0], pixel[1], pixel[2]];
+                            child_coverage[ch] = pixel[3];
+                            stage + 1
+                        } else {
+                            0
+                        };
+                        for effect in c.effects.iter().skip(skip) {
                             (values[ch], child_coverage[ch]) = self.content_effect(effect, c, values[ch], child_coverage[ch]);
                         }
                         let mode = if c.blend == BlendMode::Passthrough { BlendMode::Normal } else { c.blend };
@@ -7385,9 +7397,17 @@ soft {soft:?}"
                 return Err("unsupported folder mask");
             }
             if root {
+                let visible: Vec<_> = layer.content_effects.iter().filter(|e| e.visible).collect();
+                if visible.iter().any(|e| matches!(e.kind, EffectKind::Filter(Filter::Blur { .. }))) && visible.len() != 1 {
+                    return Err("mixed private folder blur stack");
+                }
                 if !layer.is_group()
                     || !layer.content_effects.iter().any(|e| e.visible)
-                    || layer.content_effects.iter().filter(|e| e.visible).any(|e| !matches!(e.kind, EffectKind::Filter(Filter::Invert) | EffectKind::Anchor))
+                    || layer
+                        .content_effects
+                        .iter()
+                        .filter(|e| e.visible)
+                        .any(|e| !matches!(e.kind, EffectKind::Filter(Filter::Invert) | EffectKind::Anchor | EffectKind::Filter(Filter::Blur { .. })))
                 {
                     return Err("unsupported folder effect");
                 }
@@ -7418,9 +7438,39 @@ soft {soft:?}"
         let projectors = ProjectorDepthCache::default();
         let mut inputs = EvaluationInputs::new(&inputs, &projectors);
         inputs.private_folder = PrivateFolder(Some(folder));
-        let mut out = Composite::new(&f.project.texture_sets[0].channel_list(), 64);
-        composite_evaluation_tiles(&mut inputs, &mut out, &all_tiles(64, 64), None);
+        let mut out = Composite::new(&f.project.texture_sets[0].channel_list(), f.gbuf.width);
+        composite_evaluation_tiles(&mut inputs, &mut out, &all_tiles(f.gbuf.width, f.gbuf.height), None);
         Ok(out)
+    }
+
+    #[test]
+    fn private_folder_blur_composites_cross_tile_gap_before_mask() -> Result<(), &'static str> {
+        let mut f = fixture();
+        f.gbuf = UvGBuffer::new(&f.mesh, 0, 256, 256);
+        f.project.texture_sets[0].resolution = 256;
+        let folder = f.project.alloc_id();
+        let mut group = Layer::new(folder, "Folder", LayerKind::folder(), &[Channel::Roughness]);
+        group.channels.insert(Channel::Roughness, ChannelBlend { mode: BlendMode::Passthrough, opacity: 0.5 });
+        f.project.insert_layer(0, group, None, false).map_err(|_| "folder")?;
+        let child = f.project.alloc_id();
+        f.project.insert_layer(0, Layer::new(child, "Paint", LayerKind::Paint, &[Channel::Roughness]), Some(folder), true).map_err(|_| "child")?;
+        let paint = f.pixels.layer_mut(child, Channel::Roughness, (256, 256));
+        paint.set(TILE - 1, 5, &[to_u16(0.7), to_u16(1.0)]);
+        paint.set(TILE, 5, &[to_u16(0.9), to_u16(1.0)]);
+        let effect = Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: false }));
+        f.project.layer_mut(folder).map_err(|_| "folder")?.content_effects.push(effect);
+        let blurred = try_private_folder(&f, folder)?;
+        let gap = blurred.value(Channel::Roughness, TILE + 1, 5)[0];
+        let images = ImageStore::default();
+        let mut control = Composite::new(&f.project.texture_sets[0].channel_list(), f.gbuf.width);
+        composite_tiles(&inputs(&f, &images, None), &mut control, &all_tiles(f.gbuf.width, f.gbuf.height));
+        let clean = control.value(Channel::Roughness, TILE + 1, 5)[0];
+        assert!(gap - clean > 0.001, "blur must reach the unpainted gap");
+        assert_eq!(blurred.value(Channel::Roughness, 5, 5), control.value(Channel::Roughness, 5, 5));
+        f.project.layer_mut(folder).map_err(|_| "folder")?.mask = Some(Mask::new(MaskBackground::Black));
+        let hidden = try_private_folder(&f, folder)?;
+        assert_eq!(hidden.value(Channel::Roughness, TILE + 1, 5)[0], clean, "the folder mask applies after blur");
+        Ok(())
     }
 
     #[test]
@@ -7434,8 +7484,8 @@ soft {soft:?}"
         let layer = Layer::new(child, "Paint", LayerKind::Paint, &[Channel::Roughness]);
         f.project.insert_layer(0, layer, Some(folder), true).map_err(|_| "child")?;
         let paint = f.pixels.layer_mut(child, Channel::Roughness, (256, 256));
-        paint.set(TILE - 1, 5, &[to_u16(0.2), to_u16(1.0)]);
-        paint.set(TILE, 5, &[to_u16(0.8), to_u16(1.0)]);
+        paint.set(TILE - 1, 5, &[to_u16(0.7), to_u16(1.0)]);
+        paint.set(TILE, 5, &[to_u16(0.9), to_u16(1.0)]);
         let effect = Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: false }));
         f.project.layer_mut(folder).map_err(|_| "folder")?.content_effects.push(effect.clone());
         let images = ImageStore::default();
