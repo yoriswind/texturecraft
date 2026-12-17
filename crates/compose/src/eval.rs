@@ -7558,45 +7558,51 @@ soft {soft:?}"
 
     #[test]
     fn folder_blur_region_reads_both_child_tiles() -> Result<(), &'static str> {
-        let mut f = fixture();
-        f.gbuf = UvGBuffer::new(&f.mesh, 0, 256, 256);
-        f.project.texture_sets[0].resolution = 256;
-        let folder = f.project.alloc_id();
-        f.project.insert_layer(0, Layer::new(folder, "Folder", LayerKind::folder(), &[Channel::Roughness]), None, false).map_err(|_| "folder")?;
-        let child = f.project.alloc_id();
-        let layer = Layer::new(child, "Paint", LayerKind::Paint, &[Channel::Roughness]);
-        f.project.insert_layer(0, layer, Some(folder), true).map_err(|_| "child")?;
-        let paint = f.pixels.layer_mut(child, Channel::Roughness, (256, 256));
-        paint.set(TILE - 1, 5, &[to_u16(0.7), to_u16(1.0)]);
-        paint.set(TILE, 5, &[to_u16(0.9), to_u16(1.0)]);
-        let effect = Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: false }));
-        f.project.layer_mut(folder).map_err(|_| "folder")?.content_effects.push(effect.clone());
-        let images = ImageStore::default();
-        let inputs = inputs(&f, &images, None);
-        let projectors = ProjectorDepthCache::default();
-        let mut inputs = EvaluationInputs::new(&inputs, &projectors);
-        inputs.private_folder = PrivateFolder(Some(folder));
-        let field = filter_region(
-            &inputs,
-            &[Channel::Roughness],
-            &Fields::new(),
-            (folder, DrawPlacement::default()),
-            Job::Content(Channel::Roughness),
-            &[effect],
-            (0, 2.0, Op::Blur(None)),
-            false,
-            (0, 0, 256, 256),
-            None,
-        )
-        .ok_or("blur field")?;
-        let left = field.get(TILE - 1, 5).ok_or("left")?;
-        let right = field.get(TILE, 5).ok_or("right")?;
-        let gap = field.get(TILE + 1, 5).ok_or("gap")?;
-        assert!(left[3] > 0.0 && right[3] > 0.0 && gap[3] > 0.0);
-        assert!((left[0] - right[0]).abs() < 0.3);
-        for sample in [left, right, gap] {
-            assert!((0.25..0.75).contains(&sample[0]), "blur must mix both child tiles: {sample:?}");
-        }
+        let render = |right_value: Option<f32>| -> Result<[f32; 4], &'static str> {
+            let mut f = fixture();
+            f.gbuf = UvGBuffer::new(&f.mesh, 0, 256, 256);
+            f.project.texture_sets[0].resolution = 256;
+            let folder = f.project.alloc_id();
+            f.project.insert_layer(0, Layer::new(folder, "Folder", LayerKind::folder(), &[Channel::Roughness]), None, false).map_err(|_| "folder")?;
+            let child = f.project.alloc_id();
+            let layer = Layer::new(child, "Paint", LayerKind::Paint, &[Channel::Roughness]);
+            f.project.insert_layer(0, layer, Some(folder), true).map_err(|_| "child")?;
+            let paint = f.pixels.layer_mut(child, Channel::Roughness, (256, 256));
+            paint.set(TILE - 1, 5, &[to_u16(0.7), to_u16(1.0)]);
+            if let Some(value) = right_value {
+                paint.set(TILE, 5, &[to_u16(value), to_u16(1.0)]);
+            }
+            let effect = Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: false }));
+            f.project.layer_mut(folder).map_err(|_| "folder")?.content_effects.push(effect.clone());
+            let images = ImageStore::default();
+            let inputs = inputs(&f, &images, None);
+            let projectors = ProjectorDepthCache::default();
+            let mut inputs = EvaluationInputs::new(&inputs, &projectors);
+            inputs.private_folder = PrivateFolder(Some(folder));
+            let field = filter_region(
+                &inputs,
+                &[Channel::Roughness],
+                &Fields::new(),
+                (folder, DrawPlacement::default()),
+                Job::Content(Channel::Roughness),
+                &[effect],
+                (0, 2.0, Op::Blur(None)),
+                false,
+                (0, 0, 256, 256),
+                None,
+            )
+            .ok_or("blur field")?;
+            let sample = field.get(TILE - 1, 5).ok_or("sample")?;
+            Ok([sample[0], sample[1], sample[2], sample[3]])
+        };
+        let both = render(Some(0.9))?;
+        let absent = render(None)?;
+        let changed = render(Some(0.1))?;
+        // The straight blurred value is a coverage-weighted mean.
+        assert!((absent[0] - 0.7).abs() < 0.001);
+        assert!(both[0] > absent[0] + 0.01 && both[0] < 0.9);
+        assert!(changed[0] < absent[0] - 0.01);
+        assert!(both[3] > absent[3] && (both[3] - changed[3]).abs() < 1e-6);
         Ok(())
     }
 
