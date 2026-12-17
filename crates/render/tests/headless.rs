@@ -1088,6 +1088,31 @@ fn parallax_follows_the_height_channel() {
 }
 
 #[test]
+#[ignore = "explicit adapter-backed parallax viewport run"]
+fn authored_parallax_depth_and_samples_control_the_viewport() {
+    let Some(headless) = Headless::for_required_tests() else { return };
+    let (mut h, frame) = setup_scene(headless);
+    upload_height(&mut h, |x, y| [if (x / 8 + y / 12) % 2 == 0 { 0.8 } else { -0.8 }, 0.04, 0.04, 0.04]);
+    let enabled = shaded(&frame, |s| {
+        s.parallax = true;
+        s.parallax_strength = Some(0.0);
+    });
+    let plain = render(&mut h, &frame, "parallax_authored_off");
+    let zero = render(&mut h, &enabled, "parallax_authored_zero");
+    let worst = plain.px.iter().zip(&zero.px).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+    assert!(worst <= 2, "zero depth preserves the viewport, worst difference {worst}");
+    let shallow = shaded(&enabled, |s| {
+        s.parallax_strength = Some(8.0);
+        s.parallax_samples = 2;
+    });
+    let detailed = shaded(&shallow, |s| s.parallax_samples = 32);
+    let low = render(&mut h, &shallow, "parallax_authored_two");
+    let high = render(&mut h, &detailed, "parallax_authored_32");
+    assert_ne!(zero.px, high.px, "depth shifts the textured surface");
+    assert_ne!(low.px, high.px, "sample count changes the height crossing");
+}
+
+#[test]
 fn idle_accumulation_converges_then_stops() {
     let Some((mut h, frame)) = setup() else { return };
     let taa = shaded(&frame, |s| s.taa = true);

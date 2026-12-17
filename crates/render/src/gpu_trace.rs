@@ -1401,6 +1401,72 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "explicit CPU/GPU parallax parity run"]
+    fn gpu_matches_cpu_with_authored_parallax() {
+        use Channel::*;
+        let Some(headless) = Headless::for_required_tests() else { return };
+        let pair = gpu_on(Ok(headless));
+        if pair.is_none() {
+            assert!(
+                std::env::var_os("TC_CI_LAVAPIPE").is_none() && std::env::var_os("TC_CI_DX12_FXC").is_none(),
+                "the required adapter must support GPU tracing"
+            );
+        }
+        let Some((mut h, mut t)) = pair else { return };
+        let values = [(BaseColor, [0.4; 3]), (Emissive, [0.0; 3]), (Height, [0.5; 3])];
+        let mut scene = sphere_scene(&mut h, crate::ibl::environment("Studio Contrast", 64), &values);
+        let set = &mut scene.sets[0];
+        // Signed heights and a visible, asymmetric material pattern. Height-to-normal is
+        // disabled so the result isolates the parallax lookup from normal changes.
+        set.height_in_normal = false;
+        set.height_strength = 0.5;
+        for y in 0..64 {
+            for x in 0..64 {
+                let height = if (x / 5 + y / 9) % 2 == 0 { 0.8 } else { -0.8 };
+                let glow = if (x / 8 + 2 * (y / 12)) % 3 == 0 { [0.8, 0.1, 0.05] } else { [0.05, 0.3, 0.7] };
+                set.composite.channels.get_mut(&Height).unwrap().set(x, y, &[texturecraft_texel::to_u16_signed(height)]);
+                let rgb = glow.map(texturecraft_texel::to_u16);
+                set.composite.channels.get_mut(&Emissive).unwrap().set(x, y, &rgb);
+            }
+        }
+        for (tx, ty) in all_tiles(64, 64) {
+            for kind in DisplayKind::ALL {
+                h.renderer.upload_tile(
+                    &h.device,
+                    &h.queue,
+                    0,
+                    kind,
+                    tx,
+                    ty,
+                    &tile_bytes(&set.composite, &BakedMaps::default(), texturecraft_core::AoMixing::Multiply, kind, tx, ty),
+                );
+            }
+        }
+
+        let display = TraceDisplay::from_display(&Default::default());
+        let settings = TraceSettings { bounces: 0 };
+        let mut images = Vec::new();
+        for (name, parallax) in [
+            ("legacy viewport-only", None),
+            ("zero depth", Some((Some(0.0), 16))),
+            ("two samples", Some((Some(8.0), 2))),
+            ("32 samples", Some((Some(8.0), 32))),
+        ] {
+            scene.parallax = parallax;
+            let (_, _, gpu) = t.render(&h.device, &h.queue, &h.renderer, &scene, &camera(), &settings, &display, [48, 36], 1024).unwrap();
+            let mut cpu = Tracer::new(48, 36);
+            for _ in 0..1024 {
+                cpu.pass(&scene, &camera(), &settings);
+            }
+            assert_region_means_match(name, &gpu, &cpu.rgba8(&display), 48, 36, 3.0);
+            images.push(gpu);
+        }
+        assert_eq!(images[0], images[1], "zero depth retains the legacy material lookup");
+        assert_ne!(images[1], images[3], "authored depth shifts the textured material");
+        assert_ne!(images[2], images[3], "sample count changes the crossing estimate");
+    }
+
+    #[test]
     fn gpu_matches_cpu_with_ior_specular_reflectance() {
         use Channel::*;
         let Some((mut h, mut t)) = gpu() else { return };
