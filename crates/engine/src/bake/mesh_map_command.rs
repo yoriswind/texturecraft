@@ -36,7 +36,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Bake mesh maps",
             ["Mode"],
             None,
-            "{ts?: index|[indices]|\"all\"|\"selected\", cpu?: true (skip the GPU), ...bake.settings parameters except exactTargets} â†’ {baked, tracer: [where each set's rays ran]}; settings reach sync partners, only the requested sets bake",
+            "{ts?: index|[indices]|\"all\"|\"selected\", cpu?: true (skip the GPU), ...bake.settings parameters except exactTargets} → {baked, tracer: [where each set's rays ran]}; settings reach sync partners, only the requested sets bake",
             always,
             bake_run
         ),
@@ -54,13 +54,13 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Add high definition mesh",
             [],
             None,
-            "{path} â€” a mesh file (glb, gltf, fbx, dae, usd, usda, usdc, usdz, abc, obj, ply, stl; base color textures from glTF, embedded FBX media, usdz packages and image files next to a .gltf or USD layer supply opacity)",
+            "{path} — a mesh file (glb, gltf, fbx, dae, usd, usda, usdc, usdz, abc, obj, ply, stl; base color textures from glTF, embedded FBX media, usdz packages and image files next to a .gltf or USD layer supply opacity)",
             always,
             high_add
         ),
         cmd!("bake.highPoly.remove", "Remove high definition mesh", [], None, "{index? | name? | all?: true}", always, high_remove),
         cmd!("bake.highPoly.list", "List high definition meshes", [], None, "{}", always, |s, _| Ok(meshes_json(s))),
-        cmd!("bake.cage.set", "Load cage mesh", [], None, "{path} â€” a mesh with the low poly's triangles", always, cage_set),
+        cmd!("bake.cage.set", "Load cage mesh", [], None, "{path} — a mesh with the low poly's triangles", always, cage_set),
         cmd!("bake.cage.clear", "Remove cage mesh", [], None, "{}", always, |s, _| {
             if s.doc.bake_meshes.cage.is_some() {
                 let before = s.doc.clone();
