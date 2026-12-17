@@ -56,6 +56,15 @@ viewport point, top first (`{layers: [{layer, name, channels}]}`, in the shown c
 `layer.pickAt {x, y, viewport?, layer?}` selects the top one, or `layer` if it is listed there.
 Both commands skip hidden texture sets and respect solo. A folder instance is listed by its own
 row, with the channels drawn by its source.
+
+`layer.instantiateSets {layer?, textureSets: [indices]}` creates linked instances on top of
+the chosen texture sets in one undo step. Supply distinct zero-based indices excluding
+the source layer's set. An explicit `layer` must be an unsigned integer ID and can belong to
+a different set, even when the active set has no selection. Only omitting `layer` uses the
+selected layer. A string or `null` is an error.
+The reply lists the new layer IDs in texture set order in `layers`.
+The original `layer.instantiateAll` still targets every other set.
+
 `layer.flatten {layer}` on a folder replies with a new fill layer above it holding the folder's
 result as image resources, and hides the folder; it is refused for a texture set with several UV
 tiles, for a visible folder holding an anchor point that a layer outside it reads, and for a
@@ -179,6 +188,9 @@ settings still load as stored. Restore Defaults applies to the current catalog e
 `edit.undo {steps?}` and `edit.redo {steps?}` go back or forward several steps at once (as far
 as the history reaches); `edit.history` lists the steps done and the undone ones, next first. Step names are English; a stroke is named by tool and layer (`Paint on Rust`,
 `Clone on Rust`, `Erase mask of Rust`).
+Document undo and redo keep the current shader and display settings. If undo removes the image
+used for lighting, the view switches to the default environment. `shader.undo` and `shader.redo`
+step through the built-in shader parameters changed by `display.set` and return those parameters.
 Any command takes `merge: true` to fold its edit into the previous undo step when that step has
 the same label: a drag that applies a value on every frame stays one step.
 
