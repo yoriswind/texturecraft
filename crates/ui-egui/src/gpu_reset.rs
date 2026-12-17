@@ -154,13 +154,14 @@ fn save_copy_after(app: &mut TextureCraftApp, folder: &Path, stop_cooks: impl Fn
     };
 
     std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
-    let path = app.autosave_path(folder).map_err(|error| error.to_string())?;
+    let snapshot = app.session.project_snapshot();
+    let (path, _claim) = app.autosave_destination(folder, snapshot.project.format_version).map_err(|error| error.to_string())?;
     let saved = app.session.path.as_deref().map(Path::new);
     let run = app.session_marker.as_ref().map(|marker| marker.id());
 
     // A failed origin write must still leave the restart a project to open
     let recorded = texturecraft_engine::autosave_cmds::record_origin(&path, saved, run);
-    reservation.save(&path, &app.session.project_snapshot()).map_err(|error| error.to_string())?;
+    reservation.save(&path, &snapshot).map_err(|error| error.to_string())?;
     let warning = recorded.err().map(|error| trf("The copy may not be offered for recovery. {error}", &[("error", &error)]));
     Ok((path, warning))
 }
@@ -202,6 +203,57 @@ mod tests {
     /// The project files of `folder`: its copies also keep a record and a claim beside them
     fn saved_projects(folder: &std::path::Path) -> usize {
         std::fs::read_dir(folder).unwrap().flatten().filter(|entry| entry.path().extension().is_some_and(|extension| extension == "tcraft")).count()
+    }
+
+    fn check_autosave_filter_blends(saved: bool) {
+        use serde_json::json;
+        use texturecraft_engine::core::project::FILTER_BLEND_VERSION;
+        use texturecraft_engine::formats::load_project;
+
+        let folder = tempfile::tempdir().unwrap();
+        let autosave = folder.path().join("autosave");
+        let mut app = app(Session::new_project("hero", primitives::cube(1.0), "builtin:cube", None, 128).unwrap());
+        app.session_recovery_enabled = true;
+        if saved {
+            app.session.path = Some(folder.path().join("hero.tcraft").display().to_string());
+        }
+
+        let save = |app: &mut TextureCraftApp| save_copy_after(app, &autosave, || {}).unwrap().0;
+        app.run("layer.add.fill", json!({})).unwrap();
+        let effect = app.run("effect.add.filter", json!({"target": "content", "filter": "invert"})).unwrap();
+        let earlier = save(&mut app);
+        let checkpoint = std::fs::read(&earlier).unwrap();
+        let mut settings = json!({"effect": effect["effect"], "blend": "Multiply"});
+        if saved {
+            settings["channel"] = json!("roughness");
+        }
+        app.run("effect.set", settings).unwrap();
+        let current = save(&mut app);
+
+        assert_ne!(earlier, current);
+        assert_eq!(std::fs::read(&earlier).unwrap(), checkpoint);
+        assert!(load_project(&earlier).unwrap().project.format_version < FILTER_BLEND_VERSION);
+        assert!(load_project(&current).unwrap().project.format_version >= FILTER_BLEND_VERSION);
+        let run = app.session_marker.as_ref().unwrap().id();
+        let copies = texturecraft_engine::autosave_cmds::recovery_copies(&autosave, &[run].into()).unwrap();
+        assert_eq!(copies.len(), 2);
+        assert!(copies.iter().all(|copy| copy.saved_project == app.session.path));
+
+        app.session.undo().unwrap();
+        assert_eq!(save(&mut app), earlier);
+        app.session.redo().unwrap();
+        assert_eq!(save(&mut app), current);
+        assert_eq!(saved_projects(&autosave), 2);
+    }
+
+    #[test]
+    fn autosave_filter_blends_keep_the_unsaved_projects_earlier_checkpoint() {
+        check_autosave_filter_blends(false);
+    }
+
+    #[test]
+    fn autosave_filter_blends_keep_the_saved_projects_earlier_checkpoint() {
+        check_autosave_filter_blends(true);
     }
 
     #[test]

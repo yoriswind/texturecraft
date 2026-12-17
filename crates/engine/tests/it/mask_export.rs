@@ -71,6 +71,20 @@ fn the_bitmap_is_the_mask_the_composite_is_drawn_with_in_the_same_orientation() 
 }
 
 #[test]
+fn invert_mask_inverts_the_output_of_a_blended_or_disabled_invert() {
+    use texturecraft_engine::core::BlendMode;
+    for (mode, expected) in [(BlendMode::Disable, 0.75), (BlendMode::Multiply, 0.8125)] {
+        let (mut s, layer) = session_with_mask(primitives::plane(1.0, 1), "builtin:plane", 128, 0.25);
+        let params = json!({"layer": layer.0});
+        execute(&mut s, "mask.invert", &params).unwrap();
+        s.doc.project.layer_mut(layer).unwrap().mask.as_mut().unwrap().effects.last_mut().unwrap().blend = mode;
+        execute(&mut s, "mask.invert", &params).unwrap();
+        let bitmap = s.mask_bitmaps(layer, false).unwrap().remove(0);
+        assert!((bitmap.values[64 * 128 + 64] - expected).abs() < 1e-3, "{mode:?}");
+    }
+}
+
+#[test]
 fn inverting_changes_the_bitmap_and_a_switched_off_or_missing_mask_is_an_error() {
     let (mut s, layer) = session_with_mask(primitives::material_ball(), "builtin:material_ball", 128, 0.25);
     execute(&mut s, "mask.invert", &json!({"layer": layer.0})).unwrap();

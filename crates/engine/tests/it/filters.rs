@@ -46,6 +46,15 @@ fn kinds(effects: &[texturecraft_engine::core::Effect]) -> Vec<&'static str> {
 }
 
 #[test]
+fn new_filters_start_in_replace_mode_on_content_and_masks() {
+    for target in ["content", "mask"] {
+        let mut s = session();
+        let id = add_filter(&mut s, "invert", target);
+        assert_eq!(s.doc.project.effect(id).unwrap().1.blend, texturecraft_engine::core::BlendMode::Replace);
+    }
+}
+
+#[test]
 fn a_selected_content_filter_paints_its_paint_layer_through_it() {
     let mut s = session();
     let layer = s.selected_layer().unwrap();

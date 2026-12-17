@@ -114,9 +114,9 @@ fn content_apply(layer: Operation, texel: LayerTexel, count: u32, sampled: vec4<
         content = content_over(content, source, effect, layer.ids.x);
     } else if is_extended_effect(effect.ids.y) {
         content = extended_content_effect(effect, content, layer.ids.x, texel);
-    } else if effect.ids.y != 39u {
+    } else if effect.ids.y != 39u && (effect.ids.y != 35u || layer.ids.x == 0u) {
         let filtered = effect_color(effect, content.rgb, layer.ids.x, texel.surface, texel.baked.x);
-        content = vec4(content.rgb + (filtered - content.rgb) * effect.low.w, content.a);
+        content = vec4(filter_mix(effect, layer.ids.x, content.rgb, filtered), content.a);
     }
     stack_value = content;
     stack_fetched = false;

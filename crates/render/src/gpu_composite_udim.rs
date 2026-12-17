@@ -570,7 +570,7 @@ mod tests {
 
     /// Box and distance stages run at each tile's scale and each texel takes its own tile's: a
     /// Blur, the library's Bevel and a Drop Shadow, alone, below full opacity under Multiply, set
-    /// to Disable (the mask applies it anyway) and chained.
+    /// to Disable and chained.
     #[test]
     fn box_and_distance_stages_run_per_tile_scale() {
         let Some(mut gpu) = headless() else { return };
@@ -582,6 +582,8 @@ mod tests {
             ("Blur", vec![(blur.clone(), 1.0, normal)]),
             ("Bevel", vec![(bevel.clone(), 1.0, normal)]),
             ("Drop Shadow", vec![(shadow, 1.0, normal)]),
+            // The small halo leaves the partial field below row zero
+            ("Blur with Screen", vec![(Filter::Blur { radius: 16.0, wrap: false }, 0.6, BlendMode::Screen)]),
             ("Bevel under Multiply", vec![(bevel.clone(), 0.7, BlendMode::Multiply)]),
             ("Bevel disabled", vec![(bevel.clone(), 1.0, BlendMode::Disable)]),
             ("Bevel after a blur", vec![(blur.clone(), 1.0, normal), (bevel, 0.85, normal), (Filter::Invert, 1.0, normal)]),

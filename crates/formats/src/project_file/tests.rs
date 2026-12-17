@@ -115,6 +115,32 @@ fn shared_project_schema_round_trips_the_app_document() {
 }
 
 #[test]
+fn legacy_filter_modes_keep_the_old_picture_and_new_blends_round_trip() {
+    use texturecraft_core::{BlendMode, ChannelBlend, Filter};
+    let Sample { mut pf, paint } = sample();
+    let mut content = Effect::new(pf.project.alloc_id(), EffectKind::Filter(Filter::Invert));
+    content.blend = BlendMode::Multiply;
+    content.channel_blends.insert(Channel::Roughness, ChannelBlend { mode: BlendMode::Disable, opacity: 0.6 });
+    content.channel_blends.insert(Channel::Height, ChannelBlend { mode: BlendMode::Screen, opacity: 0.4 });
+    let mut mask = Effect::new(pf.project.alloc_id(), EffectKind::Filter(Filter::Invert));
+    mask.blend = BlendMode::Disable;
+    let layer = pf.project.layer_mut(paint).unwrap();
+    layer.content_effects.push(content);
+    layer.mask = Some(Mask { effects: vec![mask], ..Mask::new(MaskBackground::Black) });
+
+    let current = load_project_bytes(&save_project_bytes(&pf).unwrap()).unwrap();
+    assert_eq!(current.project.layer(paint).unwrap(), pf.project.layer(paint).unwrap());
+    let legacy = edit_project_json(&pf, |json| json["format_version"] = REBUILT_MESH_UVS_VERSION.into());
+    let loaded = load_project_bytes(&legacy).unwrap();
+    let layer = loaded.project.layer(paint).unwrap();
+    let filter = &layer.content_effects[0];
+    assert_eq!(filter.blend, BlendMode::Replace);
+    assert_eq!(filter.channel_blends[&Channel::Roughness].mode, BlendMode::Disable);
+    assert_eq!(filter.channel_blends[&Channel::Height], ChannelBlend { mode: BlendMode::Replace, opacity: 0.4 });
+    assert_eq!(layer.mask.as_ref().unwrap().effects[0].blend, BlendMode::Replace);
+}
+
+#[test]
 fn legacy_bakes_load_as_is_without_layout_conversion() {
     let mut sample = sample();
     sample.pf.project.format_version = 1;

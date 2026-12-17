@@ -78,7 +78,7 @@ fn extended_mask_effect(effect: Operation, mask: f32, texel: LayerTexel) -> f32 
     }
 
     if kind >= POINT_OPCODES_START && kind < POINT_OPCODES_END {
-        return point_mask_effect(effect, mask, texel);
+        return blend_scalar(u32(effect.balance.z), mask, point_mask_effect(effect, mask, texel));
     }
 
     if kind >= STACK_OPCODES_START && kind < STACK_OPCODES_END {

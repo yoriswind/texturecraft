@@ -1,14 +1,16 @@
-//! Where a project's autosave copy goes. Each project has a file of its own, `<stem>-copy-<suffix>.tcraft`,
+//! Where a project's autosave copy goes. Each project and compatible format has its own file, `<stem>-copy-<suffix>.tcraft`,
 //! even if several projects share a name or a project is renamed.
 
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::Value;
 use texturecraft_engine::autosave_cmds::held_by_another_run;
 use texturecraft_engine::copy_claim::CopyClaim;
 use texturecraft_engine::core::PROJECT_EXT;
+use texturecraft_engine::core::project::FILTER_BLEND_VERSION;
 use texturecraft_engine::formats::export::sanitize_library_stem;
 
 use crate::autosave_claim::AutosaveClaim;
@@ -53,57 +55,72 @@ impl TextureCraftApp {
     }
 
     pub(crate) fn release_changed_autosave_claim(&mut self) {
-        if self.autosave_claim.as_ref().is_some_and(|claim| !claim.matches(&self.session))
-            && let Some(claim) = self.autosave_claim.take()
-        {
-            claim.release();
+        for slot in &mut self.autosave_claims {
+            if slot.as_ref().is_some_and(|claim| !claim.matches(&self.session))
+                && let Some(claim) = slot.take()
+            {
+                claim.release();
+            }
         }
     }
 
-    /// Choose an autosave destination, keeping the same name while this project holds it.
-    /// For a saved project, prefer a name that is also stable across runs.
+    #[cfg(test)]
     pub(crate) fn autosave_path(&mut self, folder: &Path) -> io::Result<PathBuf> {
+        self.autosave_destination(folder, self.session.doc.project.save_format_version()).map(|(path, _)| path)
+    }
+
+    /// Keep a checkpoint older readers can open when a filter blend first needs format 5
+    pub(crate) fn autosave_destination(&mut self, folder: &Path, version: u32) -> io::Result<(PathBuf, Option<Arc<CopyClaim>>)> {
         if let Err(error) = self.ensure_session_marker(folder) {
             log::warn!("could not mark this session for recovery: {error}");
         }
 
         self.release_changed_autosave_claim();
-        if let Some(claim) = &self.autosave_claim
+        let filter_blends = version >= FILTER_BLEND_VERSION;
+        let slot = usize::from(filter_blends);
+        if let Some(claim) = &self.autosave_claims[slot]
             && claim.lock.path().parent() == Some(folder)
         {
-            return Ok(claim.lock.path().to_path_buf());
+            return Ok((claim.lock.path().to_path_buf(), Some(Arc::clone(&claim.lock))));
         }
 
         let Some(saved) = self.session.path.as_deref() else {
             let project = self.session.project_id;
-            if let Some((owner, name)) = &self.unsaved_autosave_file
+            if let Some((owner, name)) = &self.unsaved_autosave_files[slot]
                 && *owner == project
             {
-                return Ok(folder.join(name));
+                return Ok((folder.join(name), None));
             }
 
-            let name = file_name(&self.session.doc.project.name, new_suffix(project));
+            let name = file_name(&self.session.doc.project.name, new_suffix(project, filter_blends));
             let path = folder.join(&name);
-            self.unsaved_autosave_file = Some((project, name));
-            return Ok(path);
+            self.unsaved_autosave_files[slot] = Some((project, name));
+            return Ok((path, None));
         };
 
         let saved_path = absolute(Path::new(saved));
         let stem = saved_path.file_stem().map_or_else(|| self.session.doc.project.name.clone(), |stem| stem.to_string_lossy().into_owned());
         let key = saved_path.as_os_str().as_encoded_bytes();
         let own = self.session_marker.as_ref().map(|marker| marker.id());
-        let suffixes = (0..MAX_COPY_NAMES).map(|attempt| copy_suffix(key, attempt)).chain(std::iter::once_with(|| new_suffix(self.session.project_id)));
+
+        // Keep the old range intact, including every fallback for simultaneous runs
+        let first = if filter_blends { MAX_COPY_NAMES } else { 0 };
+        let suffixes = (first..first + MAX_COPY_NAMES)
+            .map(|attempt| copy_suffix(key, attempt))
+            .chain(std::iter::once_with(|| new_suffix(self.session.project_id, filter_blends)));
 
         let mut claim_error = None;
         for (attempt, suffix) in suffixes.enumerate() {
             let copy = folder.join(file_name(&stem, suffix));
-            let legacy_project = (attempt == 0).then_some(saved_path.as_path());
+            let legacy_project = (!filter_blends && attempt == 0).then_some(saved_path.as_path());
 
             // Hold the name before checking which run wrote the copy
             match CopyClaim::take(&copy) {
                 Ok(Some(lock)) if !held_by_another_run(&copy, own, legacy_project) => {
-                    self.autosave_claim = Some(AutosaveClaim::new(&self.session, saved, lock));
-                    return Ok(copy);
+                    let claim = AutosaveClaim::new(&self.session, saved, lock);
+                    let writer = Arc::clone(&claim.lock);
+                    self.autosave_claims[slot] = Some(claim);
+                    return Ok((copy, Some(writer)));
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -219,12 +236,13 @@ fn copy_suffix(key: &[u8], attempt: u32) -> u64 {
 
 /// A suffix for the unsaved project `project`: from this process and the moment, so another instance or a later run
 /// takes a different one
-fn new_suffix(project: u64) -> u64 {
+fn new_suffix(project: u64, filter_blends: bool) -> u64 {
     let now = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
     let mut seed = Vec::new();
     seed.extend_from_slice(&std::process::id().to_le_bytes());
     seed.extend_from_slice(&now.to_le_bytes());
     seed.extend_from_slice(&project.to_le_bytes());
+    seed.push(u8::from(filter_blends));
     hash(&seed)
 }
 
@@ -418,10 +436,10 @@ mod tests {
         let mut first_copy = app.autosave_path(folder.path()).unwrap();
 
         for name in ["second", "third", "fourth"] {
-            let writer = app.autosave_claim.as_ref().unwrap().lock.clone();
+            let writer = app.autosave_claims[0].as_ref().unwrap().lock.clone();
             app.run("file.close", serde_json::json!({})).unwrap();
 
-            assert!(app.autosave_claim.is_none());
+            assert!(app.autosave_claims.iter().all(Option::is_none));
             assert!(CopyClaim::take(&first_copy).unwrap().is_none(), "the writer still owns the name");
 
             drop(writer);
@@ -439,7 +457,7 @@ mod tests {
         let mut app = app(project("hero"));
         app.session.path = Some("work/hero.tcraft".to_owned());
         let preferred = app.autosave_path(folder.path()).unwrap();
-        app.autosave_claim = None;
+        app.autosave_claims[0] = None;
         let claim = preferred.with_extension("claim");
         std::fs::remove_file(&claim).unwrap();
         std::fs::create_dir(&claim).unwrap();

@@ -183,7 +183,7 @@ pub(crate) fn build_mask(p: &mut Project, bg: MaskBackground, effects: Vec<(Effe
 pub(crate) fn mask(p: &mut Project, id: &str, invert: bool) -> Result<Mask> {
     let (bg, mut fx) = preset(id).ok_or_else(|| EngineError::Other(format!("unknown smart mask `{id}`")))?;
     if invert {
-        fx.push((EffectKind::Filter(Filter::Invert), BlendMode::Normal));
+        fx.push((EffectKind::Filter(Filter::Invert), BlendMode::Replace));
     }
     Ok(build_mask(p, bg, fx))
 }
