@@ -83,6 +83,9 @@ pub struct TextureSet {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// Named shader instance, or the legacy project shader when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shader: Option<String>,
     /// Material index in the mesh this set paints.
     pub material: usize,
     /// Texels across: a power of two, 128..=8192 (the side of a square set)
@@ -215,6 +218,7 @@ impl TextureSet {
         TextureSet {
             name: name.into(),
             description: String::new(),
+            shader: None,
             material,
             resolution,
             resolution_height: None,
@@ -646,6 +650,9 @@ pub struct Project {
     pub layers: BTreeMap<LayerId, Layer>,
     pub next_id: u64,
     pub display: DisplaySettings,
+    /// Named shader settings shared by texture sets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shaders: BTreeMap<String, ShaderSettings>,
     /// Saved and imported cameras (the viewport's default camera is not in the list).
     #[serde(default)]
     pub cameras: Vec<Camera>,
@@ -658,7 +665,50 @@ pub struct Project {
     pub resource_sources: BTreeMap<String, crate::ResourceSource>,
 }
 
+/// Material settings shared by texture sets.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShaderSettings {
+    pub spec_gloss: bool,
+    pub ao_intensity: f32,
+    pub ior: f32,
+    pub ior_specular: bool,
+    pub scatter_color: [f32; 3],
+    pub scatter_radius: f32,
+    pub displacement: bool,
+    pub parallax: bool,
+}
+
+impl From<&DisplaySettings> for ShaderSettings {
+    fn from(display: &DisplaySettings) -> Self {
+        Self {
+            spec_gloss: display.spec_gloss,
+            ao_intensity: display.ao_intensity,
+            ior: display.ior,
+            ior_specular: display.ior_specular,
+            scatter_color: display.scatter_color,
+            scatter_radius: display.scatter_radius,
+            displacement: display.displacement,
+            parallax: display.parallax,
+        }
+    }
+}
+
 impl Project {
+    /// Resolve a set's shader, retaining the original global behavior for older documents.
+    pub fn shader_settings(&self, set: usize) -> ShaderSettings {
+        self.texture_sets
+            .get(set)
+            .and_then(|set| set.shader.as_ref())
+            .and_then(|name| self.shaders.get(name))
+            .cloned()
+            .unwrap_or_else(|| ShaderSettings::from(&self.display))
+    }
+
+    /// Older readers discard named shaders and their assignments when saving.
+    pub fn has_named_shaders(&self) -> bool {
+        !self.shaders.is_empty() || self.texture_sets.iter().any(|set| set.shader.is_some())
+    }
+
     pub fn new(name: impl Into<String>, mesh: impl Into<String>) -> Project {
         Project {
             format_version: TANGENT_BENT_NORMAL_VERSION,
@@ -672,6 +722,7 @@ impl Project {
             layers: BTreeMap::new(),
             next_id: 1,
             display: DisplaySettings::default(),
+            shaders: BTreeMap::new(),
             cameras: Vec::new(),
             swatches: Vec::new(),
             resource_sources: BTreeMap::new(),

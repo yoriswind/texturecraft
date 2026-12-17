@@ -227,6 +227,9 @@ fn write_baked(w: &mut dyn Write, res: u32, h: u32, comps: usize, data: &[f32]) 
 /// The zip entries of a project file, in file order. Bodies run later, possibly on other threads.
 fn entries(project_file: &ProjectFile<impl Borrow<Vec<u8>>, impl Borrow<Vec<u8>>>) -> Result<Vec<Entry<'_>>> {
     project_file.validate_mesh_uvs()?;
+    if project_file.project.has_named_shaders() {
+        return Err(FormatError::Invalid("Named shaders cannot be saved until the project format supports them".into()));
+    }
 
     let deflate = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).large_file(true);
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
