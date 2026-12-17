@@ -1237,6 +1237,7 @@ impl CallbackTrait for TraceCallback {
                 }
                 None => Err("the viewport renderer is missing".into()),
             };
+
             let samples = trace_state.tracer.samples();
             resources.insert(trace_state);
             render_result.map(|()| samples)
@@ -1246,6 +1247,7 @@ impl CallbackTrait for TraceCallback {
             Ok(samples) => status.samples = samples,
             Err(error) => status.error = Some(((self.display.denoise, self.display.effects), error)),
         }
+
         Vec::new()
     }
 
