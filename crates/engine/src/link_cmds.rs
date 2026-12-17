@@ -504,7 +504,12 @@ impl Session {
     /// Add a MaterialCraft material (`.mcmat` bytes, or a `.mcraft` package cooked first) as a
     /// fill layer at `place` (one undo step). Returns the new layer.
     pub fn add_linked_material_bytes_at(&mut self, bytes: &[u8], place: Place) -> Result<LayerId> {
-        let ts = self.ts();
+        self.add_linked_material_with_frame(bytes, place, None)
+    }
+
+    /// Install a linked material with an optional surface frame in the same edit.
+    pub(crate) fn add_linked_material_with_frame(&mut self, bytes: &[u8], place: Place, frame: Option<(texturecraft_core::Decal, usize)>) -> Result<LayerId> {
+        let ts = frame.map_or_else(|| self.ts(), |(_, set)| set);
         let size = self.doc.project.texture_set(ts)?.resolution;
         let reservation = CookReservation::for_cook().map_err(|error| EngineError::Other(error.to_string()))?;
         let budget = self.link_memory_budget();
@@ -522,7 +527,7 @@ impl Session {
             Arc::default(),
             reservation,
         )?;
-        self.add_cooked_material(&material, job.package, job.source_ext, place)
+        self.add_cooked_material_with_frame(&material, job.package, job.source_ext, ts, place, frame.map(|(frame, _)| frame))
     }
 
     /// Install validated CLI output in one undo step. Keep the original source for future variations.
@@ -532,6 +537,18 @@ impl Session {
 
     /// Install a background import in the texture set selected when it started.
     pub fn add_cooked_material_to_set(&mut self, m: &CookedMaterial, source: Arc<Vec<u8>>, source_ext: &str, ts: usize, place: Place) -> Result<LayerId> {
+        self.add_cooked_material_with_frame(m, source, source_ext, ts, place, None)
+    }
+
+    fn add_cooked_material_with_frame(
+        &mut self,
+        m: &CookedMaterial,
+        source: Arc<Vec<u8>>,
+        source_ext: &str,
+        ts: usize,
+        place: Place,
+        frame: Option<texturecraft_core::Decal>,
+    ) -> Result<LayerId> {
         self.link_memory_budget().check(material_bytes(m).saturating_add(source.capacity() as u64))?;
         if m.maps.is_empty() {
             return Err(EngineError::Other(format!("{} has no maps TextureCraft can paint with", m.interface.name)));
@@ -563,13 +580,22 @@ impl Session {
             for c in fill.sources.keys() {
                 crate::set_cmds::add_channel(s, ts, *c)?;
             }
+            if let Some(frame) = frame {
+                fill.projection = texturecraft_core::Projection::decal(frame);
+            }
             let channels: Vec<Channel> = fill.sources.keys().copied().collect();
             let lid = s.doc.project.alloc_id();
             let name = s.doc.project.next_layer_name(ts, &m.interface.name);
             let layer = Layer::new(lid, name, LayerKind::Fill(fill), &channels);
-            let lid = if ts == s.ts() { crate::layer_cmds::insert_selected(s, layer)? } else { s.doc.project.insert_layer(ts, layer, None, false)? };
+            let lid = if frame.is_some() {
+                crate::materials::insert_decal_layer(s, ts, layer)?
+            } else if ts == s.ts() {
+                crate::layer_cmds::insert_selected(s, layer)?
+            } else {
+                s.doc.project.insert_layer(ts, layer, None, false)?
+            };
             place.apply(s, lid)?;
-            if ts == s.ts() {
+            if frame.is_none() && ts == s.ts() {
                 s.select_one(ts, lid);
                 s.target = crate::session::StackTarget::Content;
             }

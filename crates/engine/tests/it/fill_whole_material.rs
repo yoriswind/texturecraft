@@ -164,3 +164,55 @@ fn setting_the_material_again_brings_back_a_content_fill_effects_channel_turned_
         assert_eq!(effect_fill(&s, effect).sources, whole, "the material's roughness is back");
     }
 }
+
+#[test]
+fn a_builtin_material_decal_keeps_channels_and_is_one_undo() {
+    let mut s = session();
+    let point = (s.viewport * 0.5).to_array();
+    let id = texturecraft_engine::materials::apply_decal(&mut s, "copper", point).unwrap();
+    let layer = s.doc.project.layer(LayerId(id.0)).unwrap();
+    let LayerKind::Fill(fill) = &layer.kind else { panic!("expected fill") };
+    let texturecraft_engine::core::Projection::Planar { placed: Some(frame), ref projector, .. } = fill.projection else {
+        panic!("expected placed projection")
+    };
+    let (origin, right, _, normal) = texturecraft_engine::compose::pattern::decal_axes(&frame).unwrap();
+    let inside = origin + right * frame.size[0] * 0.25;
+    let outside = origin - right * frame.size[0] * 0.75;
+    let cover = |point| texturecraft_engine::compose::projector_cover::placed_cover(&frame, projector, point, normal).map_or(0.0, |(_, c)| c);
+    assert!(cover(inside) > cover(outside));
+    assert!(fill.sources.contains_key(&Channel::BaseColor) && fill.sources.contains_key(&Channel::Metallic));
+    s.undo().unwrap();
+    assert!(!s.doc.project.layers.contains_key(&id));
+    assert!(texturecraft_engine::materials::apply_decal(&mut s, "copper", [0.0, 0.0]).is_err());
+}
+
+#[test]
+fn rejected_material_decal_preserves_selection_and_history() {
+    let mut s = session();
+    let point = (s.viewport * 0.5).to_array();
+    let active = s.ts();
+    let selected = s.selected.clone();
+    let undo = s.undo_label().map(str::to_owned);
+    assert!(texturecraft_engine::materials::apply_decal(&mut s, "copper_patina", point).is_err());
+    assert!(texturecraft_engine::materials::apply_linked_decal(&mut s, &[], point).is_err());
+    assert!(texturecraft_engine::materials::apply_decal(&mut s, "copper", [0.0, 0.0]).is_err());
+    assert_eq!(s.ts(), active);
+    assert_eq!(s.selected, selected);
+    assert_eq!(s.undo_label(), undo.as_deref());
+}
+
+#[test]
+fn a_pending_path_is_not_committed_by_a_material_drop() {
+    let mut s = session();
+    execute(&mut s, "layer.add.paint", &Value::Null).unwrap();
+    execute(&mut s, "tool.path", &serde_json::json!({"uvPoints": [[0.2, 0.5], [0.5, 0.4], [0.8, 0.5]]})).unwrap();
+    let selected = s.selected.clone();
+    let active = s.ts();
+    let undo = s.undo_label().map(str::to_owned);
+    let point = (s.viewport * 0.5).to_array();
+    assert!(texturecraft_engine::materials::apply_decal(&mut s, "copper", point).is_err());
+    assert_eq!(s.selected, selected);
+    assert_eq!(s.ts(), active);
+    assert_eq!(s.undo_label(), undo.as_deref());
+    execute(&mut s, "tool.path", &serde_json::json!({"commit": true})).unwrap();
+}

@@ -154,6 +154,32 @@ fn carried_up(s: &Session, from: (Vec3, Vec3), to: Vec3) -> Vec3 {
     Quat::from_rotation_arc(old_normal, new_normal) * old_up
 }
 
+/// Resolve a square material frame on the receiving surface using the decal hit and camera rules.
+pub(crate) fn material_frame(session: &Session, point: [f32; 2]) -> Result<(Decal, usize)> {
+    let command = "material decal";
+    let params = json!({"x": point[0], "y": point[1]});
+    if !point.iter().all(|v| v.is_finite()) {
+        return Err(bad(command, "the viewport point must be finite"));
+    }
+    let (center, normal, set) = placement(session, command, &params, session.ts(), false)?.ok_or_else(|| bad(command, "no placement"))?;
+    let diagonal = diagonal_of(session.mesh.bounds());
+    let size = diagonal * DEFAULT_HEIGHT;
+    Ok((
+        Decal {
+            center: center.to_array(),
+            normal: normal.to_array(),
+            up: decal_up(session, command, &params, normal)?.to_array(),
+            size: [size; 2],
+            rotation: 0.0,
+            offset: [0.0; 2],
+            depth: size * 0.5,
+            symmetry: None,
+            flip: [false; 2],
+        },
+        set,
+    ))
+}
+
 fn add(session: &mut Session, params: &Value) -> Result<Value> {
     let command = "layer.add.decal";
     let image = strp(params, "image").ok_or_else(|| bad(command, "`image` is required"))?.to_string();

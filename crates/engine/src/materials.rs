@@ -814,10 +814,62 @@ pub fn apply(s: &mut Session, id: &str) -> Result<LayerId> {
 
 /// [`apply`] at `place` (one undo step).
 pub fn apply_at(s: &mut Session, id: &str, place: Place) -> Result<LayerId> {
+    apply_with_frame(s, id, place, None)
+}
+
+/// Add a single-fill built-in material on the surface under a viewport point.
+/// Multi-layer materials require a shared tree sampling domain and are refused.
+pub fn apply_decal(s: &mut Session, id: &str, point: [f32; 2]) -> Result<LayerId> {
+    ensure_decal_idle(s)?;
+    let (frame, set) = crate::decal_cmds::material_frame(s, point)?;
+    if find(id).is_none_or(|material| material.smart) {
+        return Err(EngineError::Other("material decal requires a single-fill material".into()));
+    }
+    let layer = apply_with_frame(s, id, Place::Selection, Some((frame, set)))?;
+    select_decal(s, set, layer);
+    Ok(layer)
+}
+
+/// Add a linked material on the surface under a viewport point.
+pub fn apply_linked_decal(s: &mut Session, bytes: &[u8], point: [f32; 2]) -> Result<LayerId> {
+    ensure_decal_idle(s)?;
+    let (frame, set) = crate::decal_cmds::material_frame(s, point)?;
+    let layer = s.add_linked_material_with_frame(bytes, Place::Selection, Some((frame, set)))?;
+    select_decal(s, set, layer);
+    Ok(layer)
+}
+
+/// A drop must not finish or replace an in-progress gesture as a side effect of editing.
+fn ensure_decal_idle(s: &Session) -> Result<()> {
+    if s.stroke.is_some() || s.path_draft.is_some() || s.polygon_fill_drag.is_some() {
+        return Err(EngineError::Other("finish the current painting gesture before placing a material".into()));
+    }
+    Ok(())
+}
+
+/// Insert without changing navigation until the document edit has been recorded.
+pub(crate) fn insert_decal_layer(s: &mut Session, set: usize, layer: Layer) -> Result<LayerId> {
+    let selected = if set == s.ts() { s.selected_layer() } else { None };
+    let inside = selected.and_then(|id| s.doc.project.layer(id).ok()).is_some_and(|layer| layer.is_group());
+    s.doc.project.insert_layer(set, layer, selected, inside)
+}
+
+/// Update navigation only after a successful recorded installation.
+fn select_decal(s: &mut Session, set: usize, layer: LayerId) {
+    if set != s.ts() {
+        s.tool.clone_source = None;
+        s.active_set = set;
+        s.revision = s.revision.wrapping_add(1);
+    }
+    s.select_one(set, layer);
+    s.target = crate::session::StackTarget::Content;
+}
+
+fn apply_with_frame(s: &mut Session, id: &str, place: Place, frame: Option<(texturecraft_core::Decal, usize)>) -> Result<LayerId> {
     let material = find(id).ok_or_else(|| EngineError::Other(format!("unknown material `{id}`")))?;
     let label = format!("Add {}", material.label);
     s.edit(&label, |s| {
-        let ts = s.ts();
+        let ts = frame.map_or_else(|| s.ts(), |(_, set)| set);
         let mut channels = s.doc.project.texture_set(ts)?.channel_list();
 
         // Lobe channels the material uses join the texture set (other channels it lacks are skipped)
@@ -831,6 +883,13 @@ pub fn apply_at(s: &mut Session, id: &str, place: Place) -> Result<LayerId> {
         let top = if layers.len() == 1 {
             let mut layer = layers.into_iter().next().ok_or_else(|| EngineError::Other("empty material".into()))?;
 
+            if let Some((frame, _)) = frame {
+                let LayerKind::Fill(fill) = &mut layer.kind else {
+                    return Err(EngineError::Other("material decal requires a fill layer".into()));
+                };
+                fill.projection = Projection::decal(frame);
+            }
+
             // A plain material's fill remembers it, so its Material side names it
             if !material.smart
                 && let LayerKind::Fill(fill) = &mut layer.kind
@@ -838,7 +897,7 @@ pub fn apply_at(s: &mut Session, id: &str, place: Place) -> Result<LayerId> {
                 fill.material = Some(material.id.to_string());
             }
 
-            crate::layer_cmds::insert_selected(s, layer)?
+            if frame.is_some() { insert_decal_layer(s, ts, layer)? } else { crate::layer_cmds::insert_selected(s, layer)? }
         } else {
             let folder_id = s.doc.project.alloc_id();
             let mut folder = Layer::new(folder_id, material.label, LayerKind::folder(), &channels);
