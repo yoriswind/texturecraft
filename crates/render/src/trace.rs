@@ -81,6 +81,9 @@ pub struct TraceScene {
     pub(crate) light: Option<Arc<EnvSampler>>,
     /// Specular/glossiness shading (Specular color is F0, base color is diffuse).
     pub spec_gloss: bool,
+    /// Explicit parallax settings opt into view-dependent material sampling in the tracer.
+    /// Old projects used viewport-only parallax and retain that behavior until edited.
+    pub parallax: Option<(Option<f32>, u32)>,
     /// Ray offset off surfaces, scaled to the mesh.
     pub(crate) eps: f32,
     /// Subsurface scattering extinction per color channel (1 / mean free path, world units).
@@ -127,6 +130,7 @@ impl TraceScene {
             tri_set: Arc::new(tri_set),
             light,
             spec_gloss: false,
+            parallax: None,
             eps,
             scatter_sigma: Vec3::ONE,
             radius,
@@ -164,6 +168,8 @@ impl TraceScene {
         let mut scene = TraceScene::new(mesh, bvh, sets, env, display.env_rotation.to_radians());
         scene.env_camera = display.env_alignment == EnvAlignment::Camera;
         scene.spec_gloss = display.spec_gloss;
+        scene.parallax = (display.parallax && (display.parallax_strength.is_some() || display.parallax_samples.is_some()))
+            .then_some((display.parallax_strength, display.parallax_samples.unwrap_or(16).clamp(1, 64)));
         scene.set_scatter(display.scatter_color, display.scatter_radius);
         scene.ior = display.ior;
         scene.dielectric_f0_scale = display.dielectric_f0_scale();
@@ -626,6 +632,26 @@ fn rnm(base: Vec3, detail: Vec3) -> Vec3 {
     (t * t.dot(u) - u * t.z).normalize_or(Vec3::Z)
 }
 
+/// March the same signed height interval as the viewport, interpolating the first crossing.
+fn parallax_uv(uv: Vec2, shift: Vec2, steps: u32, height: impl Fn(Vec2) -> f32) -> Vec2 {
+    let steps = steps.clamp(1, 64);
+    let mut prev_z = 1.0;
+    let mut prev_d = 1.0 - height(uv + shift);
+    let mut hit = if prev_d <= 0.0 { 1.0 } else { -1.0 };
+    let mut found = prev_d <= 0.0;
+    for k in 1..=steps {
+        let z = 1.0 - 2.0 * k as f32 / steps as f32;
+        let d = z - height(uv + shift * z);
+        if !found && d <= 0.0 {
+            hit = prev_z + (z - prev_z) * prev_d / (prev_d - d).max(1e-5);
+            found = true;
+        }
+        prev_z = z;
+        prev_d = d;
+    }
+    uv + shift * hit
+}
+
 fn surface(scene: &TraceScene, triangle: u32, u: f32, v: f32, origin: Vec3, direction: Vec3, distance: f32) -> Option<Surface> {
     // Match the minimum roughness in the GPU tracer
     const SPECULAR_ROUGHNESS_FLOOR: f32 = 0.045;
@@ -648,12 +674,35 @@ fn surface(scene: &TraceScene, triangle: u32, u: f32, v: f32, origin: Vec3, dire
     }
 
     let uvs = indices.map(|index| mesh.uvs.get(index).copied().unwrap_or(Vec2::ZERO));
-    let uv = uvs[0] * (1.0 - u - v) + uvs[1] * u + uvs[2] * v;
+    let mut uv = uvs[0] * (1.0 - u - v) + uvs[1] * u + uvs[2] * v;
     let tangents = indices.map(|index| mesh.tangents.get(index).copied().unwrap_or(texturecraft_geom::glam::Vec4::X));
     let mesh_tangent = lerp3(tangents[0].truncate(), tangents[1].truncate(), tangents[2].truncate(), u, v);
     let sign = if tangents[0].w < 0.0 { -1.0 } else { 1.0 };
 
-    let surface_texel = scene.tri_set.get(triangle as usize).and_then(|index| scene.sets.get(*index)).map(|set| {
+    let base_tangent = (mesh_tangent - interpolated_normal * interpolated_normal.dot(mesh_tangent)).normalize_or(interpolated_normal.any_orthonormal_vector());
+    let bitangent = interpolated_normal.cross(base_tangent) * sign;
+    let set = scene.tri_set.get(triangle as usize).and_then(|index| scene.sets.get(*index));
+    if let (Some((strength, steps)), Some(set)) = (scene.parallax, set) {
+        let width = set.composite.resolution.max(1);
+        let height = set.composite.height.max(1);
+        let texel = |p: Vec2| {
+            let x = ((p.x * width as f32).floor() as i32).rem_euclid(width as i32) as u32;
+            let y = ((p.y * height as f32).floor() as i32).rem_euclid(height as i32) as u32;
+            (x, y)
+        };
+        let (x, y) = texel(uv);
+        let scale = set.composite.block_scales.at(x, y);
+        let eye = -direction;
+        let shift = Vec2::new(eye.dot(base_tangent), -eye.dot(bitangent)) / eye.dot(interpolated_normal).max(0.15)
+            * (strength.unwrap_or(set.height_strength) / HEIGHT_SPAN)
+            * scale;
+        uv = parallax_uv(uv, shift, steps, |p| {
+            let (x, y) = texel(p);
+            set.composite.value(Channel::Height, x, y)[0]
+        });
+    }
+
+    let surface_texel = set.map(|set| {
         let width = set.composite.resolution.max(1);
         let height = set.composite.height.max(1);
         let x = ((uv.x * width as f32).floor() as i32).rem_euclid(width as i32) as u32;
@@ -681,8 +730,6 @@ fn surface(scene: &TraceScene, triangle: u32, u: f32, v: f32, origin: Vec3, dire
 
     let detail = (Vec3::from(sample_channel(Channel::Normal)) * 2.0 - Vec3::ONE).normalize_or(Vec3::Z);
     let tangent_normal = rnm(height_normal, detail);
-    let base_tangent = (mesh_tangent - interpolated_normal * interpolated_normal.dot(mesh_tangent)).normalize_or(interpolated_normal.any_orthonormal_vector());
-    let bitangent = interpolated_normal.cross(base_tangent) * sign;
     let mut normal =
         (base_tangent * tangent_normal.x + bitangent * tangent_normal.y + interpolated_normal * tangent_normal.z).normalize_or(interpolated_normal);
     if normal.dot(-direction) <= 0.0 {
@@ -1186,6 +1233,17 @@ fn trace(scene: &TraceScene, mut o: Vec3, mut d: Vec3, settings: &TraceSettings,
 mod tests {
     use super::*;
     use texturecraft_geom::primitives;
+
+    #[test]
+    fn parallax_march_respects_depth_and_samples() {
+        let uv = Vec2::new(0.3, 0.4);
+        let shift = Vec2::new(0.2, 0.0);
+        assert_eq!(parallax_uv(uv, Vec2::ZERO, 16, |_| 0.25), uv);
+        let flat = parallax_uv(uv, shift, 16, |_| 0.25);
+        assert!((flat - (uv + shift * 0.25)).length() < 1e-5);
+        let height = |p: Vec2| (p.x * 3.0).sin() * 0.8;
+        assert!((parallax_uv(uv, shift, 1, height) - parallax_uv(uv, shift, 32, height)).length() > 1e-5);
+    }
 
     fn scene(env: &str) -> TraceScene {
         let mesh = Arc::new(primitives::sphere(1.0, 32, 16));

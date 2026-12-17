@@ -36,7 +36,7 @@ struct Globals {
     bake_neutral: vec4<f32>, // x roughness, y metallic, z AO intensity of the neutral material, w on (1)
     bake_bent_normal: vec4<f32>, // x, y how much the bent normal (in the aux texture) turns the diffuse light and dims reflections, zw -
     uv_rotation: vec4<f32>, // UV view: x cos, y sin of the view rotation (counter-clockwise on screen), z view aspect (width / height); w Smooth (Sobel) height to normal (1) or Sharp (0)
-    height_slope: vec4<f32>, // xy height slope factors across and down the texture (y: columns over rows of a UV tile grid), zw -
+    height_slope: vec4<f32>, // xy height slope factors, z parallax strength (-1 follows height), w parallax steps
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -309,7 +309,6 @@ fn hash12(p: vec2<f32>) -> f32 {
     return fract((p3.x + p3.y) * p3.z);
 }
 
-const PARALLAX_STEPS: i32 = 16;
 
 // The share of its atlas block the UV tile at `uv` fills (Extra alpha, packed in
 // compose/src/display.rs): a smaller tile has fewer texels per UV unit, so its height slopes per
@@ -330,15 +329,16 @@ fn parallax_uv(uv: vec2<f32>, v_ts: vec3<f32>) -> vec2<f32> {
     let dy = dpdy(uv);
 
     // Cap the UV shift per unit of height at grazing angles
-    let shift = vec2<f32>(v_ts.x, -v_ts.y) / max(v_ts.z, 0.15) * (set_height.strength / 16.0) * tile_scale(uv);
+    let shift = vec2<f32>(v_ts.x, -v_ts.y) / max(v_ts.z, 0.15) * (select(set_height.strength, g.height_slope.z, g.height_slope.z >= 0.0) / 16.0) * tile_scale(uv);
     var prev_z = 1.0;
     var prev_d = 1.0 - textureSampleGrad(t_height, samp, uv + shift, dx, dy).r;
 
     // Heights at the top of the range already hide the ray at entry
     var found = prev_d <= 0.0;
     var hit = select(-1.0, 1.0, found);
-    for (var k = 1; k <= PARALLAX_STEPS; k++) {
-        let z = 1.0 - 2.0 * f32(k) / f32(PARALLAX_STEPS);
+    let steps = clamp(i32(g.height_slope.w), 1, 64);
+    for (var k = 1; k <= steps; k++) {
+        let z = 1.0 - 2.0 * f32(k) / f32(steps);
         let d = z - textureSampleGrad(t_height, samp, uv + shift * z, dx, dy).r;
         if (!found && d <= 0.0) {
             // Refine the crossing between the samples on either side of the surface

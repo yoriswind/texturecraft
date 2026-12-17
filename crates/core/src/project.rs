@@ -480,6 +480,12 @@ pub struct DisplaySettings {
     pub spec_gloss: bool,
     /// Parallax occlusion mapping from the height channel (same depth as height-to-normal).
     pub parallax: bool,
+    /// Parallax depth, scaled by 1/16 in UV space. None follows the set's height strength.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallax_strength: Option<f32>,
+    /// Number of parallax ray-march steps. None uses 16; both fields absent retain legacy tracing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallax_samples: Option<u32>,
     /// Displacement: the viewport moves the surface by the height channel (a finer copy of the
     /// mesh, same depth as height-to-normal). Painting still follows the base surface.
     pub displacement: bool,
@@ -611,6 +617,8 @@ impl Default for DisplaySettings {
             taa: true,
             spec_gloss: false,
             parallax: false,
+            parallax_strength: None,
+            parallax_samples: None,
             displacement: false,
             scatter_color: [1.0, 0.4, 0.25],
             scatter_radius: 0.1,
@@ -678,9 +686,14 @@ impl Project {
         }
     }
 
-    /// The on-disk version that preserves the project's UV layout when read back.
+    /// The on-disk version needed for the project's authored features and loaded floor.
     pub fn save_format_version(&self) -> u32 {
-        if self.mesh_rebuild_uvs { self.format_version.max(REBUILT_MESH_UVS_VERSION) } else { self.format_version }
+        // Preserve the loaded floor and require the current reader for authored parallax controls.
+        if self.mesh_rebuild_uvs || self.display.parallax_strength.is_some() || self.display.parallax_samples.is_some() {
+            self.format_version.max(REBUILT_MESH_UVS_VERSION)
+        } else {
+            self.format_version
+        }
     }
 
     pub fn alloc_id(&mut self) -> LayerId {

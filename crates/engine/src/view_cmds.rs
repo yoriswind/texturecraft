@@ -66,11 +66,46 @@ pub fn specs() -> Vec<CommandSpec> {
             orbit
         ),
         cmd!(
+            "shader.setParallax",
+            "Set shader parallax",
+            [],
+            None,
+            "{parallax?, parallaxStrength? (null follows height), parallaxSamples? (null uses 16)}",
+            always,
+            |s, p| s.edit("Shader parallax", |s| display(s, p))
+        ),
+        cmd!(
+            "shader.restoreDefaults",
+            "Restore shader defaults",
+            [],
+            None,
+            "{} → restore built-in shader parameters and parallax controls",
+            always,
+            |s, _| {
+                s.edit("Restore shader defaults", |s| {
+                    let d = &mut s.doc.project.display;
+                    let defaults = texturecraft_core::project::DisplaySettings::default();
+                    d.ao_intensity = defaults.ao_intensity;
+                    d.spec_gloss = defaults.spec_gloss;
+                    d.ior = defaults.ior;
+                    d.ior_specular = defaults.ior_specular;
+                    d.scatter_color = defaults.scatter_color;
+                    d.scatter_radius = defaults.scatter_radius;
+                    d.displacement = defaults.displacement;
+                    d.parallax = defaults.parallax;
+                    d.parallax_strength = defaults.parallax_strength;
+                    d.parallax_samples = defaults.parallax_samples;
+                    Ok(())
+                })?;
+                Ok(serde_json::to_value(&s.doc.project.display).unwrap_or(Value::Null))
+            }
+        ),
+        cmd!(
             "display.set",
             "Display settings",
             [],
             None,
-            "{environment?: <built-in>|resource:<image resource>, exposure?, blur?, rotation?, opacity?, toneMapping?: linear|aces, fov?, shadows?, shadowMode? (intensive|average|lightweight: the shadow map resolution), shadowOpacity? (0..1: how dark the shadows are), alignment? (world|camera: what the environment turns with), soloUnlit? (single-channel views flat; off: lit), aoIntensity?, bloom?, vignette?, sharpen?, grain?, postEffects?, taa?, specGloss?, parallax?, displacement? (the viewport moves the surface by the height channel), scatterColor?: [r,g,b] linear or \"#rrggbb\" sRGB, scatterRadius? (0..1 of the mesh radius), ior? (1..3, transmission), iorSpecular? (use IOR for dielectric reflectance at normal incidence in Metallic Roughness), dof?: {enabled?, focusDistance? (view depth, world units; 0 = the orbit target), aperture? (lens radius, 0..1 of the mesh radius)}, projectionGizmos? (the selected fill's projection gizmos show in the 3D view)}",
+            "{environment?: <built-in>|resource:<image resource>, exposure?, blur?, rotation?, opacity?, toneMapping?: linear|aces, fov?, shadows?, shadowMode? (intensive|average|lightweight: the shadow map resolution), shadowOpacity? (0..1: how dark the shadows are), alignment? (world|camera: what the environment turns with), soloUnlit? (single-channel views flat; off: lit), aoIntensity?, bloom?, vignette?, sharpen?, grain?, postEffects?, taa?, specGloss?, parallax?, parallaxStrength? (0..16, null follows height strength), parallaxSamples? (1..64, null retains legacy 16), displacement? (the viewport moves the surface by the height channel), scatterColor?: [r,g,b] linear or \"#rrggbb\" sRGB, scatterRadius? (0..1 of the mesh radius), ior? (1..3, transmission), iorSpecular? (use IOR for dielectric reflectance at normal incidence in Metallic Roughness), dof?: {enabled?, focusDistance? (view depth, world units; 0 = the orbit target), aperture? (lens radius, 0..1 of the mesh radius)}, projectionGizmos? (the selected fill's projection gizmos show in the 3D view)}",
             always,
             display
         ),
@@ -320,9 +355,41 @@ fn display(s: &mut Session, p: &Value) -> Result<Value> {
 
     let scatter_color = color_param("display.set", p, "scatterColor")?;
     let (environment_before, rotation_before_degrees) = (s.doc.project.display.environment.clone(), s.doc.project.display.env_rotation);
+    let parallax_strength = match p.get("parallaxStrength") {
+        Some(Value::Null) => Some(None),
+        Some(value) => Some(Some(
+            value
+                .as_f64()
+                .filter(|n| n.is_finite() && (0.0..=16.0).contains(n))
+                .ok_or_else(|| bad("display.set", "parallaxStrength must be null or a number from 0 to 16"))? as f32,
+        )),
+        None => None,
+    };
+    let parallax_samples = match p.get("parallaxSamples") {
+        Some(Value::Null) => Some(None),
+        Some(value) => Some(Some(
+            value.as_u64().filter(|n| (1..=64).contains(n)).ok_or_else(|| bad("display.set", "parallaxSamples must be null or an integer from 1 to 64"))?
+                as u32,
+        )),
+        None => None,
+    };
     let settings = &mut s.doc.project.display;
-    let (ior_before, ior_specular_before, spec_gloss_before) = (settings.ior, settings.ior_specular, settings.spec_gloss);
+    let shader_fields = |d: &texturecraft_core::DisplaySettings| {
+        (d.ao_intensity, d.spec_gloss, d.ior, d.ior_specular, d.scatter_color, d.scatter_radius, d.parallax, d.displacement)
+    };
+    let shader_before = shader_fields(settings);
 
+    let parallax_before = (settings.parallax_strength, settings.parallax_samples);
+    // An explicit enable selects the shared tracer as well as the viewport.
+    if boolp(p, "parallax") == Some(true) && settings.parallax_samples.is_none() {
+        settings.parallax_samples = Some(16);
+    }
+    if let Some(value) = parallax_strength {
+        settings.parallax_strength = value;
+    }
+    if let Some(value) = parallax_samples {
+        settings.parallax_samples = value;
+    }
     if let Some(picked) = environment {
         settings.environment = picked;
     }
@@ -386,14 +453,14 @@ fn display(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
 
-    let saved_settings_changed =
-        settings.ior_specular != ior_specular_before || (settings.ior_specular && (settings.ior != ior_before || settings.spec_gloss != spec_gloss_before));
+    let saved_settings_changed = shader_fields(settings) != shader_before;
 
     // The field of view applies to the view only when set (a saved camera keeps its own)
     if f32p(p, "fov").is_some() {
         s.camera.fov = s.doc.project.display.fov;
     }
 
+    let saved_settings_changed = saved_settings_changed || parallax_before != (settings.parallax_strength, settings.parallax_samples);
     relight_environment(s, &environment_before, rotation_before_degrees);
     if saved_settings_changed {
         s.mark_modified();
@@ -644,6 +711,44 @@ mod tests {
         assert_eq!(s.view, ViewMode::Image);
         execute(&mut s, "resource.remove", &json!({"name": name})).unwrap();
         assert_eq!((s.view, s.view_image.as_deref()), (ViewMode::Material, None), "a removed image is no longer shown");
+    }
+
+    #[test]
+    fn shader_defaults_reset_only_shader_fields_and_are_undoable() {
+        let mut s = sphere_session();
+        execute(
+            &mut s,
+            "display.set",
+            &json!({
+                "environment": "Night", "bloom": 0.7, "aoIntensity": 0.2, "ior": 2.1,
+                "parallax": true, "parallaxStrength": 3.0, "parallaxSamples": 24, "displacement": true
+            }),
+        )
+        .unwrap();
+        let before = s.doc.project.display.clone();
+        execute(&mut s, "shader.restoreDefaults", &json!({})).unwrap();
+        let d = &s.doc.project.display;
+        let defaults = texturecraft_core::DisplaySettings::default();
+        assert_eq!((d.ao_intensity, d.ior, d.parallax, d.displacement), (defaults.ao_intensity, defaults.ior, false, false));
+        assert_eq!((d.parallax_strength, d.parallax_samples), (None, None));
+        assert_eq!((&d.environment, d.bloom), (&before.environment, before.bloom));
+        execute(&mut s, "edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc.project.display, before);
+    }
+
+    #[test]
+    fn parallax_controls_validate_and_round_trip() {
+        let mut s = sphere_session();
+        execute(&mut s, "display.set", &json!({"parallax": true, "parallaxStrength": 2.5, "parallaxSamples": 32})).unwrap();
+        let before = s.doc.project.display.clone();
+        for input in [json!({"parallaxStrength": -1}), json!({"parallaxSamples": 0}), json!({"parallaxSamples": 65})] {
+            assert!(execute(&mut s, "display.set", &input).is_err());
+            assert_eq!(s.doc.project.display, before);
+        }
+        let saved: texturecraft_core::DisplaySettings = serde_json::from_value(serde_json::to_value(&before).unwrap()).unwrap();
+        assert_eq!(saved, before);
+        execute(&mut s, "display.set", &json!({"parallaxStrength": null, "parallaxSamples": null})).unwrap();
+        assert_eq!((s.doc.project.display.parallax_strength, s.doc.project.display.parallax_samples), (None, None));
     }
 
     #[test]

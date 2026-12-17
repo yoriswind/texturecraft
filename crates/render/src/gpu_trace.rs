@@ -37,6 +37,7 @@ const _: () = assert!(KINDS == 8);
 
 /// The placeholder mask word's bit for a set with Smooth (Sobel) height to normal (trace.wgsl reads it)
 const SMOOTH_HEIGHT_BIT: f32 = (1 << KINDS) as f32;
+const NORMAL_HEIGHT_BIT: f32 = (1 << (KINDS + 1)) as f32;
 
 /// Each set has a material vec4 and one height factor packed with three other sets
 const SET_BYTES: u64 = 5 * size_of::<f32>() as u64;
@@ -121,6 +122,8 @@ struct Accum {
 /// Scene constants of the trace uniform.
 struct SceneConst {
     spec_gloss: bool,
+    parallax: Option<(Option<f32>, u32)>,
+    normal_height: Vec<bool>,
     eps: f32,
     sigma: Vec3,
     rotation: f32,
@@ -514,11 +517,13 @@ impl GpuTracer {
         self.material_params_dirty = true;
         self.scene = Some(SceneConst {
             spec_gloss: scene.spec_gloss,
+            parallax: scene.parallax,
+            normal_height: scene.sets.iter().map(|s| s.height_in_normal).collect(),
             eps: scene.eps,
             sigma: scene.scatter_sigma,
             rotation: scene.env_rotation,
             env_camera: scene.env_camera,
-            heights: scene.sets.iter().map(crate::trace::TraceSet::normal_height_strength).collect(),
+            heights: scene.sets.iter().map(|s| s.height_strength).collect(),
             height_y_factors: scene.sets.iter().map(|s| s.height_y_factor).collect(),
             smooth: scene.sets.iter().map(|s| s.height_to_normal == HeightToNormalMethod::Smooth).collect(),
             ior: scene.ior,
@@ -735,7 +740,7 @@ impl GpuTracer {
             forward: cam.forward().extend(sc.eps).to_array(),
             size: [w, h, self.samples, spp.max(1)],
             cfg: [settings.bounces, u32::from(sc.spec_gloss), u32::from(env.light), (mat.info.len() - 1) as u32],
-            env: [sin, cos, 0.0, 0.0],
+            env: [sin, cos, sc.parallax.and_then(|p| p.0).unwrap_or(-1.0), sc.parallax.map_or(0.0, |p| p.1 as f32)],
             sigma: sc.sigma.extend(0.0).to_array(),
             eye: cam.eye().extend(1.0).to_array(),
             lens: [if sc.lens[0] > 0.0 { sc.lens[0] } else { cam.distance }, sc.lens[1], sc.ior, sc.dielectric_f0_scale],
@@ -747,7 +752,8 @@ impl GpuTracer {
             let mut height_factors = Vec::with_capacity(mat.info.len());
             for (index, info) in mat.info.iter().enumerate() {
                 let smooth = if sc.smooth.get(index).copied().unwrap_or(false) { SMOOTH_HEIGHT_BIT } else { 0.0 };
-                materials.push([info[0], info[1], info[2] + smooth, sc.heights.get(index).copied().unwrap_or(0.0)]);
+                let normal = if sc.normal_height.get(index).copied().unwrap_or(false) { NORMAL_HEIGHT_BIT } else { 0.0 };
+                materials.push([info[0], info[1], info[2] + smooth + normal, sc.heights.get(index).copied().unwrap_or(0.0)]);
                 height_factors.push(sc.height_y_factors.get(index).copied().unwrap_or(1.0));
             }
 

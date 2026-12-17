@@ -232,6 +232,8 @@ pub struct Shade {
     pub spec_gloss: bool,
     /// Parallax occlusion mapping from the height channel (3D view).
     pub parallax: bool,
+    pub parallax_strength: Option<f32>,
+    pub parallax_samples: u32,
     /// Idle accumulation of jittered frames in the 3D view.
     pub taa: bool,
     /// Per-channel diffuse wrap where the scattering weight is 1 (0 = plain Lambert), see
@@ -291,6 +293,8 @@ impl Shade {
             grain: d.grain,
             spec_gloss: d.spec_gloss,
             parallax: d.parallax,
+            parallax_strength: d.parallax_strength,
+            parallax_samples: d.parallax_samples.unwrap_or(16),
             taa: d.taa,
             scatter: scatter_wrap(d),
             ior: d.ior,
@@ -351,6 +355,8 @@ impl Default for Shade {
             set_hover: None,
             spec_gloss: false,
             parallax: false,
+            parallax_strength: None,
+            parallax_samples: 16,
             taa: false,
             scatter: scatter_wrap(&DisplaySettings::default()),
             ior: 1.5,
@@ -4038,7 +4044,7 @@ impl Renderer {
             scatter: [s.scatter[0], s.scatter[1], s.scatter[2], if sss.is_some() { 1.0 } else { 0.0 }],
             fwd: [fwd.x, fwd.y, fwd.z, 0.0],
             disp: [disp[0], disp[1], disp[2], if s.height_in_normal { 1.0 } else { 0.0 }],
-            height_slope: [1.0, s.height_y_factor, 0.0, 0.0],
+            height_slope: [1.0, s.height_y_factor, s.parallax_strength.unwrap_or(-1.0), s.parallax_samples.clamp(1, 64) as f32],
             refr: [if refraction { 1.0 } else { 0.0 }, (BEHIND_LEVELS - 1) as f32, REFRACTION_DEPTH * radius, s.dielectric_f0_scale],
             highlight: highlight_globals(s.highlight, HIGHLIGHT_OPACITY, s, data),
             highlight_shift: highlight_shift(frame.size),

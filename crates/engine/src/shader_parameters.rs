@@ -24,6 +24,9 @@ pub fn shader_parameters(project: &Project, sets: &[usize]) -> Value {
                 "scatterRadius": display.scatter_radius,
                 "displacement": display.displacement,
                 "parallax": display.parallax,
+                "parallaxStrength": display.parallax_strength,
+                "parallaxSamples": display.parallax_samples,
+                "iorSpecular": display.ior_specular,
             },
             "textureSets": names,
         }]

@@ -308,8 +308,36 @@ fn surface(hit: Hit, o: vec3<f32>, d: vec3<f32>) -> Surface {
     let a0 = verts[ix.x * 2u + 1u];
     let a1 = verts[ix.y * 2u + 1u];
     let a2 = verts[ix.z * 2u + 1u];
-    let uv = vec2<f32>(verts[ix.x * 2u].w, a0.w) * w0 + vec2<f32>(verts[ix.y * 2u].w, a1.w) * u + vec2<f32>(verts[ix.z * 2u].w, a2.w) * v;
+    var uv = vec2<f32>(verts[ix.x * 2u].w, a0.w) * w0 + vec2<f32>(verts[ix.y * 2u].w, a1.w) * u + vec2<f32>(verts[ix.z * 2u].w, a2.w) * v;
     let tw = a0.xyz * w0 + a1.xyz * u + a2.xyz * v;
+
+    let tt = normalize_or(tw - n_geo * dot(n_geo, tw), onb_t(n_geo));
+    let b = cross(n_geo, tt) * tsign;
+    let info = P.sets[layer];
+    if (P.env.w > 0.0) {
+        let extra0 = textureLoad(t_extra, texel(layer, 7u, uv, 0, 0, i32(textureDimensions(t_extra).y)), layer, 0);
+        let scale = exp2(-extra0.a * 255.0 / 32.0);
+        let strength = select(info.w, P.env.z, P.env.z >= 0.0);
+        let eye = -d;
+        let shift = vec2<f32>(dot(eye, tt), -dot(eye, b)) / max(dot(eye, n_geo), 0.15) * (strength / 16.0) * scale;
+        let steps = clamp(u32(P.env.w), 1u, 64u);
+        var prev_z = 1.0;
+        var prev_d = 1.0 - textureLoad(t_height, texel(layer, 3u, uv + shift, 0, 0, i32(textureDimensions(t_height).y)), layer, 0).r;
+        var found = prev_d <= 0.0;
+        var crossing = select(-1.0, 1.0, found);
+        for (var k = 1u; k <= steps; k++) {
+            let z = 1.0 - 2.0 * f32(k) / f32(steps);
+            let h = textureLoad(t_height, texel(layer, 3u, uv + shift * z, 0, 0, i32(textureDimensions(t_height).y)), layer, 0).r;
+            let delta = z - h;
+            if (!found && delta <= 0.0) {
+                crossing = mix(prev_z, z, prev_d / max(prev_d - delta, 1e-5));
+                found = true;
+            }
+            prev_z = z;
+            prev_d = delta;
+        }
+        uv += shift * crossing;
+    }
 
     let base_t = textureLoad(t_base, texel(layer, 0u, uv, 0, 0, i32(textureDimensions(t_base).y)), layer, 0);
     let orm = textureLoad(t_orm, texel(layer, 1u, uv, 0, 0, i32(textureDimensions(t_orm).y)), layer, 0);
@@ -320,12 +348,11 @@ fn surface(hit: Hit, o: vec3<f32>, d: vec3<f32>) -> Surface {
     let sheen_t = textureLoad(t_sheen, texel(layer, 6u, uv, 0, 0, i32(textureDimensions(t_sheen).y)), layer, 0);
     let extra = textureLoad(t_extra, texel(layer, 7u, uv, 0, 0, i32(textureDimensions(t_extra).y)), layer, 0);
 
-    let info = P.sets[layer];
-
     // Extra alpha stores 32 × log2(1 / UV tile scale)
-    let k = info.w * info.xy * vec2<f32>(1.0, P.height_y_factors[layer / 4u][layer % 4u]) / 16.0 * exp2(-extra.a * 255.0 / 32.0);
+    let normal_strength = select(0.0, info.w, ((u32(info.z) >> 9u) & 1u) == 1u);
+    let k = normal_strength * info.xy * vec2<f32>(1.0, P.height_y_factors[layer / 4u][layer % 4u]) / 16.0 * exp2(-extra.a * 255.0 / 32.0);
     var n_height = vec3<f32>(0.0, 0.0, 1.0);
-    if (info.w != 0.0) {
+    if (normal_strength != 0.0) {
         let slope = height_slope(layer, uv, ((u32(info.z) >> 8u) & 1u) == 1u);
         n_height = normalize_or(vec3<f32>(-slope.x * k.x, slope.y * k.y, 1.0), vec3<f32>(0.0, 0.0, 1.0));
     }
@@ -333,8 +360,6 @@ fn surface(hit: Hit, o: vec3<f32>, d: vec3<f32>) -> Surface {
     // The signed normal in half floats, as in mesh.wgsl (flat is exactly +z)
     let detail = normalize_or(clamp(nrm_t.rgb, vec3<f32>(-1.0), vec3<f32>(1.0)), vec3<f32>(0.0, 0.0, 1.0));
     let n_ts = rnm(n_height, detail);
-    let tt = normalize_or(tw - n_geo * dot(n_geo, tw), onb_t(n_geo));
-    let b = cross(n_geo, tt) * tsign;
     var n = normalize_or(tt * n_ts.x + b * n_ts.y + n_geo * n_ts.z, n_geo);
     if (dot(n, -d) <= 0.0) {
         n = n_geo;

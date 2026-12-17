@@ -71,14 +71,39 @@ pub(crate) fn body(app: &mut TextureCraftApp, ui: &mut Ui) {
 
     let mut display = app.session.doc.project.display.clone();
     let mut ior_specular = display.ior_specular;
+    let mut restore = false;
     section_page::show(ui, "shader_settings", &SECTIONS, |ui, index| match index {
-        0 => shader_parameters(ui, &mut display, &mut ior_specular),
+        0 => {
+            shader_parameters(ui, &mut display, &mut ior_specular);
+            restore = ui.button(tr("Restore shader defaults")).clicked();
+        }
         _ => displacement(ui, &mut display),
     });
 
-    if display != app.session.doc.project.display {
+    if restore {
+        app.run("shader.restoreDefaults", serde_json::json!({}));
+        return;
+    }
+
+    if display.parallax && !app.session.doc.project.display.parallax && display.parallax_samples.is_none() {
+        display.parallax_samples = Some(16);
+    }
+    let current = &app.session.doc.project.display;
+    let parallax_changed =
+        (display.parallax, display.parallax_strength, display.parallax_samples) != (current.parallax, current.parallax_strength, current.parallax_samples);
+    let parallax = serde_json::json!({
+        "parallax": display.parallax,
+        "parallaxStrength": display.parallax_strength,
+        "parallaxSamples": display.parallax_samples,
+    });
+    // Keep the parallax change in the command's undo snapshot.
+    (display.parallax, display.parallax_strength, display.parallax_samples) = (current.parallax, current.parallax_strength, current.parallax_samples);
+    if display != *current {
         app.session.doc.project.display = display;
         app.session.mark_modified();
+    }
+    if parallax_changed {
+        app.run("shader.setParallax", parallax);
     }
 
     if ior_specular != app.session.doc.project.display.ior_specular {
@@ -224,6 +249,20 @@ fn displacement(ui: &mut Ui, display: &mut DisplaySettings) {
     ));
     ui.checkbox(&mut display.parallax, tr("Parallax occlusion (height channel)"))
         .on_hover_text(tr("Offsets the textures by the height channel, at the height to normal strength"));
+
+    ui.add_enabled_ui(display.parallax, |ui| {
+        let mut linked = display.parallax_strength.is_none();
+        if ui.checkbox(&mut linked, tr("Follow height strength")).changed() {
+            display.parallax_strength = if linked { None } else { Some(1.0) };
+        }
+        if let Some(strength) = &mut display.parallax_strength {
+            slider(ui, tr("Parallax strength"), strength, 0.0..=16.0, 2);
+        }
+        let mut samples = display.parallax_samples.unwrap_or(16);
+        if ui.add(egui::Slider::new(&mut samples, 1..=64).text(tr("Parallax samples"))).changed() {
+            display.parallax_samples = Some(samples);
+        }
+    });
 
     section(ui, "shader_displacement", tr("Displacement"), true, |ui| {
         // The height channel is the only source TextureCraft displaces by
