@@ -31,10 +31,12 @@ fn path_rows_edit_and_remove_paths() {
     h.run_steps(3);
     assert_eq!(editing(&h), None);
 
-    // The remove button on the first row removes the first path.
+    // Open the first row's actions and remove that path.
     let row = h.get_by_label("Path 1").rect();
-    let remove = h.query_all_by_label("Remove").find(|n| (n.rect().center().y - row.center().y).abs() < row.height()).expect("a remove button on the row");
-    remove.click();
+    let actions = h.query_all_by_label("Path actions").find(|n| (n.rect().center().y - row.center().y).abs() < row.height()).expect("actions on the first row");
+    actions.click();
+    h.run_steps(3);
+    h.get_by_label("Remove path").click();
     h.run_steps(3);
     assert_eq!(count(&h), 1);
     assert!(h.query_by_label("Path 2").is_none());

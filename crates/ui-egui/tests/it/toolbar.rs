@@ -139,7 +139,16 @@ fn shorter_tools_and_wider_windows_remove_the_arrows() {
     assert_eq!(harness.state().session.tool.fill_mode, texturecraft_engine::FillMode::Triangle);
 
     harness.state_mut().session.tool.tool = Tool::Path;
-    harness.set_size(egui::vec2(1600.0, 200.0));
+    // The Path tool has more controls than Polygon Fill. Widen until the
+    // complete strip fits, keeping the ordinary-width overflow check above.
+    let mut wide = 1600.0;
+    harness.set_size(egui::vec2(wide, 200.0));
+    harness.run_steps(4);
+    while harness.query_by_label("Scroll right").is_some() && wide < 6400.0 {
+        wide *= 2.0;
+        harness.set_size(egui::vec2(wide, 200.0));
+        harness.run_steps(4);
+    }
     harness.run_steps(4);
     assert!(harness.query_by_label("Scroll right").is_none());
     let (position, clip) = size_label(&harness);
