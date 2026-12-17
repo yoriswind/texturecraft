@@ -844,7 +844,9 @@ available through `command_run` on the MCP server, which rejects host paths.
 - `flipU` / `flipV`: mirror the image left to right / top to bottom inside the frame. They are saved with
   the decal (`flip: [u, v]`, left out while both are false, so older projects load and save unchanged).
 
-`layer.add.decal` accepts a surface position and normal, or a point in viewport pixels. With
+`layer.add.decal` accepts a surface position and normal, or a point in viewport pixels. For a
+confirmed viewport drop, `expectedTarget: {index, material}` rejects a point if it now hits a different
+texture set. With
 `channel: "mask"` it creates a fill layer masked by the source's luminance. `layer.decal.set` moves,
 resizes or turns the decal later. `symmetry`
 (`x`, `y`, `z` or `off`) adds a mirrored copy on the other side of the mesh: the decal reflected

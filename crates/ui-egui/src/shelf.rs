@@ -243,7 +243,11 @@ pub fn drop_target(app: &mut TextureCraftApp, ui: &Ui, response: &egui::Response
         (Asset::Texture(_) | Asset::Procedural(_), Some(position)) => {
             let Some(texture_set) = set_under_pointer(app, ui, response) else { return };
 
+            let Ok(set) = app.session.doc.project.texture_set(texture_set) else { return };
             let drop = DecalDrop {
+                texture_material: set.material,
+                project_id: app.session.project_id,
+                mesh_id: app.session.mesh_id,
                 asset: drag.asset.clone(),
                 texture_set,
                 view_position: position - response.rect.min,

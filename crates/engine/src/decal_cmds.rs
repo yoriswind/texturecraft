@@ -23,7 +23,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add decal",
             [],
             None,
-            "{image: resource name | procedural: pattern name, channel?: a channel id (default baseColor) | \"mask\" (a new fill layer masked by source luminance), x?, y?: viewport pixels (default: the view center; a point on another texture set selects it), viewport?: [w,h] | position?: [x,y,z], normal?: [x,y,z] (on the selected texture set), up?: [x,y,z] (the source's up; default the view's up, or the view direction when that is along the normal), size?: height | [w,h] (world units; default a quarter of the mesh), keepProportions?: true makes the height follow the width by the image's aspect (square for a procedural), flipU?, flipV?: mirror the source left to right / top to bottom inside the frame, rotation?: degrees, depth?, symmetry?: x|y|z|off (also place a mirrored copy across the mesh center, perpendicular to that axis; it follows this decal), symmetryFlip?: none|u|v (flip the copy's source on top of the reflection), symmetryOffset?: world units from the mesh center along the axis to the mirror plane (default 0, within the mesh), name?} → {layer, decal, maskEffect: the mask fill effect holding the source with channel \"mask\", else null} — a fill layer projecting the source from a frame placed on the surface",
+            "{image: resource name | procedural: pattern name, channel?: a channel id (default baseColor) | \"mask\" (a new fill layer masked by source luminance), x?, y?: viewport pixels (default: the view center; a point on another texture set selects it), viewport?: [w,h], expectedTarget?: {index, material} (refuse if the viewport now hits another set) | position?: [x,y,z], normal?: [x,y,z] (on the selected texture set), up?: [x,y,z] (the source's up; default the view's up, or the view direction when that is along the normal), size?: height | [w,h] (world units; default a quarter of the mesh), keepProportions?: true makes the height follow the width by the image's aspect (square for a procedural), flipU?, flipV?: mirror the source left to right / top to bottom inside the frame, rotation?: degrees, depth?, symmetry?: x|y|z|off (also place a mirrored copy across the mesh center, perpendicular to that axis; it follows this decal), symmetryFlip?: none|u|v (flip the copy's source on top of the reflection), symmetryOffset?: world units from the mesh center along the axis to the mirror plane (default 0, within the mesh), name?} → {layer, decal, maskEffect: the mask fill effect holding the source with channel \"mask\", else null} — a fill layer projecting the source from a frame placed on the surface",
             always,
             add
         ),
@@ -232,6 +232,23 @@ fn add(session: &mut Session, params: &Value) -> Result<Value> {
         return Err(bad(command, format!("the texture set has no {} channel", channel.label())));
     }
 
+    if let Some(expected) = params.get("expectedTarget") {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ExpectedTarget {
+            index: usize,
+            material: usize,
+        }
+        let expected: ExpectedTarget = serde_json::from_value(expected.clone()).map_err(|_| bad(command, "invalid expected target"))?;
+        if params.get("position").is_some()
+            || f32p(params, "x").is_none()
+            || f32p(params, "y").is_none()
+            || texture_set != expected.index
+            || session.doc.project.texture_set(texture_set)?.material != expected.material
+        {
+            return Err(bad(command, "the drop surface changed"));
+        }
+    }
     let decal = decal_frame(session, command, params, center, normal, aspect)?;
 
     // A decal dropped on another texture set goes there and selects it, as a dropped material does
@@ -324,22 +341,26 @@ fn stored_sources(session: &Session, id: LayerId, effect: Option<LayerId>) -> Ve
     }
 }
 
-/// The image a decal projects: the mask fill effect's, or the fill layer's (the channel it was placed in)
-fn placed_image(session: &Session, id: LayerId, effect: Option<LayerId>) -> Option<String> {
-    let image_name = |source: &Source| match source {
-        Source::Image { name, .. } => Some(name.clone()),
+/// Channels sharing the enabled image, or the sole enabled source when there is no such image.
+fn replacement_channels(session: &Session, id: LayerId) -> Result<Vec<Channel>> {
+    let layer = session.doc.project.layer(id)?;
+    let LayerKind::Fill(fill) = &layer.kind else { return Err(bad("layer.decal.set", "not a fill")) };
+    let enabled: Vec<_> = layer.channels.keys().copied().filter(|channel| fill.sources.contains_key(channel)).collect();
+    let image = enabled.iter().find_map(|channel| match fill.sources.get(channel) {
+        Some(Source::Image { name, .. }) => Some(name),
         _ => None,
-    };
-    match effect {
-        Some(effect) => match session.doc.project.effect(effect).map(|(_, effect)| &effect.kind) {
-            Some(EffectKind::Fill { source, .. }) => image_name(source),
-            _ => None,
-        },
-        None => match &session.doc.project.layer(id).ok()?.kind {
-            LayerKind::Fill(fill) => fill.sources.values().find_map(image_name),
-            _ => None,
-        },
+    });
+    if let Some(image) = image {
+        return Ok(fill
+            .sources
+            .iter()
+            .filter_map(|(channel, source)| matches!(source, Source::Image { name, .. } if name == image).then_some(*channel))
+            .collect());
     }
+    if enabled.len() == 1 {
+        return Ok(enabled);
+    }
+    Err(bad("layer.decal.set", "image replacement needs one enabled source or a shared image"))
 }
 
 /// `projection` with its frame where `frameOffset`, `frameRotation` and `frameScale` put it (None when none is given)
@@ -495,16 +516,32 @@ fn set(session: &mut Session, params: &Value) -> Result<Value> {
     }
 
     // Nothing moved and the image is the one it shows: no undo step
-    let unchanged = *stored_projection(session, command, layer_id, effect)? == projection
-        && image.as_ref().is_none_or(|image| placed_image(session, layer_id, effect).as_ref() == Some(image));
+    let channels = if image.is_some() && effect.is_none() { replacement_channels(session, layer_id)? } else { Vec::new() };
+    let same_image = image.as_ref().is_none_or(|image| {
+        if let Some(effect) = effect {
+            return matches!(session.doc.project.effect(effect).map(|(_, e)| &e.kind),
+                Some(EffectKind::Fill { source: Source::Image { name, .. }, .. }) if name == image);
+        }
+        matches!(session.doc.project.layer(layer_id).map(|l| &l.kind), Ok(LayerKind::Fill(fill))
+            if channels.iter().all(|channel| matches!(fill.sources.get(channel), Some(Source::Image { name, .. }) if name == image)))
+    });
+    let unchanged = *stored_projection(session, command, layer_id, effect)? == projection && same_image;
     if !unchanged {
-        session.edit("Edit decal", |session| store_decal(session, layer_id, effect, projection, image))?;
+        let replacement = image.filter(|_| !same_image);
+        session.edit("Edit decal", |session| store_decal(session, layer_id, effect, projection, replacement, &channels))?;
     }
     Ok(json!({ "layer": layer_id.0, "decal": decal }))
 }
 
 /// Store `projection` (and `image`, in the channel or mask it was placed in) on fill layer `layer_id`, or on mask fill effect `effect` when given
-fn store_decal(session: &mut Session, layer_id: LayerId, effect: Option<LayerId>, projection: Projection, image: Option<String>) -> Result<()> {
+fn store_decal(
+    session: &mut Session,
+    layer_id: LayerId,
+    effect: Option<LayerId>,
+    projection: Projection,
+    image: Option<String>,
+    channels: &[Channel],
+) -> Result<()> {
     if let Some(effect) = effect {
         if let Some(EffectKind::Fill { source, projection: stored, .. }) = session.doc.project.effect_mut(effect).map(|effect| &mut effect.kind) {
             *stored = projection;
@@ -520,24 +557,11 @@ fn store_decal(session: &mut Session, layer_id: LayerId, effect: Option<LayerId>
 
     let Some(image) = image else { return Ok(()) };
 
-    // Replace the original image in every channel that shared it
-    let placed = fill.sources.values().find_map(|source| match source {
-        Source::Image { name, .. } => Some(name.clone()),
-        _ => None,
-    });
-    match placed {
-        Some(placed) if placed == image => return Ok(()),
-        Some(placed) => {
-            for source in fill.sources.values_mut() {
-                if let Source::Image { name, .. } = source
-                    && *name == placed
-                {
-                    name.clone_from(&image);
-                }
-            }
-        }
-        None => {
-            fill.sources.insert(Channel::BaseColor, Source::image(image));
+    for channel in channels {
+        match fill.sources.get_mut(channel) {
+            Some(Source::Image { name, .. }) => name.clone_from(&image),
+            Some(source) => *source = Source::image(image.clone()),
+            None => return Err(bad("layer.decal.set", "the enabled source disappeared")),
         }
     }
     fill.material = None;

@@ -161,6 +161,23 @@ fn menu_open(harness: &Harness<'_, TextureCraftApp>, position: Pos2) -> bool {
     harness.query_all_by_label("Mask").any(|node| node.rect().center().distance(position) < MENU_REACH)
 }
 
+#[test]
+fn a_pending_decal_drop_closes_when_a_control_command_replaces_the_project() {
+    let (mut harness, position) = drop_image(Some(1));
+    let session = &harness.state().session;
+    let original_project = session.project_id;
+    let camera = session.camera;
+    assert!(menu_open(&harness, position));
+
+    let session = &mut harness.state_mut().session;
+    texturecraft_engine::execute(session, "project.new", &serde_json::json!({"mesh": "sphere", "resolution": 128})).unwrap();
+    session.camera = camera;
+    assert_ne!(session.project_id, original_project);
+    harness.run_steps(4);
+
+    assert!(!menu_open(&harness, position));
+}
+
 /// Press and release the primary button at `position`
 fn click(harness: &mut Harness<'_, TextureCraftApp>, position: Pos2) {
     harness.hover_at(position);

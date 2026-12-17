@@ -21,6 +21,11 @@ pub struct DecalDrop {
     pub asset: Asset,
     /// The texture set under the drop point
     pub texture_set: usize,
+    /// The mesh material paired with the release-time texture set
+    pub texture_material: usize,
+    /// The project and mesh the drop was picked through
+    pub project_id: u64,
+    pub mesh_id: u64,
     /// The drop point in view pixels
     pub view_position: Vec2,
     /// The 3D view's size in pixels
@@ -61,6 +66,10 @@ pub(crate) fn show_decal_footprint(app: &TextureCraftApp, ui: &Ui, response: &eg
 }
 
 impl DecalDrop {
+    fn same_origin(&self, session: &texturecraft_engine::Session) -> bool {
+        self.camera == session.camera && self.project_id == session.project_id && self.mesh_id == session.mesh_id
+    }
+
     /// Where the waiting drop and its menu's state are kept
     fn menu_id() -> Id {
         Id::unique("decal_drop_menu")
@@ -106,8 +115,8 @@ impl DecalDrop {
         let id = Self::menu_id();
         let Some(drop) = Self::current(ui.ctx()) else { return };
 
-        // Saved view pixels must not be picked through a different camera
-        if drop.camera != app.session.camera {
+        // Saved view pixels belong to the original project, mesh and camera
+        if !drop.same_origin(&app.session) {
             Self::close(ui.ctx());
             return;
         }
@@ -115,7 +124,15 @@ impl DecalDrop {
         let frame = ui.ctx().cumulative_frame_nr();
         ui.ctx().data_mut(|data| data.insert_temp(id, (drop.clone(), frame)));
 
-        let channels = app.session.doc.project.texture_set(drop.texture_set).map(|set| set.channel_list()).unwrap_or_default();
+        let Ok(set) = app.session.doc.project.texture_set(drop.texture_set) else {
+            Self::close(ui.ctx());
+            return;
+        };
+        if set.material != drop.texture_material {
+            Self::close(ui.ctx());
+            return;
+        }
+        let channels = set.channel_list();
         let mut picked = None;
         let shown = egui::Popup::new(id, ui.ctx().clone(), egui::PopupAnchor::Position(drop.screen_position), response.layer_id)
             .kind(egui::PopupKind::Menu)
@@ -148,6 +165,7 @@ impl DecalDrop {
 
         let mut params = json!({
             "channel": channel,
+            "expectedTarget": { "index": drop.texture_set, "material": drop.texture_material },
             "x": drop.view_position.x,
             "y": drop.view_position.y,
             "viewport": [drop.view_size.x, drop.view_size.y],
@@ -158,5 +176,33 @@ impl DecalDrop {
             _ => return,
         }
         app.run("layer.add.decal", params);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use texturecraft_engine::{Session, geom::primitives};
+
+    #[test]
+    fn waiting_drop_rejects_a_changed_project_or_mesh() {
+        let session = Session::new_project("drop", primitives::sphere(1.0, 48, 24), "builtin:sphere", None, 128).unwrap();
+        let mut drop = DecalDrop {
+            asset: Asset::Texture("image".into()),
+            texture_set: 0,
+            texture_material: 0,
+            project_id: session.project_id,
+            mesh_id: session.mesh_id,
+            camera: session.camera,
+            view_position: Vec2::ZERO,
+            view_size: Vec2::splat(100.0),
+            screen_position: Pos2::ZERO,
+        };
+        assert!(drop.same_origin(&session));
+        drop.project_id = session.project_id.wrapping_add(1);
+        assert!(!drop.same_origin(&session));
+        drop.project_id = session.project_id;
+        drop.mesh_id = session.mesh_id.wrapping_add(1);
+        assert!(!drop.same_origin(&session));
     }
 }
