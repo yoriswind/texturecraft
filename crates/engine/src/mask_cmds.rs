@@ -1528,7 +1528,7 @@ fn transfer_effect(s: &mut Session, p: &Value) -> Result<Value> {
     if source == destination && source_index == to {
         return Ok(json!({"moved": false}));
     }
-    let anchors: std::collections::BTreeSet<_> = effect
+    let mut anchors: std::collections::BTreeSet<_> = effect
         .kind
         .anchors_read()
         .into_iter()
@@ -1536,6 +1536,12 @@ fn transfer_effect(s: &mut Session, p: &Value) -> Result<Value> {
         .chain(effect.inputs.values().filter_map(Source::anchor))
         .chain(matches!(effect.kind, EffectKind::Anchor).then_some(eid))
         .collect();
+    if !content && destination_layer.mask.is_none() {
+        let owner = project.mask_owner(destination);
+        if let Some(mask) = project.layers.get(&owner).and_then(|layer| layer.mask.as_ref()) {
+            anchors.extend(mask.effects.iter().filter(|effect| matches!(effect.kind, EffectKind::Anchor)).map(|effect| effect.id));
+        }
+    }
     if source != destination && !anchors.is_empty() {
         // Check the resulting mask ownership too. A new instance mask replaces its inherited mask.
         let mut proposed = project.clone();
@@ -1550,12 +1556,18 @@ fn transfer_effect(s: &mut Session, p: &Value) -> Result<Value> {
             project.sets_drawing(source).into_iter().chain(project.sets_drawing(destination)).chain([destination_set]).collect();
         for ts in sets {
             for anchor in &anchors {
-                if !crate::layer_ops::anchor_transfer_preserves_reads(project, &proposed, ts, *anchor) {
-                    return Err(bad(CMD, "the transfer would leave an anchor read without its provider"));
+                let material = project.texture_sets[ts].material;
+                for part in std::iter::once(None).chain(s.mesh.submeshes.iter().filter(|part| part.material == material).map(|part| Some(part.name.as_str()))) {
+                    for include_hidden in [false, true] {
+                        if !crate::layer_ops::anchor_transfer_preserves_reads(project, &proposed, ts, *anchor, part, include_hidden) {
+                            return Err(bad(CMD, "the transfer would leave an anchor read without its provider"));
+                        }
+                    }
                 }
             }
         }
     }
+    let creates_mask = !content && destination_layer.mask.is_none();
     s.edit_merging("Transfer effect", false, |s| {
         let layer = s.doc.project.layer_mut(source)?;
         let stack = if content { &mut layer.content_effects } else { &mut layer.mask.as_mut().ok_or_else(|| bad(CMD, "source has no mask"))?.effects };
@@ -1567,7 +1579,19 @@ fn transfer_effect(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     if source != destination && s.target == StackTarget::Effect(eid) {
         s.select_one(destination_set, destination);
-        s.target = StackTarget::Effect(eid);
+        s.target = if crate::layer_cmds::selectable_effect(&s.doc.project, destination, eid) {
+            StackTarget::Effect(eid)
+        } else if content {
+            StackTarget::Content
+        } else {
+            StackTarget::Mask
+        };
+    } else if creates_mask
+        && s.selected_layer() == Some(destination)
+        && let StackTarget::Effect(selected) = s.target
+        && !crate::layer_cmds::selectable_effect(&s.doc.project, destination, selected)
+    {
+        s.target = StackTarget::Mask;
     }
     Ok(json!({"moved": true}))
 }

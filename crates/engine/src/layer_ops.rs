@@ -523,7 +523,7 @@ fn draws(project: &Project, (masks, contents): &(BTreeSet<LayerId>, BTreeSet<Lay
 
 /// Check whether a transfer makes any previously available anchor read unavailable.
 /// Transfers preserve layer topology, so both projects share the same occurrence traversal.
-pub(crate) fn anchor_transfer_preserves_reads(before: &Project, after: &Project, ts: usize, anchor: LayerId) -> bool {
+pub(crate) fn anchor_transfer_preserves_reads(before: &Project, after: &Project, ts: usize, anchor: LayerId, part: Option<&str>, include_hidden: bool) -> bool {
     let Some(set) = before.texture_sets.get(ts) else { return false };
     let provider = |project: &Project| {
         let (owner, effect) = project.effect(anchor)?;
@@ -532,14 +532,34 @@ pub(crate) fn anchor_transfer_preserves_reads(before: &Project, after: &Project,
     };
     let old_provider = provider(before);
     let new_provider = provider(after);
-    let records = |project: &Project, provider: Option<(LayerId, bool)>, id: LayerId| {
-        provider.is_some_and(|(owner, mask)| {
-            if mask { project.mask_owner(id) == owner } else { project.content_layer(id).is_some_and(|content| !content.is_group() && content.id == owner) }
+    let in_part = |project: &Project, id: LayerId| {
+        part.is_none_or(|part| {
+            project.layers.get(&id).is_some_and(|layer| layer.geometry_mask.as_ref().is_none_or(|names| names.iter().any(|name| name == part)))
         })
     };
+    let records =
+        |project: &Project, provider: Option<(LayerId, bool)>, id: LayerId| {
+            provider.is_some_and(|(owner, mask)| {
+                if mask {
+                    in_part(project, id) && project.mask_owner(id) == owner
+                } else {
+                    project.content_layer(id).is_some_and(|content| {
+                        !content.is_group()
+                            && content.id == owner
+                            && (project.texture_sets[ts].channel_list().iter().any(|channel| {
+                                content.blend(*channel).is_some_and(|blend| blend.mode != texturecraft_core::BlendMode::Disable && blend.opacity > 0.0)
+                            }) || project.layers.get(&project.mask_owner(id)).and_then(|layer| layer.mask.as_ref()).is_some_and(|mask| {
+                                mask.enabled && mask.effects.iter().any(|effect| effect.visible && matches!(effect.kind, EffectKind::Anchor))
+                            }))
+                    })
+                }
+            })
+        };
     let readers = |project: &Project, id: LayerId| {
         let mut readers = BTreeSet::new();
-        if let Some(content) = project.content_layer(id) {
+        if in_part(project, id)
+            && let Some(content) = project.content_layer(id)
+        {
             if let LayerKind::Fill(fill) = &content.kind
                 && fill.sources.values().any(|source| source.anchor() == Some(anchor))
             {
@@ -549,17 +569,19 @@ pub(crate) fn anchor_transfer_preserves_reads(before: &Project, after: &Project,
                 readers.extend(content.content_effects.iter().filter(|e| e.visible && e.reads(Some(anchor))).map(|e| e.id));
             }
         }
-        if let Some(mask) = project.layers.get(&project.mask_owner(id)).and_then(|layer| layer.mask.as_ref()).filter(|mask| mask.enabled) {
+        if let Some(mask) =
+            project.layers.get(&project.mask_owner(id)).and_then(|layer| layer.mask.as_ref()).filter(|mask| mask.enabled && in_part(project, id))
+        {
             readers.extend(mask.effects.iter().filter(|e| e.visible && e.reads(Some(anchor))).map(|e| e.id));
         }
         readers
     };
-    let mut todo: Vec<_> = set.stack.iter().rev().map(|id| (*id, 0)).collect();
+    let mut todo: Vec<_> = set.stack.iter().rev().map(|id| (*id, 0, true)).collect();
     let mut visited = std::collections::HashSet::new();
     let mut old_seen = false;
-    while let Some((id, depth)) = todo.pop() {
-        if depth > texturecraft_core::project::MAX_DEPTH || !before.layers.get(&id).is_some_and(|layer| layer.visible) || !visited.insert((id, depth, old_seen))
-        {
+    while let Some((id, depth, parent_visible)) = todo.pop() {
+        let visible = parent_visible && before.layers.get(&id).is_some_and(|layer| layer.visible);
+        if depth > texturecraft_core::project::MAX_DEPTH || (!include_hidden && !visible) || !visited.insert((id, depth, old_seen, visible)) {
             continue;
         }
 
@@ -569,11 +591,11 @@ pub(crate) fn anchor_transfer_preserves_reads(before: &Project, after: &Project,
             return false;
         }
         // Anchors remain available to later draws in this texture set.
-        if records(after, new_provider, id) {
+        if visible && records(after, new_provider, id) {
             return true;
         }
-        old_seen |= records(before, old_provider, id);
-        todo.extend(content.children().iter().rev().map(|child| (*child, depth + 1)));
+        old_seen |= visible && records(before, old_provider, id);
+        todo.extend(content.children().iter().rev().map(|child| (*child, depth + 1, visible)));
     }
     true
 }

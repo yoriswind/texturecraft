@@ -18,6 +18,7 @@ mod color_selection;
 mod compare_mask;
 mod content_effects;
 mod effect_blending;
+mod effect_transfer_coverage;
 mod export_colour_space;
 mod export_file_types;
 mod export_maps;
