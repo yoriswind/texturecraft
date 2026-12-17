@@ -558,6 +558,27 @@ fn sample_texels<const N: usize>([width, height]: [u32; 2], uv: Vec2, value: imp
     })
 }
 
+/// The part of the segment `from`..`to` (as fractions 0..=1 of its length) whose dabs of `radius` can touch the 0..1 UV square; None when none can
+/// (`from` and `delta` in f64: the span of two finite f32 points cannot overflow it)
+fn segment_within_reach(from: DVec2, delta: DVec2, radius: f64) -> Option<(f64, f64)> {
+    let (low, high) = (-radius, 1.0 + radius);
+    let (mut enter, mut leave) = (0.0f64, 1.0f64);
+    for (start, change) in [(from.x, delta.x), (from.y, delta.y)] {
+        if change == 0.0 {
+            if !(low..=high).contains(&start) {
+                return None;
+            }
+
+            continue;
+        }
+
+        let (a, b) = ((low - start) / change, (high - start) / change);
+        enter = enter.max(a.min(b));
+        leave = leave.min(a.max(b));
+    }
+    (enter <= leave).then_some((enter, leave))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,25 +604,4 @@ mod tests {
         assert!(map.cage_coverage(edited) > 0.0);
         assert!(old.sample(edited) < 1.0);
     }
-}
-
-/// The part of the segment `from`..`to` (as fractions 0..=1 of its length) whose dabs of `radius` can touch the 0..1 UV square; None when none can
-/// (`from` and `delta` in f64: the span of two finite f32 points cannot overflow it)
-fn segment_within_reach(from: DVec2, delta: DVec2, radius: f64) -> Option<(f64, f64)> {
-    let (low, high) = (-radius, 1.0 + radius);
-    let (mut enter, mut leave) = (0.0f64, 1.0f64);
-    for (start, change) in [(from.x, delta.x), (from.y, delta.y)] {
-        if change == 0.0 {
-            if !(low..=high).contains(&start) {
-                return None;
-            }
-
-            continue;
-        }
-
-        let (a, b) = ((low - start) / change, (high - start) / change);
-        enter = enter.max(a.min(b));
-        leave = leave.min(a.max(b));
-    }
-    (enter <= leave).then_some((enter, leave))
 }
