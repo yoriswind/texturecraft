@@ -5008,12 +5008,7 @@ fn validate_folder_content_scope(project: &Project, ts: usize, folder: LayerId) 
                     check(project, *child, false, depth + 1)?;
                 }
             }
-            LayerKind::Fill(fill) => {
-                if fill.sources.values().any(|s| !matches!(s, Source::Uniform(_) | Source::Procedural { .. } | Source::Anchor { .. })) {
-                    return Err("unsupported child source");
-                }
-            }
-            LayerKind::Paint => {}
+            LayerKind::Fill(_) | LayerKind::Paint => {}
             LayerKind::Instance { .. } => return Err("unsupported child instance"),
         }
         Ok(())
@@ -7845,6 +7840,63 @@ soft {soft:?}"
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn authored_folder_effects_keep_image_coverage_and_missing_udim_tiles() {
+        for tiled in [false, true] {
+            let mut f = fixture();
+            let (source, pixels) = if tiled {
+                let set = &mut f.project.texture_sets[0];
+                set.uv_tiles = vec![1001, 1002];
+                let grid = set.tile_grid().unwrap();
+                f.mesh = primitives::udim_plane();
+                f.mesh.map_material_uvs_with(0, |centroid, uv| Vec2::from(set.to_atlas(&grid, centroid.to_array(), uv.to_array())));
+                let (width, height) = set.size();
+                f.gbuf = UvGBuffer::new(&f.mesh, 0, width, height);
+                let source = Source::ImageTiles { tiles: [(1001, "image".to_owned())].into(), normal_format: Default::default() };
+                (source, vec![[0.8, 0.4, 0.2, 0.5]])
+            } else {
+                (Source::image("image"), vec![[0.8, 0.4, 0.2, 0.5], [1.0, 1.0, 1.0, 0.0]])
+            };
+            let images = ImageStore::from([("image".to_owned(), Arc::new(ImageRes::new(pixels.len() as u32, 1, pixels, false)))]);
+            fill_layer(&mut f.project, [0.2; 3], 0.5);
+            let folder = f.project.alloc_id();
+            let mut group = Layer::new(folder, "Folder", LayerKind::folder(), &[Channel::BaseColor]);
+            group.content_effects.push(Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Invert)));
+            f.project.insert_layer(0, group, None, false).unwrap();
+            let child = f.project.alloc_id();
+            let mut fill = Fill::default();
+            fill.sampling.filtering = Filtering::Nearest;
+            fill.sampling.alpha_coverage = true;
+            fill.sources.insert(Channel::BaseColor, source);
+            f.project.insert_layer(0, Layer::new(child, "Picture", LayerKind::Fill(fill), &[Channel::BaseColor]), Some(folder), true).unwrap();
+
+            let (width, height) = (f.gbuf.width, f.gbuf.height);
+            let render = |f: &Fixture| {
+                let mut composite = Composite::with_size(&[Channel::BaseColor], width, height);
+                composite_tiles(&inputs(f, &images, None), &mut composite, &all_tiles(width, height));
+                composite
+            };
+            let original = render(&f);
+            f.project.layer_mut(folder).unwrap().authored_folder_content = true;
+            validate_authored_folder_contents(&f.project).unwrap();
+            let authored = render(&f);
+            let samples = [width / 4, 3 * width / 4].map(|x| {
+                assert!(f.gbuf.covered((height / 2 * width + x) as usize));
+                (original.value(Channel::BaseColor, x, height / 2), authored.value(Channel::BaseColor, x, height / 2))
+            });
+
+            let near = |a: [f32; 3], b: [f32; 3]| a.into_iter().zip(b).all(|(a, b)| (a - b).abs() < 0.006);
+            assert!(
+                samples.iter().any(|&(before, after)| near(before, [0.5, 0.3, 0.2]) && near(after, [0.2, 0.4, 0.5])),
+                "invert the straight image values before applying half coverage: {samples:?}, tiled: {tiled}"
+            );
+            assert!(
+                samples.iter().any(|&(before, after)| near(before, [0.2; 3]) && near(after, [0.2; 3])),
+                "neither transparent image texels nor an absent UDIM tile should cover the backdrop: {samples:?}, tiled: {tiled}"
+            );
+        }
     }
 
     #[test]
