@@ -210,6 +210,20 @@ fn new_project_tile_selector_reaches_the_command() {
     let command = texturecraft_ui_egui::new_project_advanced::create_command(&h.state().ui.new_project).unwrap();
     assert_eq!(command["uvTiles"], true);
     assert_eq!(command["separateUvTiles"], true);
+
+    h.get_by_role_and_label(Role::CheckBox, "Rebuild mesh UVs").click();
+    h.run_steps(3);
+    let command = texturecraft_ui_egui::new_project_advanced::create_command(&h.state().ui.new_project).unwrap();
+    assert_eq!(command["rebuildUvs"], true);
+    assert_eq!(command["separateUvTiles"], false);
+    assert!(disabled(&h, Role::RadioButton, "Use a separate texture set for each tile"));
+
+    h.get_by_role_and_label(Role::CheckBox, "Rebuild mesh UVs").click();
+    h.run_steps(3);
+    let split = h.get_by_role_and_label(Role::RadioButton, "Use a separate texture set for each tile");
+    assert!(!split.accesskit_node().is_disabled());
+    split.click();
+    h.run_steps(3);
     h.get_by_role_and_label(Role::CheckBox, "Use UV Tile workflow").click();
     h.run_steps(3);
     let command = texturecraft_ui_egui::new_project_advanced::create_command(&h.state().ui.new_project).unwrap();
@@ -221,7 +235,6 @@ fn settings_not_available_yet_are_disabled_with_a_hint() {
     let mut h = harness();
     let unavailable = [
         (Role::CheckBox, "Compute tangent space per fragment"),
-        (Role::RadioButton, "Use a separate texture set for each tile"),
         (Role::RadioButton, "Custom unit scale"),
         (Role::CheckBox, "Scale material fills in real-world units"),
     ];

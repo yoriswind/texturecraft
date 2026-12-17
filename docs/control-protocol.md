@@ -585,7 +585,14 @@ takes a font family, not a path: it reads only the system's font folders.
 The desktop control channel accepts `rebuildUvs: true` on `file.new` to generate a new UV layout.
 The default keeps a complete authored layout and unwraps meshes that need UVs, including on reopen.
 With `rebuildUvs: true`, the project file saves the generated layout. Reopening or calling
-`file.reimportMesh` without a path reuses it. Reimporting from a mesh file on disk rebuilds its UVs.
+`file.reimportMesh` without a path reuses that layout. With the rebuild setting enabled,
+reimporting from a mesh file on disk generates a fresh layout.
+
+On `file.new`, `uvTiles: true` and `separateUvTiles: true` create one texture set for each
+occupied source material and UV tile pair. Separate sets require an authored UV layout and
+`rebuildUvs: false`. Leaving `separateUvTiles` unset or setting it to `false` keeps the usual
+one-set-per-material behavior. An existing split project rejects a replacement mesh whose
+material and tile ownership no longer matches its saved texture sets.
 
 | Tool | Params | Notes |
 |---|---|---|
