@@ -307,7 +307,7 @@ impl Shade {
     pub fn from_project(p: &Project) -> Shade {
         let d = &p.display;
         let has = |c: Channel| p.texture_sets.iter().any(|t| t.has_channel(c));
-        let scatters = d.scatter_radius > 0.0 && has(Channel::ScatterWeight);
+        let scatters = has(Channel::ScatterWeight) && (0..p.texture_sets.len()).any(|index| p.shader_settings(index).scatter_radius > 0.0);
         Shade {
             displacement: p.uses_displacement(),
             sss_blur: scatters.then(|| d.scatter_color.map(|c| c.max(0.0) * d.scatter_radius)),
@@ -666,6 +666,7 @@ struct Fx {
     /// G-buffer: scattering diffuse light, view depth (see `fs_gbuf`), and its depth buffer.
     gbuf: wgpu::TextureView,
     gbuf_depth: wgpu::TextureView,
+    radius: Option<wgpu::TextureView>,
     /// The horizontal subsurface pass, then the depth of field result.
     a: wgpu::TextureView,
     /// The scene with the subsurface blur.
@@ -777,6 +778,7 @@ pub struct Renderer {
     bloom_pipelines: [wgpu::RenderPipeline; 3],
     /// The G-buffer of the scene effects (`fs_gbuf`).
     gbuf_pipeline: wgpu::RenderPipeline,
+    radius_pipeline: wgpu::RenderPipeline,
     /// Subsurface blur (horizontal, vertical), depth of field gather and composite (fx.wgsl).
     sss_pipelines: [wgpu::RenderPipeline; 2],
     dof_gather_pipeline: wgpu::RenderPipeline,
@@ -1446,6 +1448,17 @@ impl Renderer {
             1,
             Some(depth_state(true, wgpu::CompareFunction::Less)),
         );
+        let radius_pipeline = pipeline(
+            device,
+            "tc_scatter_radius",
+            &mesh_layout,
+            &module,
+            "vs_mesh",
+            &vertex_layout,
+            hdr_target("fs_scatter_radius", None),
+            1,
+            Some(depth_state(true, wgpu::CompareFunction::Less)),
+        );
         let sss_pipelines = ["fs_sss_h", "fs_sss_v"].map(|fragment_entry_point| {
             pipeline(device, "tc_sss", &effect_layout, &post_module, "vs_full", &[], hdr_target(fragment_entry_point, None), 1, None)
         });
@@ -1565,6 +1578,7 @@ impl Renderer {
             post_pipeline,
             bloom_pipelines,
             gbuf_pipeline: gbuffer_pipeline,
+            radius_pipeline,
             sss_pipelines,
             dof_gather_pipeline,
             dof_pipeline,
@@ -3703,6 +3717,7 @@ impl Renderer {
         Fx {
             gbuf: full("tc_gbuf"),
             gbuf_depth: target_view(device, "tc_gbuf_depth", size, DEPTH_FORMAT, 1),
+            radius: None,
             a: full("tc_fx_a"),
             b: full("tc_fx_b"),
             half: target_view(device, "tc_dof_half", half_size, self.hdr_format, 1),
@@ -3994,7 +4009,8 @@ impl Renderer {
         // Scene effects need float targets for depths and signed light
         let scene_fx = !data && frame.kind == ViewKind::Scene && self.hdr_format == HDR_FORMAT && self.mesh.is_some();
         let dof = s.dof.filter(|_| scene_fx);
-        let sss = s.sss_blur.filter(|m| scene_fx && m.iter().any(|v| *v > 0.0));
+        let per_set_radius = set_heights.iter().any(|height| height.shader.is_some());
+        let sss = s.sss_blur.filter(|m| scene_fx && (per_set_radius || m.iter().any(|v| *v > 0.0)));
         let fx_on = dof.is_some() || sss.is_some();
         let refraction = s.refraction && !data && frame.kind == ViewKind::Scene && self.mesh.is_some();
         let cam = &frame.camera;
@@ -4014,7 +4030,9 @@ impl Renderer {
             let focus_distance = if focus > 0.0 { focus } else { cam.distance };
             [aperture.max(0.0) * radius * pixels_per_world_unit(focus_distance), focus_distance, MAX_COC * height, sample as f32]
         });
-        let sss_d = sss.map_or([0.0; 4], |m| [m[0] * radius, m[1] * radius, m[2] * radius, projection_scale]);
+        let sss_d = sss.map_or([0.0; 4], |m| {
+            if per_set_radius { [radius, 0.0, 0.0, projection_scale] } else { [m[0] * radius, m[1] * radius, m[2] * radius, projection_scale] }
+        });
 
         let fwd = cam.forward();
         let raw = GlobalsRaw {
@@ -4059,11 +4077,20 @@ impl Renderer {
             b: [fx(s.vignette), fx(s.sharpen), fx(s.grain), BLOOM_THRESHOLD],
             c: dof_c,
             d: sss_d,
-            e: [flag(cam.ortho), sample as f32, raw.set_hover[3], 0.0],
+            e: [flag(cam.ortho), sample as f32, raw.set_hover[3], flag(per_set_radius)],
             back_top: [s.background[0][0], s.background[0][1], s.background[0][2], 0.0],
             back_bottom: [s.background[1][0], s.background[1][1], s.background[1][2], 0.0],
         };
+        let hdr_format = self.hdr_format;
         let Some(v) = self.targets(device, frame.view_id, frame.size, bloom, fx_on, refraction) else { return ViewDraw::Unavailable };
+
+        if sss.is_some()
+            && per_set_radius
+            && let Some(f) = v.fx.as_mut()
+            && f.radius.is_none()
+        {
+            f.radius = Some(target_view(device, "tc_scatter_radius", v.size, hdr_format, 1));
+        }
 
         queue.write_buffer(&v.globals, 0, bytemuck::bytes_of(&raw));
         queue.write_buffer(&v.post_buf, 0, bytemuck::bytes_of(&post));
@@ -4084,7 +4111,10 @@ impl Renderer {
             Some(f) => {
                 self.scene_pass(encoder, v, &v.hdr, globals_bg, frame);
                 if sample == 0 {
-                    self.gbuf_pass(encoder, f, globals_bg, frame);
+                    self.gbuf_pass(encoder, f, globals_bg, frame, false);
+                    if sss.is_some() && per_set_radius {
+                        self.gbuf_pass(encoder, f, globals_bg, frame, true);
+                    }
                 }
                 let out = self.scene_fx(device, encoder, v, f, sss.is_some(), dof.is_some());
                 let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -4117,12 +4147,17 @@ impl Renderer {
     }
 
     /// The scene effects' G-buffer: the mesh again, single-sampled, into `f.gbuf`.
-    fn gbuf_pass(&self, encoder: &mut wgpu::CommandEncoder, f: &Fx, globals_bg: &wgpu::BindGroup, frame: &Frame) {
+    fn gbuf_pass(&self, encoder: &mut wgpu::CommandEncoder, f: &Fx, globals_bg: &wgpu::BindGroup, frame: &Frame, radius: bool) {
         let Some(m) = &self.mesh else { return };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("tc_gbuf"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &f.gbuf,
+                view: if radius {
+                    let Some(view) = f.radius.as_ref() else { return };
+                    view
+                } else {
+                    &f.gbuf
+                },
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations { load: CLEAR, store: wgpu::StoreOp::Store },
@@ -4136,7 +4171,7 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.gbuf_pipeline);
+        pass.set_pipeline(if radius { &self.radius_pipeline } else { &self.gbuf_pipeline });
         pass.set_bind_group(0, globals_bg, &[]);
         pass.set_bind_group(2, &self.refr_black, &[]);
         let geo = self.geometry(m, frame);
@@ -4180,8 +4215,9 @@ impl Renderer {
         let mut scene = &v.hdr;
         if sss {
             let [h, vert] = &self.sss_pipelines;
-            fullscreen(encoder, "tc_sss_h", &f.a, CLEAR, h, &bg(&f.gbuf, &[]));
-            fullscreen(encoder, "tc_sss_v", &f.b, CLEAR, vert, &bg(&f.a, &[&v.hdr]));
+            let radius = f.radius.as_ref().unwrap_or(&self.black);
+            fullscreen(encoder, "tc_sss_h", &f.a, CLEAR, h, &bg(&f.gbuf, &[&self.black, &self.black, radius]));
+            fullscreen(encoder, "tc_sss_v", &f.b, CLEAR, vert, &bg(&f.a, &[&v.hdr, &self.black, radius]));
             scene = &f.b;
         }
         if dof {

@@ -34,7 +34,10 @@ fn px_per_world(z: f32) -> f32 {
 fn sss_blur(p: vec2<f32>, dir: vec2<f32>) -> vec4<f32> {
     let c = texel_at(src, p);
     let z = abs(c.a);
-    let sigma = post.d.xyz * px_per_world(z);
+    let local_radius = texel_at(fx_c, p).xyz;
+    let per_set = post.e.w > 0.5;
+    let radius = select(post.d.xyz, local_radius * post.d.x, per_set);
+    let sigma = radius * px_per_world(z);
     let smax = max(sigma.r, max(sigma.g, sigma.b));
 
     if (z <= 0.0 || smax < 0.5) {
@@ -42,7 +45,7 @@ fn sss_blur(p: vec2<f32>, dir: vec2<f32>) -> vec4<f32> {
     }
 
     let stride = dir * (smax * 3.0 / f32(SSS_TAPS));
-    let depth_range = 3.0 * max(post.d.x, max(post.d.y, post.d.z));
+    let depth_range = max(3.0 * max(radius.r, max(radius.g, radius.b)), 1e-6);
     let inv = 1.0 / (2.0 * sigma * sigma + vec3<f32>(1e-4));
 
     // Jitter the wide blur taps so copies of edges become fine grain
@@ -59,7 +62,9 @@ fn sss_blur(p: vec2<f32>, dir: vec2<f32>) -> vec4<f32> {
         let t = texel_at(src, p + stride * o);
         let x = o * smax * 3.0 / f32(SSS_TAPS);
         let tz = abs(t.a);
-        let wd = select(0.0, max(1.0 - abs(tz - z) / depth_range, 0.0), tz > 0.0);
+        let tap_radius = texel_at(fx_c, p + stride * o).xyz;
+        let same_radius = !per_set || all(tap_radius == local_radius);
+        let wd = select(0.0, max(1.0 - abs(tz - z) / depth_range, 0.0), tz > 0.0 && same_radius);
         let w = exp(-x * x * inv);
         sum += mix(c.rgb, t.rgb, wd) * w;
         wsum += w;

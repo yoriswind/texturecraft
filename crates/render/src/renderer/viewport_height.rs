@@ -25,6 +25,7 @@ pub struct ViewportShader {
     pub dielectric_f0_scale: f32,
     pub ao_intensity: f32,
     pub scatter: [f32; 3],
+    pub scatter_radius: [f32; 3],
 }
 
 impl ViewportShader {
@@ -47,6 +48,7 @@ impl ViewportShader {
             dielectric_f0_scale: display.dielectric_f0_scale(),
             ao_intensity: display.ao_intensity,
             scatter: super::scatter_wrap(&display),
+            scatter_radius: display.scatter_color.map(|c| c.max(0.0) * display.scatter_radius.max(0.0)),
         }
     }
 }
@@ -83,11 +85,32 @@ impl ViewportHeight {
                 [f32::from(u8::from(shader.parallax)), f32::from(u8::from(shader.displacement)), 0.0, 0.0],
             )
         });
-        let raw = [height, optics, scatter, flags];
+        let radius = self.shader.map_or([0.0; 4], |shader| [shader.scatter_radius[0], shader.scatter_radius[1], shader.scatter_radius[2], 0.0]);
+        let raw = [height, optics, scatter, flags, radius];
         device.buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("tc_viewport_height"),
             contents: bytemuck::bytes_of(&raw),
             usage: wgpu::BufferUsages::UNIFORM,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scatter_radius_follows_each_shader_and_zero_is_disabled() {
+        let display = DisplaySettings::default();
+        let mut first = ShaderSettings::from(&display);
+        first.scatter_color = [1.0, 0.5, 0.25];
+        first.scatter_radius = 0.2;
+        let mut second = first.clone();
+        second.scatter_radius = 0.6;
+        let first_radius = ViewportShader::from_settings(&first, &display).scatter_radius;
+        let second_radius = ViewportShader::from_settings(&second, &display).scatter_radius;
+        assert!(second_radius.iter().zip(first_radius).all(|(large, small)| *large > small));
+        second.scatter_radius = 0.0;
+        assert_eq!(ViewportShader::from_settings(&second, &display).scatter_radius, [0.0; 3]);
     }
 }

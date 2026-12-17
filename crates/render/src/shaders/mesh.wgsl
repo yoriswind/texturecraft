@@ -398,6 +398,13 @@ fn fs_opaque(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f
     return c;
 }
 
+// A separate single-target pass preserves the signed depth and HDR scattering light.
+@fragment
+fn fs_scatter_radius(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let shaded = shade_mesh(i, front);
+    return vec4<f32>(set_height.radius.xyz, 1.0);
+}
+
 // G-buffer RGB holds scattering light and alpha holds view depth
 // Zero depth marks the background
 // Negative depth marks the hovered set when subsurface blur is active
@@ -723,7 +730,9 @@ fn shade_mesh(i: VOut, front: bool) -> Shaded {
         }
     }
 
-    return Shaded(vec4<f32>((diffuse + spec) * base_scale + layers + direct + emis, 1.0), (diffuse * base_scale + direct_diffuse) * emis_t.a);
+    let scatter_enabled = set_height.optics.w < 0.5 || max3(set_height.radius.xyz) > 0.0;
+    let scattering = select(vec3<f32>(0.0), (diffuse * base_scale + direct_diffuse) * emis_t.a, scatter_enabled);
+    return Shaded(vec4<f32>((diffuse + spec) * base_scale + layers + direct + emis, 1.0), scattering);
 }
 
 // The 2D UV view shows unlit color or a debug channel over the UV layout
