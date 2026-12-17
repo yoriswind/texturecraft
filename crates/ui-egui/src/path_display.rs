@@ -73,7 +73,7 @@ fn gizmo_properties(app: &mut TextureCraftApp, ui: &mut Ui) {
 
 fn apply_settings(app: &mut TextureCraftApp, ui: &Ui, display: PathDisplay, original: PathDisplay) {
     // One undo step per pointer gesture, including a drag within a color picker.
-    let continuing = ui.id().with(("path_display_drag", app.session.project_id));
+    let continuing = ui.scope_id().with(("path_display_drag", app.session.project_id));
     let (down, began) = ui.input(|input| (input.pointer.any_down(), input.pointer.any_pressed()));
     if began {
         ui.data_mut(|data| data.remove::<bool>(continuing));

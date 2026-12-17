@@ -199,8 +199,6 @@ pub fn layer_eye_colors(tokens: &Tokens, visible: bool) -> (Color32, Option<Colo
 const RIGHT_COLUMN: f32 = 58.0;
 /// Indent per folder level, and per level of the effect tree.
 const INDENT: f32 = 14.0;
-/// Edge of the small icon buttons in the properties panel.
-const ICON_BUTTON_SIZE: f32 = 22.0;
 /// Height of a blend mode menu or opacity field in a stack row, and the rounding of its hover fill.
 const ROW_CONTROL_HEIGHT: f32 = 17.0;
 const ROW_CONTROL_ROUNDING: f32 = 2.0;
