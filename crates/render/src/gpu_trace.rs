@@ -519,7 +519,6 @@ impl GpuTracer {
         let module =
             |label, src: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) });
         let set_capacity = uniform_set_capacity(&device.limits());
-        let original_body = concat!(include_str!("shaders/coverage.wgsl"), include_str!("shaders/trace.wgsl"));
         let ground_off_module = module("tc_trace_ground_off", &trace_source(set_capacity, ground_off_body));
         let post_module = module("tc_trace_post", include_str!("shaders/trace_post.wgsl"));
         let post_stride = (size_of::<PostRaw>() as u32).next_multiple_of(device.limits().min_uniform_buffer_offset_alignment.max(1));
@@ -581,7 +580,8 @@ impl GpuTracer {
     pub fn set_scene(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &TraceScene) -> Result<(), String> {
         // Compile the enabled shader only when a scene actually needs it. A failed
         // compilation leaves the previous scene and accumulation untouched.
-        if needs_ground_pipeline(scene.ground.is_some(), self.trace_pipe.is_some()) {
+        let ground = scene.ground.map_or([[0.0; 4]; 3], crate::trace::ground::Ground::uniform);
+        if needs_ground_pipeline(ground[0][3] > 0.0, self.trace_pipe.is_some()) {
             let pipeline = scoped(device, "GPU path tracing: Ground pipeline", || {
                 let source = trace_source(self.set_capacity, concat!(include_str!("shaders/coverage.wgsl"), include_str!("shaders/trace.wgsl")));
                 let module =
@@ -675,7 +675,7 @@ impl GpuTracer {
             ior: scene.ior,
             dielectric_f0_scale: scene.dielectric_f0_scale,
             visibility: crate::renderer::visibility_uniform(scene.visibility),
-            ground: scene.ground.map_or([[0.0; 4]; 3], crate::trace::ground::Ground::uniform),
+            ground,
             lens: scene.lens.map_or([0.0; 2], |[focus, aperture]| [focus, aperture.max(0.0) * scene.radius]),
         });
         Ok(())
