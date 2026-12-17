@@ -274,6 +274,7 @@ fn show_detached_canvas(app: &mut TextureCraftApp, context: &egui::Context, aux:
         }
     }
 
+    let root_blocked = crate::docking::input_blocked(app, context);
     let mut closed = false;
     let mut endpoint = None;
     let mut focused = Vec::new();
@@ -296,6 +297,10 @@ fn show_detached_canvas(app: &mut TextureCraftApp, context: &egui::Context, aux:
             CanvasBounds { position: viewport.outer_rect.map(|outer| [outer.min.x, outer.min.y]), size: [size.x, size.y] }
         });
         app.ui.detached_canvases.remember_bounds(canvas, bounds);
+        if root_blocked {
+            ui.label(crate::i18n::tr("Close the dialog in the main window to continue."));
+            return;
+        }
         let rect = ui.available_rect_before_wrap();
         let mut sync = PendingSync::default();
         let active_before = app.session.stroke_active();
@@ -342,6 +347,9 @@ fn show_detached_canvas(app: &mut TextureCraftApp, context: &egui::Context, aux:
         app.clear_canvas_popups(window);
         app.ui.detached_canvases.set_detached(canvas, false);
         context.request_repaint();
+        return;
+    }
+    if root_blocked {
         return;
     }
     let (events, held) = crate::docking::forwarded_events(context, window, &focused);

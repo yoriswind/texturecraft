@@ -90,7 +90,8 @@ pub(crate) fn pad(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, squa
 /// Whether a Move on model hold is under way, or let go this frame (that release is no click in the view); the 3D view then keeps its camera, brush and gizmos still. Ends a hold whose window lost the focus
 pub(crate) fn holding(app: &mut TextureCraftApp, ctx: &egui::Context) -> bool {
     let held = app.moving_on_model.is_some();
-    if held && !still_pressed(ctx) {
+    // The pad lives in the root panel. A child canvas cannot release its hold.
+    if held && ctx.viewport_id() == egui::ViewportId::ROOT && !still_pressed(ctx) {
         end(app, ctx);
     }
     held

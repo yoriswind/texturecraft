@@ -96,9 +96,12 @@ impl DetachedCanvases {
         bounds.filter(|bounds| bounds.valid())
     }
 
-    pub fn remember_bounds(&mut self, canvas: Canvas, bounds: CanvasBounds) {
+    pub fn remember_bounds(&mut self, canvas: Canvas, mut bounds: CanvasBounds) {
         if !bounds.valid() {
             return;
+        }
+        if bounds.position.is_none() {
+            bounds.position = self.bounds(canvas).and_then(|previous| previous.position);
         }
         if self.detached(canvas) {
             self.window_bounds = Some(bounds);
@@ -162,6 +165,18 @@ mod tests {
         assert!(canvases.child_stroke());
         canvases.update_child_stroke(true, false);
         assert!(!canvases.child_stroke());
+    }
+
+    #[test]
+    fn size_only_reports_preserve_the_canvas_position() {
+        let mut canvases = DetachedCanvases::default();
+        canvases.set_detached(Canvas::TwoD, true);
+        canvases.remember_bounds(Canvas::TwoD, CanvasBounds { position: Some([-800.0, 20.0]), size: [640.0, 480.0] });
+        canvases.remember_bounds(Canvas::TwoD, CanvasBounds { position: None, size: [800.0, 600.0] });
+        let expected = Some(CanvasBounds { position: Some([-800.0, 20.0]), size: [800.0, 600.0] });
+        assert_eq!(canvases.bounds(Canvas::TwoD), expected);
+        assert_eq!(canvases.window_bounds(), expected);
+        assert_eq!(canvases.bounds(Canvas::ThreeD), None);
     }
 
     #[test]
