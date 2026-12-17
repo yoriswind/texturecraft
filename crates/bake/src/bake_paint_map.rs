@@ -398,12 +398,8 @@ impl BakePaintMap {
         let reach = f64::from(extent) * f64::from(aspect.max(1.0));
         let view_distance = |delta: DVec2| DVec2::new(delta.x, delta.y / f64::from(aspect)).length();
 
-        let segments = paths.iter().flat_map(|path| {
-            let mut previous = None;
-            path.as_ref().iter().map(move |point| (previous.replace(point), point))
-        });
-        for (previous, p) in segments {
-            match previous {
+        for (index, p) in points.iter().enumerate() {
+            match index.checked_sub(1).and_then(|previous| points.get(previous)) {
                 Some(prev) => {
                     // Only dabs that can reach the map are visited, so a stroke far off it costs nothing
                     let (from, delta) = (prev.as_dvec2(), p.as_dvec2() - prev.as_dvec2());
