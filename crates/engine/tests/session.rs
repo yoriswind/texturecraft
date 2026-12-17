@@ -633,7 +633,8 @@ fn copy_paste_flatten_and_resize_keep_the_look() {
     let before: Vec<[f32; 3]> = (0..256).step_by(9).map(|x| s.caches[0].composite.value(Channel::BaseColor, x, 100)).collect();
     // Flatten keeps the composite identical (within 8-bit-ish tolerance) and makes a paint layer.
     let id = s.selected_layer().unwrap();
-    execute(&mut s, "layer.flatten", &json!({"layer": id.0})).unwrap();
+    let reply = execute(&mut s, "layer.flatten", &json!({"layer": id.0})).unwrap();
+    let flat = texturecraft_engine::core::LayerId(reply["layer"].as_u64().unwrap());
     s.update();
     let after: Vec<[f32; 3]> = (0..256).step_by(9).map(|x| s.caches[0].composite.value(Channel::BaseColor, x, 100)).collect();
     for (a, b) in before.iter().zip(&after) {
@@ -641,7 +642,9 @@ fn copy_paste_flatten_and_resize_keep_the_look() {
             assert!((a[k] - b[k]).abs() < 2e-3, "{a:?} {b:?}");
         }
     }
-    assert!(matches!(s.doc.project.layer(id).unwrap().kind, texturecraft_engine::core::LayerKind::Paint));
+    assert!(matches!(s.doc.project.layer(flat).unwrap().kind, texturecraft_engine::core::LayerKind::Paint));
+    assert_eq!(s.doc.project.layer(flat).unwrap().flattened_from, Some(id));
+    assert!(!s.doc.project.layer(id).unwrap().visible);
     // Copy into the other texture set (different resolution).
     execute(&mut s, "textureSet.resolution", &json!({"ts": 1, "resolution": 128})).unwrap();
     execute(&mut s, "layer.copy", &Value::Null).unwrap();

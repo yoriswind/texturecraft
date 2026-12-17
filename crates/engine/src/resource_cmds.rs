@@ -320,6 +320,7 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Remove resource", |s| {
         s.doc.resources.remove(&name);
         s.doc.project.resource_sources.remove(&name);
+        s.doc.project.flattened_resources.remove(&name);
         Ok(())
     })?;
     s.sync_images();
@@ -377,6 +378,9 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
         // The Resources Updater keeps following the file the image came from
         if let Some(source) = s.doc.project.resource_sources.remove(&name) {
             s.doc.project.resource_sources.insert(to.clone(), source);
+        }
+        if s.doc.project.flattened_resources.remove(&name) {
+            s.doc.project.flattened_resources.insert(to.clone());
         }
         rename_references(&mut s.doc.project, &name, &to);
 
@@ -464,6 +468,7 @@ fn remove_unused(session: &mut Session, _: &Value) -> Result<Value> {
             for name in &unused {
                 session.doc.resources.remove(name);
                 session.doc.project.resource_sources.remove(name);
+                session.doc.project.flattened_resources.remove(name);
             }
 
             Ok(())

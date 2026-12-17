@@ -28,7 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Flatten layer",
             ["Layers"],
             None,
-            "{layer?} — a fill or masked paint layer becomes a plain paint layer; a folder becomes a new fill layer above it holding one image per channel (its mask baked into a painted mask) and is hidden",
+            "{layer?} → {layer: new layer} — the original is kept hidden; folders become fills with one image per channel and other layers become paint",
             has_layer,
             flatten
         ),
@@ -37,7 +37,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Flatten all instances",
             ["Layers"],
             None,
-            "{layer?: a layer or one of its instances} → {layers} — every instance of the layer, in every texture set, flattened as `layer.flatten` does (a layer instance becomes a plain paint layer, a folder instance a new fill layer above it), in one undo step; the layer itself stays as it is",
+            "{layer?: a layer or one of its instances} → {layers} — every instance of the layer, in every texture set, flattened in place for plain layer instances or as a new fill above a hidden folder instance, in one undo step; the layer itself stays as it is",
             has_instances,
             flatten_instances
         ),
@@ -224,12 +224,11 @@ fn flatten(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, "layer.flatten", p)?;
 
     s.update();
-    let plan = plan_flatten(s, id)?;
-    let replacement_set = plan.replacement_set();
-    let (flat, decoded_images) = s.edit(plan.label(), |s| apply_flatten(s, plan))?;
+    let plan = plan_flatten(s, id, true)?;
+    let (flat, decoded_images) = s.edit(plan.label(), |s| apply_flatten(s, plan, true))?;
 
     s.images.extend(decoded_images);
-    if let Some(set) = replacement_set {
+    if let Some((set, _, _)) = s.doc.project.locate(flat) {
         s.select_one(set, flat);
     }
     s.target = StackTarget::Content;
@@ -261,9 +260,9 @@ fn flatten_instances(s: &mut Session, p: &Value) -> Result<Value> {
 
         let mut flattened = Vec::new();
         for instance in instances {
-            let plan = plan_flatten(s, instance)?;
+            let plan = plan_flatten(s, instance, false)?;
             let replacement_set = plan.replacement_set();
-            let (flat, decoded) = apply_flatten(s, plan)?;
+            let (flat, decoded) = apply_flatten(s, plan, false)?;
             flattened.push(flat.0);
             if let Some(set) = replacement_set {
                 replacements.insert(set, flat);
@@ -315,7 +314,7 @@ fn flattened_name(folder: &str) -> String {
 type DecodedImages = Vec<(String, std::sync::Arc<texturecraft_compose::ImageRes>)>;
 
 /// What flattening layer `id` makes, worked out without changing the document, from caches [`Session::update`] made ready
-fn plan_flatten(s: &Session, id: LayerId) -> Result<FlattenPlan> {
+fn plan_flatten(s: &Session, id: LayerId, keep_original: bool) -> Result<FlattenPlan> {
     let (ts, _, _) = s.doc.project.locate(id).ok_or_else(|| EngineError::Other("layer not in a stack".into()))?;
     let layer = s.doc.project.layer(id)?.clone();
 
@@ -324,37 +323,52 @@ fn plan_flatten(s: &Session, id: LayerId) -> Result<FlattenPlan> {
     if content.is_group() {
         return plan_folder(s, ts, layer, content);
     }
+    if keep_original && layer.visible && anchor_read_outside(&s.doc.project, id) {
+        return Err(EngineError::Other("another layer reads one of this layer's anchor points: flattening would change it".into()));
+    }
 
     let size = s.caches.get(ts).ok_or_else(|| EngineError::Other("texture set not ready".into()))?.size;
     let tiles = s.flatten(ts, id)?.ok_or_else(|| EngineError::Other("nothing to flatten".into()))?;
     Ok(FlattenPlan::Layer { ts, layer: Box::new(layer), channels: content.channels, size, tiles })
 }
 
-/// The new layer of a flatten (the flattened layer itself, or a folder's new fill layer) and the images it decoded, to cache once the edit stands
-fn apply_flatten(s: &mut Session, plan: FlattenPlan) -> Result<(LayerId, DecodedImages)> {
+/// The flattened layer and decoded images to cache once the edit succeeds.
+fn apply_flatten(s: &mut Session, plan: FlattenPlan, keep_original: bool) -> Result<(LayerId, DecodedImages)> {
     match plan {
         FlattenPlan::Layer { ts, layer, channels, size, tiles } => {
-            let id = layer.id;
-            for channel in Channel::ALL {
-                s.doc.pixels.layers.remove(&(id, channel));
+            let mut flat = *layer;
+            let original = flat.id;
+            if keep_original {
+                flat.id = s.doc.project.alloc_id();
+                flat.name = flattened_name(&flat.name);
+                flat.flattened_from = Some(original);
+            } else {
+                for channel in Channel::ALL {
+                    s.doc.pixels.layers.remove(&(original, channel));
+                }
+                let effects: BTreeSet<LayerId> =
+                    flat.mask.iter().flat_map(|mask| mask.effects.iter()).chain(flat.content_effects.iter()).map(|effect| effect.id).collect();
+                s.doc.pixels.masks.retain(|effect, _| !effects.contains(effect));
+                s.doc.pixels.layers.retain(|(effect, _), _| !effects.contains(effect));
             }
-            let effects: Vec<LayerId> =
-                layer.mask.iter().flat_map(|mask| mask.effects.iter()).chain(layer.content_effects.iter()).map(|effect| effect.id).collect();
-            s.doc.pixels.masks.retain(|effect, _| !effects.contains(effect));
-            s.doc.pixels.layers.retain(|(effect, _), _| !effects.contains(effect));
+            let set_channels = s.doc.project.texture_set(ts)?.channel_list();
+            flat.kind = LayerKind::Paint;
+            flat.mask = None;
+            flat.content_effects.clear();
+            flat.height_mask = Default::default();
+            flat.channels = channels.into_iter().filter(|(channel, _)| set_channels.contains(channel)).collect();
 
+            let id = flat.id;
+            if keep_original {
+                s.doc.project.insert_layer(ts, flat, Some(original), false)?;
+                s.doc.project.layer_mut(original)?.visible = false;
+            } else {
+                *s.doc.project.layer_mut(original)? = flat;
+            }
             for (channel, (tx, ty), data) in tiles {
                 let image = s.doc.pixels.layer_mut(id, channel, size);
                 image.set_tile(tx, ty, Some(std::sync::Arc::new(data)));
             }
-
-            let set_channels = s.doc.project.texture_set(ts)?.channel_list();
-            let flattened = s.doc.project.layer_mut(id)?;
-            flattened.kind = LayerKind::Paint;
-            flattened.mask = None;
-            flattened.content_effects.clear();
-            flattened.height_mask = Default::default();
-            flattened.channels = channels.into_iter().filter(|(channel, _)| set_channels.contains(channel)).collect();
             Ok((id, Vec::new()))
         }
         FlattenPlan::Folder { ts, folder, drawn, size, images, mask } => apply_folder(s, ts, &folder, &drawn, size, images, mask),
@@ -416,6 +430,7 @@ fn apply_folder(
     for (channel, png, image) in images {
         let file_name = format!("{} flattened {}.png", folder.name, channel.id());
         let name = s.add_image_resource_bytes(&file_name, png)?;
+        s.doc.project.flattened_resources.insert(name.clone());
         fill.sources.insert(channel, Source::image(name.clone()));
         decoded_images.push((name, crate::resource_cmds::decoded(image)));
     }

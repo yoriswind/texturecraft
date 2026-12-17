@@ -25,9 +25,11 @@ fn layer_flatten_takes_the_devices_tiles_and_the_cpus_only_without_a_usable_gpu(
     for (error, cpu) in [(None, false), (Some(DeviceError::Unavailable("no adapter".into())), true)] {
         let (mut s, layer) = session(error);
 
-        execute(&mut s, "layer.flatten", &json!({"layer": layer.0})).unwrap();
+        let reply = execute(&mut s, "layer.flatten", &json!({"layer": layer.0})).unwrap();
+        let flattened = LayerId(reply["layer"].as_u64().unwrap());
+        assert_eq!(s.doc.project.layer(flattened).unwrap().flattened_from, Some(layer));
 
-        let tile = s.doc.pixels.layer(layer, Channel::Roughness).and_then(|image| image.tile(0, 0));
+        let tile = s.doc.pixels.layer(flattened, Channel::Roughness).and_then(|image| image.tile(0, 0));
         assert_eq!(tile == Some(&device_tile()[..]), !cpu, "the device's tile is stored unless the CPU flattened");
         assert!(tile.is_some(), "the layer is painted");
     }

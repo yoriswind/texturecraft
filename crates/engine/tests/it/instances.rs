@@ -160,9 +160,12 @@ fn paste_as_instance_and_instantiate_or_copy_across_sets() {
     // Flattening an instance makes it an independent paint layer with the same look.
     let look = rough(&mut s, 1);
     execute(&mut s, "layer.remove", &json!({"layer": copy.0})).unwrap();
-    execute(&mut s, "layer.flatten", &json!({"layer": inst.0})).unwrap();
-    let l = s.doc.project.layer(inst).unwrap();
+    let flat = id(execute(&mut s, "layer.flatten", &json!({"layer": inst.0})).unwrap(), "layer");
+    let l = s.doc.project.layer(flat).unwrap();
     assert!(matches!(l.kind, LayerKind::Paint) && l.blend(Channel::Roughness).is_some());
+    assert_eq!(l.flattened_from, Some(inst));
+    assert_eq!(s.doc.project.layer(inst).unwrap().instance_source(), Some(src));
+    assert!(!s.doc.project.layer(inst).unwrap().visible);
     assert!((rough(&mut s, 1) - look).abs() < 2e-3);
 }
 
