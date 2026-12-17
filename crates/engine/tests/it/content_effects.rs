@@ -1,7 +1,7 @@
 //! Content effects, HSL and anchor points through engine commands.
 
 use serde_json::{Value, json};
-use texturecraft_engine::core::{Channel, EffectKind, LayerId, Projection, Source};
+use texturecraft_engine::core::{Channel, Effect, EffectKind, Filter, LayerId, Projection, Source};
 use texturecraft_engine::geom::primitives;
 use texturecraft_engine::{Session, StackTarget, execute};
 
@@ -47,6 +47,9 @@ fn authored_folder_uses_normal_cpu_evaluation_but_refuses_the_current_archive() 
     assert!(error.to_string().contains("unsupported folder effect"));
     assert_eq!(s.target, StackTarget::Effect(invert));
     assert_eq!(s.doc.project.layer(folder).unwrap().content_effects.len(), 1);
+    let flatten_error = execute(&mut s, "layer.flatten", &json!({"layer": folder.0})).unwrap_err();
+    assert!(flatten_error.to_string().contains("flattening a folder with content effects"));
+    assert!(close(center(&mut s, Channel::Roughness), [0.8; 3]));
     assert!(
         s.edit("Invalid folder marker", |s| {
             s.doc.project.layer_mut(child)?.authored_folder_content = true;
@@ -66,6 +69,18 @@ fn authored_folder_uses_normal_cpu_evaluation_but_refuses_the_current_archive() 
     let anchor = LayerId(id(execute(&mut s, "effect.add.anchor", &json!({"layer": folder.0, "target": "content"})).unwrap(), "effect"));
     assert!(matches!(s.doc.project.effect(anchor), Some((owner, effect)) if owner == folder && matches!(effect.kind, EffectKind::Anchor)));
     assert!(close(center(&mut s, Channel::Roughness), [0.2; 3]));
+    execute(&mut s, "effect.remove", &json!({"effect": anchor.0})).unwrap();
+    assert!(!s.doc.project.layer(folder).unwrap().authored_folder_content);
+    assert!(s.to_project_bytes().is_ok());
+
+    let legacy = s.doc.project.alloc_id();
+    s.doc.project.layer_mut(folder).unwrap().content_effects.push(Effect::new(legacy, EffectKind::Filter(Filter::Invert)));
+    let before = s.history_labels();
+    let legacy_error = execute(&mut s, "effect.add.filter", &effects).unwrap_err();
+    assert!(legacy_error.to_string().contains("inactive legacy folder effects"));
+    assert!(!s.doc.project.layer(folder).unwrap().authored_folder_content);
+    assert_eq!(s.doc.project.layer(folder).unwrap().content_effects.len(), 1);
+    assert_eq!(s.history_labels(), before);
 }
 
 #[test]

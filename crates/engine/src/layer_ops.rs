@@ -363,6 +363,11 @@ fn apply_flatten(s: &mut Session, plan: FlattenPlan) -> Result<(LayerId, Decoded
 
 /// What flattening `folder` (drawing `drawn`: itself, or an instance's source) of texture set `ts` makes: one image per channel it lays down and its mask, for a new fill layer above it
 fn plan_folder(s: &Session, ts: usize, folder: Layer, drawn: Layer) -> Result<FlattenPlan> {
+    // The children-only flattening path does not evaluate the authored folder's effect stack.
+    if drawn.authored_folder_content {
+        return Err(EngineError::Other("flattening a folder with content effects is not supported yet".into()));
+    }
+
     // A single fill image would repeat on each UV tile
     if s.doc.project.texture_set(ts)?.uv_tiles.len() > 1 {
         return Err(EngineError::Other("flattening a folder of a texture set with several UV tiles is not supported yet".into()));

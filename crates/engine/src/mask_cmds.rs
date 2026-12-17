@@ -343,6 +343,9 @@ fn push_effect_in(
                 if !matches!(effect.kind, EffectKind::Anchor | EffectKind::Filter(_)) {
                     return Err(bad("effect.add", format!("{} is not supported on folder content", effect.kind.name())));
                 }
+                if !layer.authored_folder_content && !layer.content_effects.is_empty() {
+                    return Err(bad("effect.add", "remove inactive legacy folder effects before adding new folder effects"));
+                }
                 layer.authored_folder_content = true;
             }
             layer.content_effects.push(effect);
@@ -1514,7 +1517,7 @@ fn step_effect(s: &mut Session, p: &Value, step: EffectStep) -> Result<Value> {
 
 fn remove_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let eid = effect_id(s, p, "effect.remove")?;
-    s.edit("Remove effect", |s| {
+    let content = s.edit("Remove effect", |s| {
         let content = match s.doc.project.effect(eid) {
             Some((owner, _)) => s.doc.project.layer(owner)?.content_effects.iter().any(|e| e.id == eid),
             None => return Err(bad("effect.remove", format!("no effect {}", eid.0))),
@@ -1523,13 +1526,16 @@ fn remove_effect(s: &mut Session, p: &Value) -> Result<Value> {
             for list in l.mask.iter_mut().map(|m| &mut m.effects).chain(std::iter::once(&mut l.content_effects)) {
                 list.retain(|e| e.id != eid);
             }
+            if l.content_effects.is_empty() {
+                l.authored_folder_content = false;
+            }
         }
         s.doc.pixels.masks.remove(&eid);
         s.doc.pixels.layers.retain(|(id, _), _| *id != eid);
-        if s.target == StackTarget::Effect(eid) {
-            s.target = if content { StackTarget::Content } else { StackTarget::Mask };
-        }
-        Ok(())
+        Ok(content)
     })?;
+    if s.target == StackTarget::Effect(eid) {
+        s.target = if content { StackTarget::Content } else { StackTarget::Mask };
+    }
     Ok(Value::Null)
 }
