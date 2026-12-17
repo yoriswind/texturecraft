@@ -784,3 +784,54 @@ fn loading_textures_are_taken_in_at_a_limited_rate() {
     assert!(take_in_textures(true, 1.0 + LOADING_RESTART_S, 1.0));
     assert!(take_in_textures(true, 0.0, f64::MIN), "the first frame always");
 }
+
+/// Ground shadows reach the displayed CPU render and its saved PNG, and disabling
+/// the catcher restores the deterministic original frame.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn ground_shadows_are_displayed_and_saved() {
+    use std::time::{Duration, Instant};
+
+    let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let harness = egui_kittest::Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .build_eframe(|context| crate::TextureCraftApp::new(context, session()));
+    let context = harness.ctx.clone();
+    let mut app = harness.into_state();
+    app.ui.render.max_samples = 32;
+    app.ui.render.denoise = false;
+    app.ui.prefs.background = [[0.5; 3]; 2];
+    app.session.camera.distance = 4.0;
+    app.session.camera.target.y = -0.4;
+    app.session.camera.set_angles(0.0, 0.35);
+    texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"opacity": 0.0})).unwrap();
+
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(48.0, 36.0));
+    let frame = |app: &mut crate::TextureCraftApp| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            context.run_ui(Default::default(), |ui| super::show_cpu(app, ui, rect)).drop_without_applying_deltas();
+            assert!(app.render.cpu_error.is_none(), "{:?}", app.render.cpu_error);
+            if app.render.samples == 32 && app.render.shown.is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the requested Ground CPU frame never arrived");
+            std::thread::yield_now();
+        }
+        let (width, height, shown) = app.render.shown.as_ref().unwrap().clone();
+        let png = app.render.encode_shown_png().unwrap();
+        let decoded = craft_image_codecs::decode(&png).unwrap();
+        assert_eq!(decoded.dimensions(), (width, height));
+        assert_eq!(decoded.to_rgba8(), shown, "saved PNG matches the displayed frame");
+        assert_eq!(app.render.shown.as_ref().unwrap().2, shown, "saving preserves the displayed frame");
+        shown
+    };
+
+    let baseline = frame(&mut app);
+    texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"ground": {"enabled": true}})).unwrap();
+    let grounded = frame(&mut app);
+    let darker = baseline.chunks_exact(4).zip(grounded.chunks_exact(4)).filter(|(off, on)| i16::from(off[0]) - i16::from(on[0]) > 10).count();
+    assert!(darker > 24, "the displayed ground must cast a visible shadow, got {darker} darker pixels");
+    texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"ground": {"enabled": false}})).unwrap();
+    assert_eq!(frame(&mut app), baseline, "disabling Ground restores the original frame");
+}
