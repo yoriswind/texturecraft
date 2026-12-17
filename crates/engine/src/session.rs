@@ -2121,7 +2121,7 @@ pub(crate) fn next_mesh_id() -> u64 {
 
 /// `source` with the UVs of each UV-tiled set's material mapped into its atlas (shared when no
 /// set is UV-tiled).
-fn tiled_mesh(source: &Arc<Mesh>, project: &Project) -> Arc<Mesh> {
+pub(crate) fn tiled_mesh(source: &Arc<Mesh>, project: &Project) -> Arc<Mesh> {
     let tiled: Vec<_> = project.texture_sets.iter().filter_map(|ts| Some((ts, ts.tile_grid()?))).collect();
     if tiled.is_empty() {
         return source.clone();

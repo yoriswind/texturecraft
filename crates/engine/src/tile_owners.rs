@@ -31,15 +31,14 @@ pub fn triangle_owners(mesh: &Mesh) -> Result<Vec<TileOwner>> {
                 return Err(EngineError::Other("Non-finite triangle UV".into()));
             }
             let center = (uv[0] + uv[1] + uv[2]) / 3.0;
+            let udim =
+                texturecraft_core::project::udim_at(center.to_array()).ok_or_else(|| EngineError::Other("UVs lie outside UDIM tiles 1001..2000".into()))?;
             let col = center.x.floor();
             let row = center.y.floor();
-            if !(0.0..10.0).contains(&col) || !(-99.0..1.0).contains(&row) {
-                return Err(EngineError::Other("UVs lie outside UDIM tiles 1001..2000".into()));
-            }
             if uv.iter().any(|v| v.x < col || v.x > col + 1.0 || v.y < row || v.y > row + 1.0) {
                 return Err(EngineError::Other("A triangle crosses a UV tile boundary".into()));
             }
-            Ok(TileOwner { material, udim: 1001 + col as u32 + 10 * (-row) as u32 })
+            Ok(TileOwner { material, udim })
         })
         .collect()
 }
@@ -88,5 +87,77 @@ mod tests {
         let mut mesh = mesh();
         mesh.uvs[1].x = 1.0;
         assert_eq!(triangle_owners(&mesh).unwrap()[0].udim, 1001);
+    }
+}
+
+/// A working mesh with one material slot per source material/tile pair.
+/// Triangle order and all vertex attributes are retained for source-space correspondence.
+pub fn working_mesh(source: &Mesh) -> Result<(Mesh, Vec<TileOwner>)> {
+    let triangles = triangle_owners(source)?;
+    let owners: Vec<_> = triangles.iter().copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let slots: BTreeMap<_, _> = owners.iter().copied().enumerate().map(|(slot, owner)| (owner, slot)).collect();
+    let mut working = source.clone();
+    working.materials =
+        owners.iter().map(|owner| format!("{} {}", source.materials.get(owner.material).map_or("Default", String::as_str), owner.udim)).collect();
+    working.submeshes.clear();
+    for (triangle, owner) in triangles.into_iter().enumerate() {
+        let slot = slots[&owner];
+        let start = u32::try_from(triangle.checked_mul(3).ok_or_else(|| EngineError::Other("Mesh index overflow".into()))?)
+            .map_err(|_| EngineError::Other("Mesh index overflow".into()))?;
+        if let Some(previous) = working.submeshes.last_mut()
+            && previous.material == slot
+            && previous.start.checked_add(previous.count) == Some(start)
+        {
+            previous.count = previous.count.checked_add(3).ok_or_else(|| EngineError::Other("Mesh index overflow".into()))?;
+        } else {
+            let name =
+                source.submeshes.iter().find(|part| start >= part.start && start - part.start < part.count).map_or_else(String::new, |part| part.name.clone());
+            working.submeshes.push(texturecraft_geom::SubMesh { name, material: slot, start, count: 3 });
+        }
+    }
+    Ok((working, owners))
+}
+
+/// Build the same packed geometry used by the session's set caches. The returned
+/// owners retain the original material identity for source-space export and reload.
+pub fn packed_working_mesh(source: &Mesh, resolution: u32) -> Result<(std::sync::Arc<Mesh>, texturecraft_core::Project, Vec<TileOwner>)> {
+    let (working, owners) = working_mesh(source)?;
+    let mut project = texturecraft_core::Project::new("Per-tile working mesh", "");
+    for (slot, owner) in owners.iter().enumerate() {
+        let mut set = texturecraft_core::TextureSet::new(working.materials[slot].clone(), slot, resolution);
+        set.uv_tiles = vec![owner.udim];
+        project.texture_sets.push(set);
+    }
+    let mesh = crate::session::tiled_mesh(&std::sync::Arc::new(working), &project);
+    Ok((mesh, project, owners))
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use texturecraft_geom::SubMesh;
+    use texturecraft_geom::glam::{Vec2, Vec3};
+
+    #[test]
+    fn packed_sets_keep_source_triangle_correspondence() {
+        let source = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, Vec3::X + Vec3::Z, Vec3::Y + Vec3::Z],
+            uvs: vec![Vec2::new(0.1, 0.1), Vec2::new(0.8, 0.1), Vec2::new(0.1, 0.8), Vec2::new(1.1, 0.1), Vec2::new(1.8, 0.1), Vec2::new(1.1, 0.8)],
+            indices: vec![0, 1, 2, 3, 4, 5],
+            submeshes: vec![SubMesh { name: "shared".into(), material: 0, start: 0, count: 6 }],
+            materials: vec!["shared".into()],
+            ..Mesh::default()
+        };
+        let original = source.clone();
+        let (packed, project, owners) = packed_working_mesh(&source, 128).unwrap();
+        assert_eq!(source, original);
+        assert_eq!(owners, vec![TileOwner { material: 0, udim: 1001 }, TileOwner { material: 0, udim: 1002 }]);
+        assert_eq!(packed.material_of(0), Some(0));
+        assert_eq!(packed.material_of(1), Some(1));
+        assert_eq!(packed.triangle_count(), source.triangle_count());
+        for set in &project.texture_sets {
+            let cache = crate::session::SetCache::new(&packed, set).unwrap();
+            assert!(!cache.covered_tiles.is_empty());
+        }
     }
 }
