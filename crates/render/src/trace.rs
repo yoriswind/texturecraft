@@ -101,11 +101,11 @@ pub struct TraceScene {
 
 /// Material properties used by CPU shading and transmission.
 #[derive(Clone, Copy)]
-struct TraceShader {
-    spec_gloss: bool,
-    ior: f32,
-    dielectric_f0_scale: f32,
-    scatter_sigma: Vec3,
+pub(crate) struct TraceShader {
+    pub(crate) spec_gloss: bool,
+    pub(crate) ior: f32,
+    pub(crate) dielectric_f0_scale: f32,
+    pub(crate) scatter_sigma: Vec3,
 }
 
 /// Width of the built-in environments traced (texels).
@@ -168,10 +168,16 @@ impl TraceScene {
         }
     }
 
+    pub(crate) fn shader_for_set(&self, index: usize) -> TraceShader {
+        self.sets.get(index).and_then(|set| self.material_shaders.get(&set.material)).copied().unwrap_or(self.default_shader())
+    }
+
+    pub(crate) fn default_shader(&self) -> TraceShader {
+        TraceShader { spec_gloss: self.spec_gloss, ior: self.ior, dielectric_f0_scale: self.dielectric_f0_scale, scatter_sigma: self.scatter_sigma }
+    }
+
     fn shader_for_triangle(&self, triangle: u32) -> TraceShader {
-        self.tri_set.get(triangle as usize).and_then(|index| self.sets.get(*index)).and_then(|set| self.material_shaders.get(&set.material)).copied().unwrap_or(
-            TraceShader { spec_gloss: self.spec_gloss, ior: self.ior, dielectric_f0_scale: self.dielectric_f0_scale, scatter_sigma: self.scatter_sigma },
-        )
+        self.tri_set.get(triangle as usize).map_or_else(|| self.default_shader(), |index| self.shader_for_set(*index))
     }
 
     /// Subsurface scattering: the mean free path of each color channel is `radius` (a fraction

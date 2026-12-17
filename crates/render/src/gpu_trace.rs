@@ -27,7 +27,7 @@ use crate::Renderer;
 use crate::ibl::EnvImage;
 use crate::renderer::{BLOOM_GAIN, BLOOM_LEVELS, BLOOM_THRESHOLD};
 use crate::trace::trace_effects::bloom_sizes;
-use crate::trace::{TraceDisplay, TraceScene, TraceSettings};
+use crate::trace::{TraceDisplay, TraceScene, TraceSettings, TraceShader};
 
 /// Depth of the shader's BVH traversal stack (`STACK` in trace.wgsl).
 pub(crate) const STACK: usize = 64;
@@ -38,8 +38,8 @@ const _: () = assert!(KINDS == 8);
 /// The placeholder mask word's bit for a set with Smooth (Sobel) height to normal (trace.wgsl reads it)
 const SMOOTH_HEIGHT_BIT: f32 = (1 << KINDS) as f32;
 
-/// Each set has a material vec4 and one height factor packed with three other sets
-const SET_BYTES: u64 = 5 * size_of::<f32>() as u64;
+/// Each set has three vec4s and a height factor packed with three other sets.
+const SET_BYTES: u64 = 13 * size_of::<f32>() as u64;
 
 fn uniform_set_capacity(limits: &wgpu::Limits) -> u32 {
     let groups = limits.max_uniform_buffer_binding_size.saturating_sub(size_of::<Head>() as u64) / (4 * SET_BYTES);
@@ -132,6 +132,8 @@ struct SceneConst {
     smooth: Vec<bool>,
     ior: f32,
     dielectric_f0_scale: f32,
+    shaders: Vec<TraceShader>,
+    default_shader: TraceShader,
     /// Focus depth (0: the orbit target) and lens radius in world units (0: pinhole).
     lens: [f32; 2],
 }
@@ -523,6 +525,8 @@ impl GpuTracer {
             smooth: scene.sets.iter().map(|s| s.height_to_normal == HeightToNormalMethod::Smooth).collect(),
             ior: scene.ior,
             dielectric_f0_scale: scene.dielectric_f0_scale,
+            shaders: (0..scene.sets.len()).map(|index| scene.shader_for_set(index)).collect(),
+            default_shader: scene.default_shader(),
             lens: scene.lens.map_or([0.0; 2], |[focus, aperture]| [focus, aperture.max(0.0) * scene.radius]),
         });
         Ok(())
@@ -745,16 +749,25 @@ impl GpuTracer {
         if self.material_params_dirty {
             let mut materials = Vec::with_capacity(mat.info.len());
             let mut height_factors = Vec::with_capacity(mat.info.len());
+            let mut optics = Vec::with_capacity(mat.info.len());
+            let mut scatter = Vec::with_capacity(mat.info.len());
             for (index, info) in mat.info.iter().enumerate() {
                 let smooth = if sc.smooth.get(index).copied().unwrap_or(false) { SMOOTH_HEIGHT_BIT } else { 0.0 };
                 materials.push([info[0], info[1], info[2] + smooth, sc.heights.get(index).copied().unwrap_or(0.0)]);
                 height_factors.push(sc.height_y_factors.get(index).copied().unwrap_or(1.0));
+                let shader = sc.shaders.get(index).copied().unwrap_or(sc.default_shader);
+                optics.push([shader.ior, shader.dielectric_f0_scale, if shader.spec_gloss { 1.0 } else { 0.0 }, 0.0]);
+                scatter.push(shader.scatter_sigma.extend(0.0).to_array());
             }
 
             let material_offset = size_of::<Head>() as u64;
             let factor_offset = material_offset + u64::from(self.set_capacity) * size_of::<[f32; 4]>() as u64;
             queue.write_buffer(&self.params, material_offset, bytemuck::cast_slice(&materials));
             queue.write_buffer(&self.params, factor_offset, bytemuck::cast_slice(&height_factors));
+            let optics_offset = factor_offset + u64::from(self.set_capacity) * size_of::<f32>() as u64;
+            let scatter_offset = optics_offset + u64::from(self.set_capacity) * size_of::<[f32; 4]>() as u64;
+            queue.write_buffer(&self.params, optics_offset, bytemuck::cast_slice(&optics));
+            queue.write_buffer(&self.params, scatter_offset, bytemuck::cast_slice(&scatter));
             self.material_params_dirty = false;
         }
 

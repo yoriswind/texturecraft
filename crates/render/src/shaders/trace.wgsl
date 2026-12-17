@@ -21,6 +21,10 @@ struct Params {
     sets: array<vec4<f32>, SET_ENTRIES>,
     // Per texture set, four to an entry: how much more the height slope tilts down the texture than across it
     height_y_factors: array<vec4<f32>, SET_ENTRIES / 4u>,
+    // Per layer: transmission IOR, dielectric F0 scale, specular/glossiness flag
+    optics: array<vec4<f32>, SET_ENTRIES>,
+    // Per layer: subsurface extinction
+    scatter: array<vec4<f32>, SET_ENTRIES>,
 };
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -260,6 +264,8 @@ struct Surface {
     sheen: vec3<f32>,
     sheen_roughness: f32,
     scatter: f32,
+    ior: f32,
+    sigma: vec3<f32>,
     // Transmissive part of the base, its tint, and whether the ray enters the mesh here.
     transmission: f32,
     base: vec3<f32>,
@@ -321,6 +327,7 @@ fn surface(hit: Hit, o: vec3<f32>, d: vec3<f32>) -> Surface {
     let extra = textureLoad(t_extra, texel(layer, 7u, uv, 0, 0, i32(textureDimensions(t_extra).y)), layer, 0);
 
     let info = P.sets[layer];
+    let optics = P.optics[layer];
 
     // Extra alpha stores 32 × log2(1 / UV tile scale)
     let k = info.w * info.xy * vec2<f32>(1.0, P.height_y_factors[layer / 4u][layer % 4u]) / 16.0 * exp2(-extra.a * 255.0 / 32.0);
@@ -348,14 +355,14 @@ fn surface(hit: Hit, o: vec3<f32>, d: vec3<f32>) -> Surface {
     var diffuse: vec3<f32>;
     var f0: vec3<f32>;
     var metallic = 0.0;
-    if (P.cfg.y != 0u) {
+    if (optics.z != 0.0) {
         f0 = clamp(hgt.gba, vec3<f32>(0.0), vec3<f32>(1.0));
         diffuse = base * (1.0 - max3(f0));
     } else {
         metallic = clamp(orm.b, 0.0, 1.0);
         let level = clamp(orm.a, 0.0, 1.0);
         diffuse = base * (1.0 - metallic);
-        f0 = mix(vec3<f32>(P.lens.w * level), base, metallic);
+        f0 = mix(vec3<f32>(optics.y * level), base, metallic);
     }
 
     // The coat normal packs x and y around 128 so flat stays exact
@@ -381,6 +388,8 @@ fn surface(hit: Hit, o: vec3<f32>, d: vec3<f32>) -> Surface {
     s.sheen = clamp(sheen_t.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * clamp(sheen_t.a, 0.0, 1.0);
     s.sheen_roughness = max(clamp(nrm_t.a, 0.0, 1.0), SHEEN_ROUGHNESS_FLOOR);
     s.scatter = clamp(emi.a, 0.0, 1.0);
+    s.ior = optics.x;
+    s.sigma = P.scatter[layer].xyz;
     s.transmission = clamp(extra.b, 0.0, 1.0) * (1.0 - metallic);
     s.base = clamp(base, vec3<f32>(0.0), vec3<f32>(1.0));
     s.front = front;
@@ -625,7 +634,7 @@ fn dielectric(s: Surface, v: vec3<f32>) -> Glass {
     let hl = sample_vndf(lobe.v, a, a, u1, u2);
     let h = lobe.t * hl.x + lobe.b * hl.y + lobe.n * hl.z;
     let cos_i = max(dot(v, h), 1e-6);
-    let ior = max(P.lens.z, 1.0);
+    let ior = max(s.ior, 1.0);
     let eta = select(ior, 1.0 / ior, s.front);
     if (rnd() < fresnel_dielectric(cos_i, eta)) {
         let l = h * 2.0 * cos_i - v;
@@ -649,7 +658,7 @@ struct Walk {
 };
 
 fn random_walk(s: Surface) -> Walk {
-    let sigma = P.sigma.xyz;
+    let sigma = s.sigma;
     var p = s.pos - s.geo * P.forward.w;
     var d = cosine_around(-s.geo);
     var w = vec3<f32>(1.0);
