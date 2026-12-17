@@ -223,7 +223,6 @@ fn projection_rows(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, fil
 /// Choose the image's recorded size or an explicit size for this fill.
 fn physical_size_rows(app: &mut TextureCraftApp, ui: &mut egui::Ui, fill: &Fill, base: &Value, length: Option<[f32; 2]>) {
     let Some(length) = length else { return };
-    let stored = texturecraft_engine::physical_size::stored_size(fill, &app.session.doc.resources);
     let has_image = fill.sources.values().any(|source| matches!(source, texturecraft_engine::core::Source::Image { .. }));
     if !has_image && fill.physical_size_cm.is_none() {
         return;
@@ -231,22 +230,14 @@ fn physical_size_rows(app: &mut TextureCraftApp, ui: &mut egui::Ui, fill: &Fill,
     let mut custom = fill.physical_size_cm.is_some();
     ui.horizontal(|ui| {
         if ui.checkbox(&mut custom, tr("Custom physical size")).changed() {
-            let size = custom.then_some(length.map(|v| v * 100.0));
+            let size = custom.then_some(length.map(|v| v * CM_PER_UNIT));
             app.run("layer.fill.projection", with(base, json!({"physicalSizeCm": size})));
         }
     });
-    if let Some(mut size) = fill.physical_size_cm {
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            ui.label(tr("Size (cm)"));
-            for value in &mut size {
-                changed |= ui.add(egui::DragValue::new(value).range(0.1..=100_000.0).speed(0.5)).changed();
-            }
-        });
-        if changed {
-            app.run("layer.fill.projection", with(base, json!({"physicalSizeCm": size})));
-        }
-    } else if let Some([width, height]) = stored {
+    if fill.physical_size_cm.is_some() {
+        return;
+    }
+    if let Some([width, height]) = texturecraft_engine::physical_size::stored_size(fill, &app.session.doc.resources) {
         ui.label(format!("{width:.2} × {height:.2} cm"));
     } else {
         ui.label(tr("No consistent image size is stored; current tiling is retained."));

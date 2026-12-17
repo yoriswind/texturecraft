@@ -17,7 +17,9 @@ pub fn stored_size(fill: &Fill, resources: &BTreeMap<String, Arc<Vec<u8>>>) -> O
         match source {
             Source::Image { name, .. } => {
                 if let Some(found) = resources.get(name).and_then(|bytes| texturecraft_formats::image_physical_size_cm(bytes)) {
-                    if size.is_some_and(|previous| previous != found) {
+                    // PNG stores whole pixels per metre. A packed channel extracted from another
+                    // container can round its source resolution slightly without changing its size.
+                    if size.is_some_and(|previous| previous.into_iter().zip(found).any(|(a, b)| (a - b).abs() > a.max(b) * 0.001)) {
                         return None;
                     }
                     size = Some(found);
@@ -115,7 +117,7 @@ pub(crate) fn placement_changed(session: &mut Session, target: FillTarget, param
         return;
     }
     let stored = (mode == Some("physicalSize") && fill.physical_size_cm.is_none()).then(|| stored_size(fill, &session.doc.resources)).flatten();
-    if fill.physical_size_cm.is_none() && mode != Some("tiling") && stored.is_none() {
+    if fill.physical_size_cm.is_none() && stored.is_none() {
         return;
     }
     let Some(mesh) = mesh_size(session, target) else { return };
@@ -207,6 +209,14 @@ mod tests {
         assert_eq!(fill_ref(&s, target).unwrap().projection, custom);
         assert_eq!(fill_ref(&s, target).unwrap().physical_size_cm, Some([25.0, 50.0]));
         assert!(stored_size(fill_ref(&s, target).unwrap(), &s.doc.resources).is_none());
+
+        // The preference and a per-fill override must both survive an archive round trip.
+        let bytes = texturecraft_formats::save_project_bytes(&s.project_file()).unwrap();
+        let reopened = Session::from_project_bytes(&bytes).unwrap();
+        assert!(reopened.doc.project.physical_materials);
+        let fill = fill_ref(&reopened, target).unwrap();
+        assert_eq!(fill.physical_size_cm, Some([25.0, 50.0]));
+        assert_eq!(fill.projection, custom);
     }
     #[test]
     fn physical_size_preserves_independent_axes_and_rejects_unsupported() {
