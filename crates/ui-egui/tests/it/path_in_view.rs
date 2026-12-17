@@ -48,6 +48,32 @@ fn click(h: &mut AppHarness<'_>, at: Pos2) {
     h.run_steps(2);
 }
 
+/// Reveal a Path toolbar control using the same scroll arrows available to the user.
+fn toolbar_click(h: &mut AppHarness<'_>, label: &str) {
+    for step in 0..16 {
+        let left = h.query_by_label("Scroll left").map(|node| node.rect());
+        let right = h.query_by_label("Scroll right").map(|node| node.rect());
+        let target = h.query_all_by_label(label).find(|node| {
+            let rect = node.rect();
+            rect.center().y < 80.0
+                && left.is_none_or(|arrow| rect.left() >= arrow.right())
+                && right.is_none_or(|arrow| rect.right() <= arrow.left())
+                && h.ctx.content_rect().contains_rect(rect)
+        });
+        if let Some(node) = target {
+            node.click();
+            h.run_steps(3);
+            return;
+        }
+        assert!(left.is_some() && right.is_some(), "no toolbar scroll arrows for {label}");
+        let move_left = h.query_all_by_label(label).any(|node| left.is_some_and(|arrow| node.rect().right() < arrow.right())) || step >= 8;
+        let arrow = if move_left { "Scroll left" } else { "Scroll right" };
+        h.get_by_label(arrow).click();
+        h.run_steps(30);
+    }
+    panic!("Path toolbar control did not become visible: {label}");
+}
+
 /// Move through several frames so the test exercises drag grouping as well as its final position
 fn drag(h: &mut AppHarness<'_>, from: Pos2, to: Pos2) {
     pointer(h, from, Some(true));
@@ -110,7 +136,7 @@ fn the_mesh_snap_choice_drives_path_placement_in_the_3d_view() {
     use texturecraft_engine::path_tool::PathSnapCache;
 
     let (mut h, center, _) = split_harness();
-    h.get_all_by_label("Mesh snap off").next().unwrap().click();
+    toolbar_click(&mut h, "Mesh snap");
     h.run_steps(2);
     h.get_by_label("Snap to vertices").click();
     h.run_steps(2);
@@ -131,7 +157,7 @@ fn the_3d_point_gizmo_moves_a_group_in_one_undo_step() {
     click(&mut h, center);
     click(&mut h, center + egui::vec2(44.0, 0.0));
     assert!(h.state_mut().session.select_path_points([0, 1]));
-    h.get_all_by_label("Show point transform gizmo").next().unwrap().click();
+    toolbar_click(&mut h, "Show point transform gizmo");
     h.run_steps(2);
 
     let app = h.state();
@@ -151,7 +177,7 @@ fn the_3d_point_gizmo_moves_a_group_in_one_undo_step() {
     assert_eq!(h.state().session.tool.path.points, original);
     assert!(h.state().session.tool.path.display.gizmo.visible, "the drag created one step after the visibility change");
 
-    h.get_all_by_label("Select path points in a rectangle").next().unwrap().click();
+    toolbar_click(&mut h, "Select path points in a rectangle");
     h.run_steps(2);
     drag(&mut h, handle, handle + egui::vec2(1.0, -30.0));
     assert_eq!(h.state().session.tool.path.points, original, "the enabled marquee owns this drag even on the gizmo");
@@ -222,7 +248,7 @@ fn select_all_and_marquee_change_the_selection_without_moving_the_path() {
     h.run_steps(2);
     assert_eq!(selection(&h), [0, 1, 2]);
 
-    h.get_all_by_label("Select path points in a rectangle").next().unwrap().click();
+    toolbar_click(&mut h, "Select path points in a rectangle");
     h.run_steps(2);
     drag(&mut h, A - egui::vec2(20.0, 20.0), B + egui::vec2(20.0, 20.0));
     assert_eq!(selection(&h), [0, 1]);
@@ -244,7 +270,7 @@ fn the_rotated_uv_marquee_selects_points_inside_the_screen_rectangle() {
     let original = h.state().session.tool.path.points.clone();
     assert_eq!(original.len(), 2);
 
-    h.get_all_by_label("Select path points in a rectangle").next().unwrap().click();
+    toolbar_click(&mut h, "Select path points in a rectangle");
     h.run_steps(2);
     drag(&mut h, B - egui::vec2(20.0, 20.0), B + egui::vec2(20.0, 20.0));
     let path = &h.state().session.tool.path;
@@ -295,7 +321,7 @@ fn the_viewport_places_a_favorite_preset_and_escape_preserves_the_draft() {
     click(&mut h, center + egui::vec2(-40.0, 28.0));
     click(&mut h, center + egui::vec2(40.0, 28.0));
     let original = h.state().session.tool.path.points.clone();
-    h.get_all_by_label("Path presets").next().unwrap().click();
+    toolbar_click(&mut h, "Path presets");
     h.run_steps(2);
     h.get_by_label("Add Arch to Path favorites").click();
     h.run_steps(2);
@@ -309,7 +335,7 @@ fn the_viewport_places_a_favorite_preset_and_escape_preserves_the_draft() {
     key(&mut h, Key::Escape);
     assert_eq!(h.state().session.tool.path.points, original, "Escape disarms the picker without canceling the draft");
 
-    h.get_all_by_label("Path presets").next().unwrap().click();
+    toolbar_click(&mut h, "Path presets");
     h.run_steps(2);
     h.get_by_label("Arch").click();
     h.run_steps(2);
@@ -332,7 +358,7 @@ fn the_toolbar_path_list_hides_a_stored_path_and_undo_restores_it() {
     let [(effect, 1)] = path_sublayers(&h)[..] else { panic!("expected one applied path") };
     let before = h.state().session.history_labels().len();
 
-    h.get_by_label("Paths").click();
+    toolbar_click(&mut h, "Paths");
     h.run_steps(2);
     h.get_by_label("Hide path").click();
     h.run_steps(2);

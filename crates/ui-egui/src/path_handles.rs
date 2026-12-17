@@ -288,7 +288,7 @@ pub(crate) fn snap_control(app: &TextureCraftApp, ui: &mut Ui) {
         Some(MeshSnap::Edge) => tr("Snap to edges"),
         Some(MeshSnap::EdgeCenter) => tr("Snap to edge centers"),
     };
-    egui::ComboBox::from_id_salt("path_mesh_snap")
+    let response = egui::ComboBox::from_id_salt("path_mesh_snap")
         .selected_text(label(current))
         .show_ui(ui, |ui| {
             for mode in [None, Some(MeshSnap::Vertex), Some(MeshSnap::Edge), Some(MeshSnap::EdgeCenter)] {
@@ -304,8 +304,12 @@ pub(crate) fn snap_control(app: &TextureCraftApp, ui: &mut Ui) {
                 }
             }
         })
-        .response
-        .on_hover_text(tr("Snap path points in the 3D view"));
+        .response;
+    response.widget_info(|| egui::WidgetInfo {
+        current_text_value: Some(label(current).to_string()),
+        ..egui::WidgetInfo::labeled(egui::Role::ComboBox, true, tr("Mesh snap"))
+    });
+    response.on_hover_text(tr("Snap path points in the 3D view"));
 }
 
 pub(crate) fn mode_control(app: &mut TextureCraftApp, ui: &mut Ui, index: usize) {
