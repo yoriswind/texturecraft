@@ -19,7 +19,7 @@ mod running_preview;
 pub(crate) use live_preview::LivePreview;
 mod section_opening;
 pub(crate) use bake_checks::bake_warnings;
-pub use bake_paint_brush::BakePaintBrush;
+pub use bake_paint_brush::{BakePaintBrush, CagePaintBlend};
 pub(crate) use bake_visualization_panel::bake_visualization_panel;
 pub use bake_visualization_toggles::BakeVisualizationToggles;
 mod controls;
