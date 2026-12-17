@@ -293,10 +293,28 @@ fn cage_drag_crosses_the_model_without_painting_between_uv_islands() {
     assert!((map.sample(left) - 0.25).abs() < 0.01);
     assert!((map.sample(right) - 0.25).abs() < 0.01);
     assert_eq!(map.sample(left.lerp(right, 0.5)), 1.0);
-    let loaded = Session::from_project_bytes(&s.to_project_bytes().unwrap()).unwrap();
-    assert_eq!(loaded.doc.bake_paint[&key].values, map.values);
+    // Ask the archive's version planner independently of the save operation.
+    // Until the coverage format is allocated it must refuse this exact data.
+    match s.project_snapshot().save_format_version() {
+        Ok(_) => {
+            let loaded = Session::from_project_bytes(&s.to_project_bytes().unwrap()).unwrap();
+            let restored = &loaded.doc.bake_paint[&key];
+            assert!(restored.has_cage_overlay());
+            assert!((restored.sample(left) - 0.25).abs() < 0.01);
+            assert!((restored.sample(right) - 0.25).abs() < 0.01);
+            assert_eq!(restored.sample(left.lerp(right, 0.5)), 1.0);
+        }
+        Err(texturecraft_engine::formats::FormatError::Invalid(message)) => {
+            assert_eq!(message, "cage paint with authored coverage requires a newer project format");
+            let error = s.to_project_bytes().expect_err("unsupported authored coverage must not be silently discarded");
+            assert_eq!(error.to_string(), texturecraft_engine::formats::FormatError::Invalid(message).to_string());
+        }
+        Err(error) => panic!("unexpected archive capability error: {error}"),
+    }
     s.undo().unwrap();
     assert!(!s.doc.bake_paint.contains_key(&key));
+    let loaded = Session::from_project_bytes(&s.to_project_bytes().unwrap()).unwrap();
+    assert!(!loaded.doc.bake_paint.contains_key(&key));
 }
 
 #[test]
