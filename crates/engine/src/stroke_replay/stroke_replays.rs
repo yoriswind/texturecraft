@@ -199,7 +199,7 @@ impl StrokeReplays {
                 && (world_material.is_none() || matching_mesh)
                 && ordinary_set(project, target)
                     .is_some_and(|(_, expected)| record.operations.iter().all(|op| op.placement.world_material().is_none_or(|material| material == expected)));
-            if !acceptable || images(target, pixels).map(|(channel, image)| (channel, fingerprint(image))).ne(record.raster) {
+            if !acceptable || super::raster_fingerprints(target, pixels).ne(record.raster) {
                 ignored = true;
                 continue;
             }

@@ -20,7 +20,7 @@ pub use point_transform::transform_point;
 pub use up_axis::UpAxis;
 
 /// Most samples per curve segment.
-const MAX_SEGMENT_SAMPLES: f32 = 1024.0;
+pub const MAX_SEGMENT_SAMPLES: f32 = 1024.0;
 /// A cubic Bézier's first control offset is one third of the Catmull–Rom endpoint derivative.
 const AUTOMATIC_HANDLE_SCALE: f32 = 1.0 / 6.0;
 

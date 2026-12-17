@@ -2289,6 +2289,11 @@ impl PathShape {
     pub fn path_id(&self, index: usize) -> crate::PathId {
         self.id.unwrap_or(crate::PathId::Legacy(index as u64))
     }
+
+    /// Older projects have no erase setting and paint the path normally.
+    pub fn erases(&self) -> bool {
+        self.paint["erase"] == true
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

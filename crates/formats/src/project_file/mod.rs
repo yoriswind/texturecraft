@@ -364,11 +364,22 @@ fn write_project<W: Write + Seek>(out: W, pf: &ProjectFile<impl Borrow<Vec<u8>>,
 // Load.
 
 pub fn load_project_bytes(bytes: &[u8]) -> Result<ProjectFile> {
+    load_project_bytes_and_limit(bytes).map(|(file, _)| file)
+}
+
+/// Decode the archive and return the project open limit in bytes for subsequent recovery.
+pub fn load_project_bytes_and_limit(bytes: &[u8]) -> Result<(ProjectFile, u64)> {
     crate::guard(KIND, || load(Cursor::new(bytes), &|| Ok(Cursor::new(bytes))))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load_project(path: &std::path::Path) -> Result<ProjectFile> {
+    load_project_and_limit(path).map(|(file, _)| file)
+}
+
+/// Open the file and return the project open limit in bytes used for this decode.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_project_and_limit(path: &std::path::Path) -> Result<(ProjectFile, u64)> {
     let file = std::fs::File::open(path).and_then(shared_file::SharedFile::new).map_err(|error| read_path_error(path, error))?;
 
     load_open_project(path, &file)
@@ -380,7 +391,7 @@ fn read_path_error(path: &std::path::Path, error: std::io::Error) -> std::io::Er
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn load_open_project(path: &std::path::Path, file: &shared_file::SharedFile) -> Result<ProjectFile> {
+fn load_open_project(path: &std::path::Path, file: &shared_file::SharedFile) -> Result<(ProjectFile, u64)> {
     let project = crate::guard(KIND, || load(std::io::BufReader::new(file.clone()), &|| file.open_worker()));
 
     // Compare with the length used by the reader's end-relative seeks
@@ -480,9 +491,10 @@ fn texture_set_of(project: &Project, id: LayerId) -> Option<usize> {
     project.locate(owner).map(|(texture_set, _, _)| texture_set)
 }
 
-fn load<R: Read + Seek, O: Read + Seek>(reader: R, open: &load_threads::OpenWorker<'_, O>) -> Result<ProjectFile> {
+fn load<R: Read + Seek, O: Read + Seek>(reader: R, open: &load_threads::OpenWorker<'_, O>) -> Result<(ProjectFile, u64)> {
     let limit_bytes = u64::from(project_open_limit_gib()) << 30;
-    load_with_budget(reader, LoadBudget::new(limit_bytes), open)
+    let file = load_with_budget(reader, LoadBudget::new(limit_bytes), open)?;
+    Ok((file, limit_bytes))
 }
 
 fn check_archive<R: Read + Seek>(zip: &mut ZipArchive<R>, limit_bytes: u64) -> Result<()> {

@@ -18,7 +18,28 @@ Everything TextureCraft does today, by area. What's still missing is in [`ROADMA
   your own: save the current brush, click to use it, rename, replace or delete it.
 - **Tools:** paint, eraser, **projection** (paints an image's colors), a **stencil** every brush tool
   paints through (its gray masks the stroke; hold S to move, turn and scale it; painting the quick mask,
-  or in the 2D UV view with any tool but projection, ignores the stencil), polygon fill (triangle, UV island or the whole mesh), **path** (Shift+click places a corner point for hard edges), **lasso fill**,
+  or in the 2D UV view with any tool but projection, ignores the stencil), polygon fill (triangle, UV island or the whole mesh), **path** (Shift+click places a corner point for hard edges.
+  Choose Brush path or Erase path in Properties or right-click a path or the Path tool.
+  Erasing cuts through earlier paths in the same path sublayer. Older builds preserve the erase
+  setting when saving untouched paths, but replay them as brush strokes. If that changes a
+  sublayer's pixels, reopening it here rebuilds the sublayer from its saved paths before export.
+  A size change alone keeps the resampled pixels when the archive records the previous dimensions
+  and tile scales and all the saved paths still match. Tiled projects record each UV handle
+  in the visible grid and compare its repacked position to within 1/64 of a texel at 16K.
+  Earlier checkpoints without dimensions cannot distinguish
+  resizing from repainting. A resize and a repaint that leave all path settings unchanged also
+  look like a resize alone.
+  Automatic recovery shares one work allowance across all sublayers needing a rebuild, equal to
+  the project open limit captured when decoding starts (8 GiB by default). It counts allocated
+  raster tiles and tables, up to 1,024 samples per stroke segment at stamp size including symmetry
+  copies, and camera depth for 3D strokes. Fills count the sampled polygon, a full alpha scan and
+  one 16-bit alpha value per 1,024 estimated edge tests. UV fills use the sampled bounding box
+  plus a one-texel fringe. Projected fills use the full texture for each symmetry copy.
+  This estimates work without guaranteeing a runtime or peak memory use.
+  Above the limit, opening stops before repainting. Use the original copy or
+  raise the project open limit if the machine can handle the extra work.
+  Editing an eraser path in an older build can remove the setting permanently. Keep a separate
+  copy for those builds and export from a build that supports erasing), **lasso fill**,
   **smudge** (drags paint from the selected paint layer or sublayer before its filters and mask;
   when every painted channel of a paint layer is Pass through, it smears the visible stack),
   **clone** (V + click sets the source, marked in the 3D and 2D views;

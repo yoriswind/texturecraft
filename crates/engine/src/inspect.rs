@@ -118,7 +118,10 @@ fn effect_json(session: &Session, effect: &Effect, content: bool) -> Value {
         }
         EffectKind::Path(paths) => {
             out["paths"] = json!(
-                paths.iter().map(|path| json!({ "points": path.points.len(), "uv": path.uv, "closed": path.closed, "fill": path.fill })).collect::<Vec<_>>()
+                paths
+                    .iter()
+                    .map(|path| json!({ "points": path.points.len(), "uv": path.uv, "closed": path.closed, "fill": path.fill, "erase": path.erases() }))
+                    .collect::<Vec<_>>()
             );
             out["tiles"] = json!(if content { content_tiles() } else { mask_tiles() });
         }

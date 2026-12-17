@@ -75,6 +75,10 @@ fn images(target: PaintTarget, pixels: &PixelStore) -> impl Iterator<Item = (Opt
     Channel::ALL.into_iter().filter_map(move |channel| Some((Some(channel), pixels.layer(layer?, channel)?))).chain(mask.map(|image| (None, image)))
 }
 
+pub(crate) fn raster_fingerprints(target: PaintTarget, pixels: &PixelStore) -> impl Iterator<Item = (Option<Channel>, u64)> {
+    images(target, pixels).map(|(channel, image)| (channel, fingerprint(image)))
+}
+
 fn output_of(target: PaintTarget, pixels: &PixelStore) -> Vec<(Option<Channel>, TileIdentity)> {
     images(target, pixels).map(|(channel, img)| (channel, img.identity())).collect()
 }

@@ -51,6 +51,7 @@ fn prepare_archive<Bytes>(archive: &mut ProjectFile<Bytes, Bytes>, uv_source: Op
     };
     archive.pixels.layers.retain(|(id, _), img| size_of(*id) == Some((img.width(), img.height())));
     archive.pixels.masks.retain(|id, img| size_of(*id) == Some((img.width(), img.height())));
+    crate::path_tool::stamp_erase_rasters(project, &archive.pixels);
 
     // Recorded strokes describe the pixels the archive keeps
     archive.stroke_replay = replays.archive(&archive.project, &archive.pixels, mesh);
@@ -296,15 +297,20 @@ impl Session {
     /// Open a `.tcraft` project from bytes.
     pub fn from_project_bytes(bytes: &[u8]) -> Result<Session> {
         let start = Instant::now();
-        let pf = texturecraft_formats::load_project_bytes(bytes).map_err(fe)?;
+        let decoded = texturecraft_formats::project_file::load_project_bytes_and_limit(bytes).map_err(fe)?;
         let mut log = crate::SessionLog::new();
         log.performance(format!("CPU project archive decoded in {} ms", start.elapsed().as_millis()));
-        let mut session = Session::from_project_file(pf)?;
+        let mut session = Session::from_decoded_project(decoded)?;
         session.log.prepend(log);
         Ok(session)
     }
 
     pub fn from_project_file(project_file: ProjectFile) -> Result<Session> {
+        let limit = u64::from(texturecraft_formats::project_open_limit_gib()) << 30;
+        Self::from_decoded_project((project_file, limit))
+    }
+
+    fn from_decoded_project((project_file, limit): (ProjectFile, u64)) -> Result<Session> {
         let start = Instant::now();
         project_file.validate_mesh_uvs().map_err(fe)?;
 
@@ -336,12 +342,13 @@ impl Session {
         )?;
 
         let cache_time = Instant::now();
+        session.sync_images();
+        session.restore_erase_rasters(limit)?;
         let (stroke_replays, ignored_replays) = project_file
             .stroke_replay
             .map(|data| crate::stroke_replay::StrokeReplays::load(&data, &session.doc.project, &session.doc.pixels, &session.mesh))
             .unwrap_or_default();
         session.doc.stroke_replays = stroke_replays;
-        session.sync_images();
         session.load_bake_meshes(project_file.high_poly, project_file.cage);
         session.load_bake_paint(project_file.bake_paint);
         session.log.performance(format!(
@@ -795,14 +802,14 @@ mod native {
 
         if ext_of(path) == PROJECT_EXT {
             let start = Instant::now();
-            let project_file = texturecraft_formats::load_project(Path::new(path)).map_err(fe)?;
+            let decoded = texturecraft_formats::project_file::load_project_and_limit(Path::new(path)).map_err(fe)?;
             let mut log = crate::SessionLog::new();
             log.performance(format!("CPU project archive read and decoded in {} ms", start.elapsed().as_millis()));
-            let mut session = Session::from_project_file(project_file)?;
-            session.log.prepend(log);
-            session.path = Some(path.to_string());
-            session.modified = false;
-            Ok(session)
+            let mut s = Session::from_decoded_project(decoded)?;
+            s.log.prepend(log);
+            s.path = Some(path.to_string());
+            s.modified = false;
+            Ok(s)
         } else {
             let mesh_file = read_mesh("file.open", path)?;
             let mut session = Session::from_mesh_source(&mesh_file.name, Cow::Owned(mesh_file.bytes), DEFAULT_MESH_RESOLUTION_PX, &stem_of(path), None, false)?;
@@ -1564,6 +1571,23 @@ fn close(s: &mut Session, _: &Value) -> Result<Value> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn erase_recovery_uses_the_limit_passed_from_decode() {
+        let mut session = Session::new_project("paths", primitives::sphere(1.0, 24, 12), "builtin:sphere", None, 128).unwrap();
+        crate::execute(&mut session, "tool.path", &json!({"uvPoints": [[0.2, 0.5], [0.8, 0.5]], "commit": true})).unwrap();
+        crate::execute(&mut session, "tool.path", &json!({"uvPoints": [[0.5, 0.2], [0.5, 0.8]], "erase": true, "commit": true})).unwrap();
+        let mut stale = session.project_file();
+        stale.pixels = Default::default();
+        let bytes = texturecraft_formats::save_project_bytes(&stale).unwrap();
+        let decoded = texturecraft_formats::project_file::load_project_bytes_and_limit(&bytes).unwrap();
+
+        // Simulate a smaller snapshot at the handoff without changing settings for concurrent opens
+        let error = Session::from_decoded_project((decoded.0.clone(), 32 << 10)).map(|_| ()).expect_err("a small allowance must reject the stale raster");
+        assert!(error.to_string().contains("project open limit"));
+        let restored = Session::from_decoded_project(decoded).unwrap();
+        assert_eq!(restored.doc.pixels.layers, session.doc.pixels.layers);
+    }
 
     #[test]
     fn reimporting_an_identical_mesh_keeps_world_strokes_for_resize() {

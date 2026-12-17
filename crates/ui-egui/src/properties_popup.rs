@@ -31,8 +31,8 @@ pub fn area_id() -> egui::Id {
     egui::Id::unique("properties_popup")
 }
 
-/// Opens the popup for a routed context click while leaving drags to their gestures
-pub(crate) fn open_on_right_click(app: &mut TextureCraftApp, ui: &Ui, response: &egui::Response, view: Rect, gesture_key_held: bool) {
+/// Route a context click while leaving drags to their gestures
+pub(crate) fn context_click(app: &TextureCraftApp, ui: &Ui, response: &egui::Response, gesture_key_held: bool) -> Option<Pos2> {
     let free = app.ui.mode == Mode::Painting
         && app.properties_popup.is_none()
         && !app.session.stroke_active()
@@ -43,12 +43,10 @@ pub(crate) fn open_on_right_click(app: &mut TextureCraftApp, ui: &Ui, response: 
         && ui.input(|input| app.bindings.mouse(crate::keymap::Mouse::Context, input.modifiers));
 
     if !free || !response.clicked_by(PointerButton::Secondary) {
-        return;
+        return None;
     }
 
-    if let Some(at) = response.interact_pointer_pos() {
-        app.properties_popup = Some(PropertiesPopup::Open { at, bounds: view });
-    }
+    response.interact_pointer_pos()
 }
 
 /// Draws the open popup when it owns input, with outside presses and mode changes closing it

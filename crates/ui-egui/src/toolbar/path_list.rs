@@ -44,12 +44,16 @@ pub(crate) fn stored_path_rows(app: &mut TextureCraftApp, ui: &mut Ui, effect: O
                 let title = row.label.clone().unwrap_or_else(|| format!("{} {}", tr("Path"), row.index + 1));
                 let target = json!({"effect": row.effect, "id": row.id});
                 let selected = editing == Some((LayerId(row.effect), row.index));
-                if ui.add_enabled_ui(row.visible, |ui| ui.selectable_label(selected, &title)).inner.clicked() {
+                let row_button = ui.add_enabled_ui(row.visible, |ui| ui.selectable_label(selected, &title)).inner;
+                if row_button.clicked() {
                     if selected {
                         app.run("tool.path", json!({"clear": true}));
                     } else {
                         app.run("path.edit", target.clone());
                     }
+                }
+                if can_change && row.visible {
+                    row_button.context_menu(|ui| crate::toolbar::path_strokes(app, ui, Some((LayerId(row.effect), row.index))));
                 }
                 if effect.is_none() && row.mask {
                     ui.small(tr("Mask"));

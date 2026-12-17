@@ -63,6 +63,248 @@ fn uv_path_strokes_in_texture_space() {
 }
 
 #[test]
+fn erase_path_replays_in_order_and_keeps_its_points_after_loading() {
+    let mut s = session(wall());
+    let first = execute(&mut s, "tool.path", &json!({"uvPoints": [[0.1, 0.5], [0.9, 0.5]], "commit": true})).unwrap();
+    let eid = first["committed"]["effect"].as_u64().unwrap();
+    let cut = json!({"uvPoints": [[0.5, 0.2], [0.5, 0.5], [0.5, 0.8]], "corners": [false, true], "erase": true});
+    execute(&mut s, "tool.path", &cut).unwrap();
+    assert!(!red_uv(&s, 0.5, 0.5), "the preview cuts the crossing");
+    assert!(red_uv(&s, 0.2, 0.5), "the rest survives");
+    execute(&mut s, "tool.path", &json!({"commit": true})).unwrap();
+    let saved = serde_json::to_string(&s.doc.project).unwrap();
+    s.doc.project = serde_json::from_str(&saved).unwrap();
+    let edit = json!({"effect": eid, "index": 1});
+    execute(&mut s, "path.edit", &edit).unwrap();
+    let points = s.tool.path.points.clone();
+    assert_eq!(execute(&mut s, "tool.path", &json!({})).unwrap()["erase"], true);
+    execute(&mut s, "tool.path", &json!({"erase": false})).unwrap();
+    assert!(red_uv(&s, 0.5, 0.5) && red_uv(&s, 0.5, 0.3));
+    assert_eq!(s.tool.path.points, points);
+    assert!(s.tool.path.is_corner(1));
+    execute(&mut s, "tool.path", &json!({"erase": true, "commit": true})).unwrap();
+    assert!(!red_uv(&s, 0.5, 0.5));
+    execute(&mut s, "tool.path", &json!({"uvPoints": [[0.4, 0.5], [0.6, 0.5]], "erase": false, "commit": true})).unwrap();
+    assert!(red_uv(&s, 0.5, 0.5), "a later stroke can cover the cut");
+    execute(&mut s, "path.remove", &json!({"effect": eid, "index": 2})).unwrap();
+    assert!(!red_uv(&s, 0.5, 0.5));
+    execute(&mut s, "path.remove", &edit).unwrap();
+    assert!(red_uv(&s, 0.5, 0.5), "removing the eraser restores the crossing");
+}
+
+#[test]
+fn erase_path_survives_an_older_writer_saving_the_untouched_curve() {
+    use texturecraft_engine::core::{EffectKind, LayerId};
+
+    let mut s = Session::new_project("Paths", primitives::builtin("sphere").unwrap(), "builtin:sphere", None, 128).unwrap();
+    let report = execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.5], [0.8, 0.5]], "erase": true, "commit": true})).unwrap();
+    let effect = LayerId(report["committed"]["effect"].as_u64().unwrap());
+    let mut older = Session::from_project_bytes(&s.to_project_bytes().unwrap()).unwrap();
+
+    // The previous writer emits only the fields it knows and keeps paint as opaque JSON
+    let EffectKind::Path(paths) = &mut older.doc.project.effect_mut(effect).unwrap().kind else { panic!("path sublayer") };
+    let mut shape = serde_json::to_value(&paths[0]).unwrap();
+    shape.as_object_mut().unwrap().retain(|key, _| matches!(key.as_str(), "points" | "corners" | "uv" | "closed" | "fill" | "viewport" | "paint"));
+    paths[0] = serde_json::from_value(shape).unwrap();
+    let mut reopened = Session::from_project_bytes(&older.to_project_bytes().unwrap()).unwrap();
+
+    execute(&mut reopened, "path.edit", &json!({"effect": effect.0, "index": 0})).unwrap();
+    assert!(reopened.tool.path.erase);
+}
+
+#[test]
+fn erase_path_rebuilds_an_older_writers_brush_pixels_and_keeps_the_neighbour_edit() {
+    use texturecraft_engine::core::{EffectKind, LayerId};
+
+    for (mask, disabled) in [(false, None), (true, None), (false, Some("baseColor")), (false, Some("all"))] {
+        let mut s = Session::new_project("Paths", primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
+        execute(&mut s, "tool.strokeUv", &json!({"points": [[0.1, 0.1], [0.2, 0.1]]})).unwrap();
+        if mask {
+            s.active_set = 1;
+            execute(&mut s, "mask.add.black", &json!({})).unwrap();
+            execute(&mut s, "tool.material", &json!({"maskValue": 1.0})).unwrap();
+        }
+        execute(&mut s, "tool.brush", &json!({"size": 6, "hardness": 100})).unwrap();
+        execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.25], [0.8, 0.25]], "commit": true})).unwrap();
+        let report = execute(&mut s, "tool.path", &json!({"uvPoints": [[0.5, 0.2], [0.5, 0.8]], "erase": true, "commit": true})).unwrap();
+        let effect = LayerId(report["committed"]["effect"].as_u64().unwrap());
+        let mut older = s.project_file();
+
+        // Simulate the older renderer ignoring erase while repainting a changed neighbour.
+        // Its writer keeps the untouched eraser's original opaque settings.
+        let EffectKind::Path(paths) = &mut s.doc.project.effect_mut(effect).unwrap().kind else { panic!("path sublayer") };
+        paths[1].paint.as_object_mut().unwrap().remove("erase");
+        execute(&mut s, "path.edit", &json!({"effect": effect.0, "index": 0})).unwrap();
+        execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.4], [0.8, 0.4]], "commit": true})).unwrap();
+        let EffectKind::Path(paths) = &mut older.project.effect_mut(effect).unwrap().kind else { panic!("path sublayer") };
+        paths[0] = s.paths(effect).unwrap()[0].clone();
+        older.pixels = s.doc.pixels.clone();
+        // A current edit of that same sublayer supplies the reference pixels.
+        execute(&mut s, "path.edit", &json!({"effect": effect.0, "index": 1})).unwrap();
+        execute(&mut s, "tool.path", &json!({"erase": true, "commit": true})).unwrap();
+        assert!(older.pixels.layers != s.doc.pixels.layers || older.pixels.masks != s.doc.pixels.masks);
+        let owner = s.selected_layer().unwrap();
+        if let Some(channel) = disabled {
+            execute(&mut s, "layer.blend", &json!({"channel": channel, "enabled": false})).unwrap();
+            execute(&mut s, "textureSet.channel.remove", &json!({"channel": "roughness"})).unwrap();
+            older.project.texture_sets[0].channels = s.project().texture_sets[0].channels.clone();
+            older.project.layer_mut(owner).unwrap().channels = s.project().layer(owner).unwrap().channels.clone();
+        }
+        older.project.layer_mut(owner).unwrap().visible = false;
+        let bytes = texturecraft_formats::save_project_bytes(&older).unwrap();
+        let reopened = Session::from_project_bytes(&bytes).unwrap();
+        assert!(reopened.doc.pixels.layers == s.doc.pixels.layers && reopened.doc.pixels.masks == s.doc.pixels.masks, "mask {mask}, disabled {disabled:?}");
+        // Compare settings after the same JSON round trip, including brush floats.
+        let reference = Session::from_project_bytes(&s.to_project_bytes().unwrap()).unwrap();
+        assert_eq!(reopened.paths(effect), reference.paths(effect));
+        assert!(!reopened.project().layer(owner).unwrap().visible);
+        assert_eq!(reopened.project().layer(owner).unwrap().channels, s.project().layer(owner).unwrap().channels);
+        assert_eq!(reopened.project().texture_sets[0].channels, s.project().texture_sets[0].channels);
+        assert_eq!(reopened.ts(), 0);
+        assert_eq!(reopened.selected, s.selected);
+        assert!(!reopened.modified && !reopened.can_undo());
+        assert!(reopened.log.iter().any(|message| message.contains("Rebuilt path sublayer")));
+        let clean = Session::from_project_bytes(&reopened.to_project_bytes().unwrap()).unwrap();
+        assert!(!clean.log.iter().any(|message| message.contains("Rebuilt path sublayer")));
+    }
+}
+
+#[test]
+fn erase_path_preserves_an_older_writers_resize_unless_a_path_changed() {
+    use texturecraft_engine::core::{EffectKind, LayerId};
+
+    for mask in [false, true] {
+        let mut s = Session::new_project("Paths", primitives::builtin("sphere").unwrap(), "builtin:sphere", None, 128).unwrap();
+        if mask {
+            execute(&mut s, "mask.add.black", &json!({})).unwrap();
+            execute(&mut s, "tool.material", &json!({"maskValue": 1.0})).unwrap();
+        }
+        execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.3], [0.8, 0.3]], "commit": true})).unwrap();
+        let report = execute(&mut s, "tool.path", &json!({"uvPoints": [[0.5, 0.2], [0.5, 0.8]], "erase": true, "commit": true})).unwrap();
+        let effect = LayerId(report["committed"]["effect"].as_u64().unwrap());
+        let original = s.project_file();
+
+        // The old writer resamples everything and saves the eraser's opaque settings unchanged
+        execute(&mut s, "textureSet.resolution", &json!({"resolution": 128, "height": 256})).unwrap();
+        let mut resized = s.project_file();
+        resized.project.effect_mut(effect).unwrap().kind = original.project.effect(effect).unwrap().1.kind.clone();
+        let open =
+            |archive: &texturecraft_formats::ProjectFile| Session::from_project_bytes(&texturecraft_formats::save_project_bytes(archive).unwrap()).unwrap();
+        let restored = open(&resized);
+        assert!(restored.doc.pixels.layers == resized.pixels.layers && restored.doc.pixels.masks == resized.pixels.masks);
+        assert!(!restored.log.iter().any(|entry| entry.contains("Rebuilt path sublayer")));
+
+        // The older renderer repaints the untouched eraser as a brush after a neighbour edit
+        let EffectKind::Path(paths) = &mut s.doc.project.effect_mut(effect).unwrap().kind else { panic!("path sublayer") };
+        paths[1].paint.as_object_mut().unwrap().remove("erase");
+        execute(&mut s, "path.edit", &json!({"effect": effect.0, "index": 0})).unwrap();
+        execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.6], [0.8, 0.6]], "commit": true})).unwrap();
+        let EffectKind::Path(paths) = &mut resized.project.effect_mut(effect).unwrap().kind else { panic!("path sublayer") };
+        paths[0] = s.paths(effect).unwrap()[0].clone();
+        resized.pixels = s.doc.pixels.clone();
+        execute(&mut s, "path.edit", &json!({"effect": effect.0, "index": 1})).unwrap();
+        execute(&mut s, "tool.path", &json!({"erase": true, "commit": true})).unwrap();
+        let repaired = open(&resized);
+        assert!(repaired.doc.pixels.layers == s.doc.pixels.layers && repaired.doc.pixels.masks == s.doc.pixels.masks);
+        assert!(repaired.log.iter().any(|entry| entry.contains("Rebuilt path sublayer")));
+    }
+}
+
+#[test]
+fn erase_path_keeps_resampled_mixed_tiles_even_when_atlas_dimensions_stay_fixed() {
+    use texturecraft_engine::core::{EffectKind, LayerId};
+
+    for (base, first_tile, resized) in [(512, 256, 128), (128, 256, 512), (128, 512, 256)] {
+        let mut s = Session::new_project("Paths", primitives::builtin("udim_plane").unwrap(), "builtin:udim_plane", None, base).unwrap();
+        execute(&mut s, "textureSet.tile.resolution", &json!({"tile": 1001, "resolution": first_tile})).unwrap();
+        let layout = s.project().texture_sets[0].block_scales();
+        let points = |a, b| [layout.atlas_uv(a), layout.atlas_uv(b)];
+        execute(&mut s, "tool.path", &json!({"uvPoints": points([0.69, 0.5], [0.9, 0.5]), "commit": true})).unwrap();
+        let report = execute(&mut s, "tool.path", &json!({"uvPoints": points([0.75, 0.2], [0.75, 0.8]), "erase": true, "commit": true})).unwrap();
+        let effect = LayerId(report["committed"]["effect"].as_u64().unwrap());
+        let before = s.project_file();
+
+        execute(&mut s, "textureSet.resolution", &json!({"resolution": resized})).unwrap();
+        let mut after = s.project_file();
+        let EffectKind::Path(original) = &before.project.effect(effect).unwrap().1.kind else { panic!("path sublayer") };
+        let EffectKind::Path(paths) = &mut after.project.effect_mut(effect).unwrap().kind else { panic!("path sublayer") };
+        assert_ne!(original[1].points, paths[1].points);
+        paths[1].paint = original[1].paint.clone();
+        let restored = Session::from_project_bytes(&texturecraft_formats::save_project_bytes(&after).unwrap()).unwrap();
+        assert!(restored.doc.pixels.layers == after.pixels.layers);
+        assert!(!restored.log.iter().any(|entry| entry.contains("Rebuilt path sublayer")));
+    }
+}
+
+#[test]
+fn erase_path_respects_surface_symmetry_and_undo() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    execute(&mut s, "tool.brush", &json!({"symmetryX": true})).unwrap();
+    let square = json!([[230, 160], [270, 160], [270, 240], [230, 240]]);
+    execute(&mut s, "tool.path", &json!({"points": square, "closed": true, "fill": true, "commit": true})).unwrap();
+    let both = |s: &Session| [red_at(s, 250.0, 200.0), red_at(s, 150.0, 200.0)];
+    assert_eq!(both(&s), [true; 2]);
+    execute(&mut s, "tool.path", &json!({"points": [[250, 180], [250, 220]], "erase": true, "commit": true})).unwrap();
+    assert_eq!(both(&s), [false; 2]);
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    s.update();
+    assert_eq!(both(&s), [true; 2]);
+    execute(&mut s, "edit.redo", &Value::Null).unwrap();
+    s.update();
+    assert_eq!(both(&s), [false; 2]);
+}
+
+#[test]
+fn erase_path_preserves_the_authored_view_when_switching_after_orbit() {
+    let mut s = session(primitives::sphere(1.0, 48, 24));
+    let r = execute(&mut s, "tool.path", &json!({"points": [[140, 210], [200, 180], [260, 210]], "commit": true})).unwrap();
+    let eid = texturecraft_engine::core::LayerId(r["committed"]["effect"].as_u64().unwrap());
+    let original = s.stored_path_surface(eid, 0).unwrap();
+    execute(&mut s, "path.edit", &json!({"effect": eid.0, "index": 0})).unwrap();
+    s.camera.yaw += 0.6;
+    s.viewport = Vec2::new(600.0, 400.0);
+    execute(&mut s, "tool.path", &json!({"erase": true})).unwrap();
+    assert!(s.stored_path_surface(eid, 0).unwrap() == original, "preview shifted");
+    execute(&mut s, "tool.path", &json!({"erase": false, "commit": true})).unwrap();
+    assert!(s.stored_path_surface(eid, 0).unwrap() == original, "commit shifted");
+}
+
+#[test]
+fn erase_path_undo_preserves_the_preceding_corner_edit() {
+    let mut s = session(wall());
+    execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.2], [0.5, 0.8], [0.8, 0.2]]})).unwrap();
+    execute(&mut s, "path.corner", &json!({"index": 1, "corner": true})).unwrap();
+    execute(&mut s, "path.pointStyle", &json!({"index": 1, "opacityScale": 0.35})).unwrap();
+    let styled = s.tool.path.point_style(1);
+
+    execute(&mut s, "tool.path", &json!({"erase": true})).unwrap();
+    assert!(s.tool.path.erase);
+    assert_eq!(s.tool.path.point_style(1), styled);
+
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    assert!(s.tool.path.is_corner(1));
+    assert_eq!(s.tool.path.point_style(1), styled);
+    assert_eq!(execute(&mut s, "tool.path", &json!({})).unwrap()["erase"], false);
+}
+
+#[test]
+fn erase_path_is_identified_in_the_project_stack() {
+    let mut s = session(wall());
+    execute(&mut s, "tool.path", &json!({"uvPoints": [[0.2, 0.2], [0.8, 0.2]], "erase": true, "commit": true})).unwrap();
+    let report = execute(&mut s, "project.inspect", &Value::Null).unwrap();
+    assert_eq!(report["layers"][0]["contentEffects"][0]["paths"][0]["erase"], true);
+}
+
+#[test]
+fn erase_path_rejects_ambiguous_modes_before_changing_points() {
+    let mut s = session(wall());
+    for invalid in [json!({"erase": 1}), json!({"erase": true, "fill": true})] {
+        assert!(execute(&mut s, "tool.path", &invalid).is_err());
+    }
+    assert!(s.tool.path.points.is_empty());
+}
+
+#[test]
 fn closed_filled_path_fills_the_inside_only() {
     let mut s = session(primitives::sphere(1.0, 48, 24));
     let square = json!([[160, 160], [240, 160], [240, 240], [160, 240]]);

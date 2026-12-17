@@ -414,6 +414,36 @@ pub fn fill_mode_buttons(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The same stroke choices in Properties and the path menus
+pub(crate) fn path_strokes(app: &mut TextureCraftApp, ui: &mut egui::Ui, target: Option<(texturecraft_engine::core::LayerId, usize)>) {
+    let path = &app.session.tool.path;
+    let selected = match target {
+        Some((eid, index)) if target != path.editing => {
+            let Some(shape) = app.session.paths(eid).and_then(|paths| paths.get(index)) else { return };
+            (!shape.fill).then_some(shape.erases())
+        }
+        _ => (!path.fill).then_some(path.erase),
+    };
+    for (erase, label) in [(false, tr("Brush path")), (true, tr("Erase path"))] {
+        if ui.selectable_label(selected == Some(erase), label).clicked() {
+            if let Some((eid, index)) = target
+                && target != app.session.tool.path.editing
+                && app.run("path.edit", json!({"effect": eid.0, "index": index})).is_none()
+            {
+                return;
+            }
+            if app.session.tool.tool == Tool::Path {
+                app.session.set_path_erase(erase);
+            } else {
+                app.run("tool.path", json!({"erase": erase, "fill": false}));
+            }
+            if egui::containers::menu::is_in_menu(ui) {
+                ui.close();
+            }
+        }
+    }
+}
+
 /// Path tool options and actions (top bar and properties)
 pub fn path_controls(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
     let button_size = ui.spacing().interact_size.y;
@@ -532,6 +562,9 @@ pub fn tool_shelf(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
                             _ => icon_button(ui, tool_icon(tool), &hint, selected, SHELF_BUTTON_SIZE),
                         })
                         .inner;
+                    if usable && tool == Tool::Path {
+                        button.context_menu(|ui| path_strokes(app, ui, None));
+                    }
                     if button.on_disabled_hover_text(tr(tool.label())).clicked() && app.ui.mode == Mode::Painting {
                         app.run("tool.select", json!({"tool": tool.id()}));
                     }

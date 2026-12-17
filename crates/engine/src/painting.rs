@@ -231,7 +231,7 @@ impl Session {
 
         self.refuse_while_baking()?;
         let tool = self.tool.tool;
-        let erase = tool == Tool::Eraser;
+        let erase = tool == Tool::Eraser || (self.painting_paths && tool == Tool::Path && self.tool.path.erase);
         let quick_mask = self.quick_mask.editing;
         let ts = self.ts();
         let size = self.caches.get(ts).map_or(FALLBACK_TEXTURE_SIZE, |cache| cache.size);

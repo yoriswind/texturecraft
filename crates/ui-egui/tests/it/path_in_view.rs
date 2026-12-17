@@ -27,6 +27,7 @@ fn harness() -> AppHarness<'static> {
         .with_context_setup(texturecraft_ui_egui::framework::install_headless)
         .build_eframe(|cc| TextureCraftApp::new(cc, session));
     h.state_mut().ui.layout = ViewLayout::Only2D;
+    h.state_mut().ui.prefs.language = "en".into();
     h.run_steps(4);
     h
 }
@@ -346,6 +347,86 @@ fn the_toolbar_path_list_hides_a_stored_path_and_undo_restores_it() {
 /// Channel images painted in path sublayer `eid`
 fn painted_channels(h: &AppHarness<'_>, eid: LayerId) -> usize {
     h.state().session.doc.pixels.layers.iter().filter(|((id, _), _)| *id == eid).count()
+}
+
+#[test]
+fn erase_path_from_the_shelf_activates_the_path_tool() {
+    let mut h = harness();
+    h.state_mut().run("tool.select", json!({"tool": "paint"}));
+    h.run_steps(3);
+    h.get_all_by_role(egui::Role::Button)
+        .find(|b| b.rect().left() < 40.0 && b.accesskit_node().label().is_some_and(|label| label.starts_with("Path")))
+        .expect("Path shelf button")
+        .click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Erase path").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.tool.tool, texturecraft_engine::Tool::Path);
+    assert!(serde_json::to_value(&h.state().session.tool.path).unwrap()["erase"] == true);
+}
+
+#[test]
+fn erase_path_from_the_curve_menu_and_switch_back_in_properties() {
+    let mut h = harness();
+    click(&mut h, A);
+    click(&mut h, C);
+    let points = h.state().session.tool.path.points.clone();
+    key(&mut h, Key::Enter);
+    let [(eid, 1)] = path_sublayers(&h)[..] else { panic!("expected one path") };
+    let erased = |h: &AppHarness<'_>| h.state().session.stored_path_states(eid)[0].erase;
+    open_path_menu(&mut h, B);
+    h.query_all_by_label("Erase path").find(|n| n.rect().center().distance(B) < 200.0).expect("curve menu").click();
+    h.run_steps(3);
+    assert!(erased(&h));
+    assert_eq!(h.state().session.tool.path.points, points);
+    h.get_by_label("Brush path").click();
+    h.run_steps(3);
+    assert!(!erased(&h));
+    assert_eq!(h.state().session.tool.path.points, points);
+    key(&mut h, Key::Escape);
+    let row = h.get_by_label("Path 1").rect().center();
+    h.get_by_label("Path 1").click_secondary();
+    h.run_steps(3);
+    h.query_all_by_label("Erase path").find(|n| n.rect().center().distance(row) < 150.0).expect("row menu").click();
+    h.run_steps(3);
+    assert!(erased(&h));
+}
+
+fn open_path_menu(h: &mut AppHarness<'_>, pos: Pos2) {
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerMoved(pos));
+        h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    h.run_steps(3);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+}
+
+fn dismiss_path_menu(h: &mut AppHarness<'_>, center: Pos2) {
+    click(h, center - egui::vec2(40.0, 0.0));
+    click(h, center + egui::vec2(40.0, 0.0));
+    let points = h.state().session.tool.path.points.clone();
+    open_path_menu(h, center);
+
+    let outside = center - egui::vec2(0.0, 55.0);
+    click(h, outside);
+
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert_eq!(h.state().session.tool.path.points, points);
+    click(h, outside);
+    assert_eq!(h.state().session.tool.path.points.len(), points.len() + 1);
+}
+
+#[test]
+fn dismissing_the_path_menu_leaves_the_uv_curve_alone() {
+    let (mut h, _, center) = split_harness();
+    dismiss_path_menu(&mut h, center);
+}
+
+#[test]
+fn dismissing_the_path_menu_leaves_the_surface_curve_alone() {
+    let (mut h, center, _) = split_harness();
+    dismiss_path_menu(&mut h, center);
 }
 
 #[test]
