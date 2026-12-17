@@ -235,7 +235,7 @@ impl Session {
     }
 
     fn apply_smart_mask_file(&mut self, layer: LayerId, pf: texturecraft_formats::ProjectFile) -> Result<()> {
-        let (src, mask, resources) = saved_mask(pf)?;
+        let SavedMask { src, mask, resources } = saved_mask(pf)?;
 
         let label = src.project.texture_sets.first().map(|t| t.name.clone()).unwrap_or_default();
         self.edit(&format!("Apply smart mask {label}"), |s| {
@@ -255,7 +255,13 @@ impl Session {
     }
 }
 
-fn saved_mask(pf: texturecraft_formats::ProjectFile) -> Result<(crate::session::Document, Mask, BTreeMap<String, Arc<Vec<u8>>>)> {
+struct SavedMask {
+    src: crate::session::Document,
+    mask: Mask,
+    resources: BTreeMap<String, Arc<Vec<u8>>>,
+}
+
+fn saved_mask(pf: texturecraft_formats::ProjectFile) -> Result<SavedMask> {
     let mask = pf
         .project
         .texture_sets
@@ -275,7 +281,7 @@ fn saved_mask(pf: texturecraft_formats::ProjectFile) -> Result<(crate::session::
         resources: BTreeMap::new(),
         painted_regions: Default::default(),
     };
-    Ok((src, mask, resources))
+    Ok(SavedMask { src, mask, resources })
 }
 
 /// Copy a saved mask into a document within the caller's edit.
@@ -383,7 +389,7 @@ fn fill_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         let size = set.size();
         let channels = set.channel_list();
         let mask = if let Some(pf) = saved {
-            let (src, mask, resources) = saved_mask(pf)?;
+            let SavedMask { src, mask, resources } = saved_mask(pf)?;
             import_mask(&src, &mask, &resources, &mut s.doc, size)?
         } else {
             mask(&mut s.doc.project, preset.ok_or_else(|| bad(CMD, "missing smart mask"))?.id, false)?
