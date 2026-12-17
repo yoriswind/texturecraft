@@ -357,3 +357,48 @@ fn a_material_dropped_on_a_layer_row_goes_directly_below_that_row() {
     expected.insert(before.len() - 1, "Copper".into());
     assert_eq!(ball_stack_names(&harness), expected, "below the dropped-on row, which stays on top");
 }
+
+#[test]
+fn a_bitmap_dropped_on_a_layer_row_asks_for_a_channel_without_changing_other_channels() {
+    let mut harness = sample_app();
+    harness.state_mut().ui.prefs.language = "en".into();
+    let name = import_white_image(&mut harness);
+    let session = &mut harness.state_mut().session;
+    let layer = texturecraft_engine::execute(session, "layer.add.fill", &serde_json::json!({"name": "Bitmap target"})).unwrap()["layer"].as_u64().unwrap();
+    harness.run_steps(3);
+
+    let row = harness.get_by_label("Bitmap target").rect().center();
+    let steps = harness.state().session.history_labels().len();
+    drop_asset(&mut harness, Asset::Texture(name.clone()), row);
+    assert_eq!(harness.state().session.history_labels().len(), steps, "choosing a destination has not edited the document");
+    let distance = |node: &egui_kittest::Node<'_>| node.rect().center().distance(row);
+    harness.get_all_by_label("Roughness").min_by(|a, b| distance(a).total_cmp(&distance(b))).unwrap().click();
+    harness.run_steps(2);
+
+    let session = &harness.state().session;
+    let target = session.doc.project.layer(texturecraft_engine::core::LayerId(layer)).unwrap();
+    let texturecraft_engine::core::EffectKind::Material(fill) = &target.content_effects.last().unwrap().kind else { panic!("expected a bitmap fill") };
+    assert!(matches!(fill.sources.get(&Channel::Roughness), Some(texturecraft_engine::core::Source::Image { name: source, .. }) if *source == name));
+    assert_eq!(fill.sources.len(), 1);
+    assert_eq!(session.history_labels().len(), steps + 1);
+}
+
+#[test]
+fn a_filter_dropped_on_an_empty_mask_slot_creates_one_undoable_mask() {
+    let mut harness = sample_app();
+    let layer = texturecraft_engine::execute(&mut harness.state_mut().session, "layer.add.fill", &serde_json::json!({"name": "Mask target"})).unwrap()["layer"]
+        .as_u64()
+        .unwrap();
+    harness.run_steps(3);
+    let row = harness.get_by_label("Mask target").rect();
+    // The content thumbnail and empty mask slot follow the eye column.
+    let slot = Pos2::new(row.left() + 7.0 + 20.0 + 36.0 + 4.0 + 9.0, row.center().y);
+    let steps = harness.state().session.history_labels().len();
+    drop_asset(&mut harness, Asset::Filter("invert"), slot);
+    let session = &mut harness.state_mut().session;
+    let id = texturecraft_engine::core::LayerId(layer);
+    assert!(matches!(session.doc.project.layer(id).unwrap().mask.as_ref().unwrap().effects[0].kind, texturecraft_engine::core::EffectKind::Filter(_)));
+    assert_eq!(session.history_labels().len(), steps + 1);
+    session.undo().unwrap();
+    assert!(session.doc.project.layer(id).unwrap().mask.is_none());
+}

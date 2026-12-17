@@ -62,6 +62,92 @@ fn a_bitmap_mask_is_a_black_mask_with_a_fill_reading_the_picked_alpha() {
 }
 
 #[test]
+fn a_bitmap_channel_effect_changes_only_the_chosen_channel_and_undoes_its_resource() {
+    let (mut s, layer) = fill();
+    let before = s.doc.project.layer(layer).unwrap().clone();
+    let name = resource_name(alphas::find("scratches").unwrap());
+    let (_, kind) = added(&mut s, "effect.add.bitmap", json!({"layer": layer.0, "channel": "roughness", "alpha": "scratches"}));
+
+    let EffectKind::Material(fill) = kind else { panic!("expected a channel fill") };
+    assert_eq!(fill.sources.len(), 1);
+    assert!(matches!(fill.sources.get(&Channel::Roughness), Some(Source::Image { name: read, .. }) if *read == name));
+    assert_eq!(s.doc.project.layer(layer).unwrap().mask, before.mask);
+    assert!(s.doc.resources.contains_key(&name));
+
+    s.undo().unwrap();
+    assert_eq!(s.doc.project.layer(layer).unwrap().content_effects, before.content_effects);
+    assert!(!s.doc.resources.contains_key(&name));
+    s.redo().unwrap();
+    assert!(s.doc.resources.contains_key(&name));
+}
+
+#[test]
+fn a_filter_mask_refuses_an_existing_mask_and_invalid_filters_leave_no_history() {
+    let (mut s, layer) = fill();
+    let steps = s.history_labels().len();
+    assert!(execute(&mut s, "mask.add.filter", &json!({"layer": layer.0, "filter": "unknown"})).is_err());
+    assert_eq!(s.history_labels().len(), steps);
+    let (_, kind) = added(&mut s, "mask.add.filter", json!({"layer": layer.0, "filter": "invert"}));
+    assert!(matches!(kind, EffectKind::Filter(_)));
+    let mask = s.doc.project.layer(layer).unwrap().mask.clone();
+    let steps = s.history_labels().len();
+    assert!(execute(&mut s, "mask.add.filter", &json!({"layer": layer.0, "filter": "blur"})).is_err());
+    assert_eq!(s.doc.project.layer(layer).unwrap().mask, mask);
+    assert_eq!(s.history_labels().len(), steps);
+}
+
+#[test]
+fn a_filter_mask_on_an_instance_never_changes_its_source_mask() {
+    let (mut s, source) = fill();
+    let instance = LayerId(execute(&mut s, "layer.instance", &json!({"layer": source.0})).unwrap()["layer"].as_u64().unwrap());
+    added(&mut s, "mask.add.filter", json!({"layer": instance.0, "filter": "invert"}));
+    assert!(s.doc.project.layer(instance).unwrap().mask.is_some());
+    assert!(s.doc.project.layer(source).unwrap().mask.is_none());
+    s.undo().unwrap();
+    execute(&mut s, "mask.add.black", &json!({"layer": source.0})).unwrap();
+    let steps = s.history_labels().len();
+    assert!(execute(&mut s, "mask.add.filter", &json!({"layer": instance.0, "filter": "invert"})).is_err());
+    assert!(s.doc.project.layer(instance).unwrap().mask.is_none());
+    assert_eq!(s.history_labels().len(), steps);
+}
+
+#[test]
+fn bitmap_channel_rejects_disabled_channels_and_missing_images_without_editing() {
+    let (mut s, layer) = fill();
+    execute(&mut s, "layer.blend", &json!({"layer": layer.0, "channel": "roughness", "enabled": false})).unwrap();
+    let steps = s.history_labels().len();
+    assert!(execute(&mut s, "effect.add.bitmap", &json!({"layer": layer.0, "channel": "roughness", "alpha": "scratches"})).is_err());
+    assert!(execute(&mut s, "effect.add.bitmap", &json!({"layer": layer.0, "channel": "baseColor", "image": "missing.png"})).is_err());
+    assert_eq!(s.history_labels().len(), steps);
+
+    execute(&mut s, "layer.blend", &json!({"layer": layer.0, "channel": "roughness", "enabled": true, "mode": "disable"})).unwrap();
+    let steps = s.history_labels().len();
+    assert!(execute(&mut s, "effect.add.bitmap", &json!({"layer": layer.0, "channel": "roughness", "alpha": "scratches"})).is_err());
+    assert_eq!(s.history_labels().len(), steps);
+}
+
+#[test]
+fn a_library_alpha_drop_preserves_an_unrelated_resource_with_the_preferred_name() {
+    for command in ["mask.add.bitmap", "effect.add.bitmap"] {
+        let (mut s, layer) = fill();
+        let preferred = resource_name(alphas::find("scratches").unwrap());
+        let original = std::sync::Arc::new(gray_png());
+        s.doc.resources.insert(preferred.clone(), original.clone());
+        let (_, kind) = added(&mut s, command, json!({"layer": layer.0, "channel": "roughness", "alpha": "scratches"}));
+        let source = match kind {
+            EffectKind::Fill { source, .. } => source,
+            EffectKind::Material(fill) => fill.sources[&Channel::Roughness].clone(),
+            _ => panic!("expected a bitmap source"),
+        };
+        let Source::Image { name, .. } = source else { panic!("expected an image") };
+        assert_ne!(name, preferred);
+        assert_eq!(s.doc.resources.get(&preferred), Some(&original));
+        assert!(s.doc.resources.contains_key(&name));
+        assert_eq!(s.library_alpha(&name).map(|alpha| alpha.id), Some("scratches"));
+    }
+}
+
+#[test]
 fn a_height_combination_is_a_mask_comparing_this_layers_height_with_the_layers_below() {
     let (mut s, layer) = fill();
     let (_, kind) = added(&mut s, "mask.add.heightCombination", json!({"layer": layer.0}));

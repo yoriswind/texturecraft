@@ -32,17 +32,26 @@ impl Session {
         if self.library_alphas.contains(name) { library_alpha_of(name) } else { None }
     }
 
-    /// Puts library alpha `alpha` in the project as an image resource unless it is there already, inside the caller's edit; returns its name
-    pub(crate) fn add_library_alpha(&mut self, alpha: &LibraryAlpha) -> Result<String> {
+    /// Find the name without overwriting an unrelated imported resource.
+    pub(crate) fn library_alpha_name(&self, alpha: &LibraryAlpha) -> String {
         let mut name = resource_name(alpha);
         let mut discriminator = 2;
         while self.doc.resources.contains_key(&name) {
             if self.library_alpha(&name).is_some() {
-                return Ok(name);
+                return name;
             }
 
             name = format!("{PREFIX}{}.{discriminator}{EXTENSION}", alpha.id);
             discriminator += 1;
+        }
+        name
+    }
+
+    /// Puts library alpha `alpha` in the project as an image resource unless it is there already, inside the caller's edit; returns its name
+    pub(crate) fn add_library_alpha(&mut self, alpha: &LibraryAlpha) -> Result<String> {
+        let name = self.library_alpha_name(alpha);
+        if self.library_alpha(&name).is_some() {
+            return Ok(name);
         }
 
         let bytes = png(alpha)?;

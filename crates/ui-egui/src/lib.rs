@@ -220,6 +220,7 @@ mod smart_mask_menu;
 mod soft_box;
 mod source_choice;
 mod source_slot;
+mod stack_asset_drop;
 pub mod state;
 mod stencil_choice;
 mod stencil_sheet;

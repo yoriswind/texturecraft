@@ -286,8 +286,8 @@ pub(crate) fn push_own_mask_effect(s: &mut Session, p: &Value, kind: EffectKind,
     push_effect_in(s, &mask_target(p), kind, BlendMode::Normal, label, first, MaskOwner::Own)
 }
 
-/// [`push_effect_as`] into `owner`'s mask, making the change `first` in the same undo step before adding the effect
-fn push_effect_in(
+/// Add an effect to `owner`'s stack, making the change `first` in the same undo step.
+pub(crate) fn push_effect_in(
     s: &mut Session,
     p: &Value,
     mut kind: EffectKind,
