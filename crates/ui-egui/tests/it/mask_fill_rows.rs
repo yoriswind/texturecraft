@@ -80,23 +80,25 @@ fn a_mask_fill_has_fill_symmetry_and_grayscale_tabs_and_its_slot_picks_the_sourc
         assert!(harness.query_by_label(shown).is_some(), "a grayscale's {shown} (Seed's dice) shows with Scale, Attributes folded");
     }
 
-    // Resolution: the pattern is made at the texture set's size until another is picked
+    // The mask uses the same explicit resolution controls as a material fill slot.
     let resolution = |harness: &Harness<'_, TextureCraftApp>| match mask_fill(harness, effect).0 {
         Source::Procedural { pattern, .. } => (pattern.resolution.mode, pattern.resolution.custom, pattern.resolution.factor),
         other => panic!("a procedural: {other:?}"),
     };
-    click_below(&mut harness, Role::ComboBox, "Texture set  ·  256");
-    for caption in ["Relative", "Fixed"] {
-        assert!(harness.query_by_role_and_label(Role::Label, caption).is_some(), "one list holds the {caption} sizes under their caption");
-    }
+    assert_eq!(resolution(&harness), (ResolutionMode::Auto, 2048, 0));
+    click_below(&mut harness, Role::ComboBox, "Auto");
+    click(&mut harness, Role::ListBoxOption, "Custom");
+    click_below(&mut harness, Role::ComboBox, "2048 × 2048");
     click(&mut harness, Role::ListBoxOption, "1024 × 1024");
-
     assert_eq!(resolution(&harness), (ResolutionMode::Custom, 1024, 0));
 
-    click_below(&mut harness, Role::ComboBox, "1024 × 1024");
-    click(&mut harness, Role::ListBoxOption, "×4  ·  1024");
-
-    assert_eq!(resolution(&harness), (ResolutionMode::Auto, 1024, 2), "1024 is the texture set's ×4");
+    click_below(&mut harness, Role::ComboBox, "Custom");
+    click(&mut harness, Role::ListBoxOption, "Auto");
+    let base = TEXTURE_RESOLUTION;
+    let scaled = base * 4;
+    click_below(&mut harness, Role::ComboBox, &format!("Same as context · {base} × {base}"));
+    click(&mut harness, Role::ListBoxOption, &format!("×4 · {scaled} × {scaled}"));
+    assert_eq!(resolution(&harness), (ResolutionMode::Auto, 1024, 2), "the relative factor stays separate from the custom size");
 
     // The slot's × puts the mask fill back to white
     click(&mut harness, Role::Button, "Clear");
