@@ -779,9 +779,10 @@ mod tests {
             .max_by(|a, b| (a.2 - a.3).abs().total_cmp(&(b.2 - b.3).abs()))
             .unwrap();
         let worst = (cpu - gpu_mean).abs();
-        if let Some(means) = gpu.tracer.as_ref().and_then(|tracer| tracer.diagnostic_material_ball_block(&gpu.h.device, &gpu.h.queue)) {
-            let _ = writeln!(std::io::stderr().lock(), "material-ball ACC block=(4,2) hit={:?} albedo={:?} env={:?}", means[0], means[1], means[2]);
-        }
+        let cpu_block = block(&c, 4, 2);
+        let gpu_block = block(&g, 4, 2);
+        let accum = gpu.tracer.as_ref().and_then(|tracer| tracer.diagnostic_material_ball_block(&gpu.h.device, &gpu.h.queue));
+        let _ = writeln!(std::io::stderr().lock(), "material-ball ACC block=(4,2) cpu={cpu_block} gpu={gpu_block} hit_albedo_env={accum:?}");
 
         let info = gpu.h.device.adapter_info();
         let _ = writeln!(
