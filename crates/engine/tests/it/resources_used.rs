@@ -110,3 +110,35 @@ fn red_in_the_view(session: &mut Session) -> bool {
     let [red, green, _] = session.caches[0].composite.value(Channel::BaseColor, RESOLUTION / 2, RESOLUTION / 2);
     red > 0.85 && green < 0.15
 }
+
+#[test]
+fn smart_material_import_renames_colliding_resources_and_undoes_together() {
+    let mut source = session();
+    let name = source.import_resource_bytes("id.png", white_png()).unwrap();
+    let layer = layer_reading(&mut source, &name, &name);
+    let bytes = source.smart_material_bytes(layer, "Selection").unwrap();
+
+    let mut destination = session();
+    let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]));
+    let mut black = Vec::new();
+    image.write_to(&mut std::io::Cursor::new(&mut black), image::ImageFormat::Png).unwrap();
+    let existing = destination.import_resource_bytes("id.png", black.clone()).unwrap();
+    let before = destination.doc.clone();
+    let copied = destination.add_smart_material_bytes(&bytes).unwrap();
+    let copied_layer = destination.doc.project.layer(copied).unwrap();
+    let imported = copied_layer
+        .mask
+        .as_ref()
+        .unwrap()
+        .effects
+        .iter()
+        .find_map(|effect| if let EffectKind::ColorSelection(selection) = &effect.kind { selection.id_map.clone() } else { None })
+        .unwrap();
+    assert!(copied_layer.content_effects.iter().any(|effect| { effect.inputs.values().flat_map(|source| source.images()).any(|image| image == imported) }));
+    assert_ne!(imported, existing);
+    assert_eq!(destination.doc.resources[&existing].as_ref(), &black);
+    assert_eq!(destination.doc.resources[&imported].as_ref(), &white_png());
+    execute(&mut destination, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(destination.doc.resources, before.resources);
+    assert!(!destination.doc.project.layers.contains_key(&copied));
+}

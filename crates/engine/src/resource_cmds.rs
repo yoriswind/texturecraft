@@ -405,7 +405,7 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Points every layer, effect, stored path and the environment that read image resource `from` at `to`
-fn rename_references(project: &mut texturecraft_core::Project, from: &str, to: &str) {
+pub(crate) fn rename_references(project: &mut texturecraft_core::Project, from: &str, to: &str) {
     for layer in project.layers.values_mut() {
         let fill_images: Vec<&mut String> = match &mut layer.kind {
             LayerKind::Fill(fill) => fill.images_mut().collect(),

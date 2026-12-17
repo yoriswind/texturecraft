@@ -153,7 +153,7 @@ impl Session {
             .ok_or_else(|| EngineError::Other("the smart material file has no layer".into()))?;
 
         let resources: BTreeMap<String, Arc<Vec<u8>>> = project_file.resources.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
-        let source = Document {
+        let mut source = Document {
             bake_meshes: Default::default(),
             bake_paint: BTreeMap::new(),
             project: project_file.project,
@@ -165,8 +165,23 @@ impl Session {
         };
 
         let id = self.edit("Add smart material", |s| {
+            // Reserve every incoming name while allocating replacements so a rename cannot
+            // shadow another incoming resource or cascade through a later reference rewrite.
+            let mut staged = BTreeMap::new();
             for (name, bytes) in &source.resources {
-                s.doc.resources.entry(name.clone()).or_insert_with(|| Arc::clone(bytes));
+                let target = match s.doc.resources.get(name) {
+                    Some(existing) if existing != bytes => crate::resource_cmds::unique_resource_name(name.clone(), |candidate| {
+                        s.doc.resources.contains_key(candidate) || source.resources.contains_key(candidate) || staged.contains_key(candidate)
+                    }),
+                    _ => name.clone(),
+                };
+                if target != *name {
+                    crate::resource_cmds::rename_references(&mut source.project, name, &target);
+                }
+                staged.insert(target, Arc::clone(bytes));
+            }
+            for (name, bytes) in staged {
+                s.doc.resources.entry(name).or_insert(bytes);
             }
 
             let ts = s.ts();
