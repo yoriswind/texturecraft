@@ -440,10 +440,19 @@ impl GpuTracer {
             return Err("GPU path tracing needs compute shaders (WebGPU, Vulkan, Metal or DirectX 12)".into());
         }
 
-        scoped(device, "GPU path tracing: pipelines", || Self::create(device))
+        scoped(device, "GPU path tracing: pipelines", || Self::create(device, false))
     }
 
-    fn create(device: &wgpu::Device) -> GpuTracer {
+    /// Explicit diagnostic pipeline for the Ground-disabled material-ball fixture only.
+    #[cfg(feature = "test-support")]
+    pub fn new_ground_disabled_diagnostic(device: &wgpu::Device) -> Result<GpuTracer, String> {
+        if !Self::supported(device) {
+            return Err("GPU path tracing is unsupported".into());
+        }
+        scoped(device, "Ground-disabled diagnostic pipeline", || Self::create(device, true))
+    }
+
+    fn create(device: &wgpu::Device, omit_ground: bool) -> GpuTracer {
         let uniform = |binding, dynamic| {
             entry(binding, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: dynamic, min_binding_size: None })
         };
@@ -467,11 +476,23 @@ impl GpuTracer {
         let module =
             |label, src: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) });
         let set_capacity = uniform_set_capacity(&device.limits());
-        let trace_source = format!(
-            "const SET_ENTRIES: u32 = {set_capacity}u;\n{}\n{}",
-            include_str!("shaders/rays.wgsl"),
-            concat!(include_str!("shaders/coverage.wgsl"), include_str!("shaders/trace.wgsl"))
-        );
+        let trace_body = concat!(include_str!("shaders/coverage.wgsl"), include_str!("shaders/trace.wgsl"));
+        #[cfg(feature = "test-support")]
+        let trace_body = if omit_ground {
+            // Partition at unique top-level declarations and the trace_main ground block.
+            let (prefix, rest) = trace_body.split_once("struct GroundSample {").expect("GroundSample declaration");
+            let (_, main) = rest.split_once("@compute @workgroup_size(8, 8)\nfn trace_main(").expect("trace_main declaration");
+            let (main_prefix, rest) = main.split_once("        var shadow = 0.0;").expect("shadow initialization");
+            let (_, main_suffix) = rest.split_once("        if (s.hit) {").expect("sample accumulation");
+            std::borrow::Cow::Owned(format!(
+                "{prefix}@compute @workgroup_size(8, 8)\nfn trace_main({main_prefix}        let shadow = 0.0;\n        if (s.hit) {{{main_suffix}"
+            ))
+        } else {
+            std::borrow::Cow::Borrowed(trace_body)
+        };
+        #[cfg(not(feature = "test-support"))]
+        let _ = omit_ground;
+        let trace_source = format!("const SET_ENTRIES: u32 = {set_capacity}u;\n{}\n{}", include_str!("shaders/rays.wgsl"), trace_body);
         let trace_module = module("tc_trace", &trace_source);
         let post_module = module("tc_trace_post", include_str!("shaders/trace_post.wgsl"));
 
@@ -505,7 +526,7 @@ impl GpuTracer {
             })
         };
         GpuTracer {
-            trace_pipe: pipe(&trace_bgl, &trace_module, "trace_main", Some(set_capacity)),
+            trace_pipe: pipe(&trace_bgl, &trace_module, "trace_main", Some(if omit_ground { set_capacity | (1 << 31) } else { set_capacity })),
             init_pipe: pipe(&post_bgl, &post_module, "denoise_init", None),
             step_pipe: pipe(&post_bgl, &post_module, "denoise_step", None),
             resolve_pipe: pipe(&post_bgl, &post_module, "resolve", None),
