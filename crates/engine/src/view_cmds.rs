@@ -453,14 +453,12 @@ fn display(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
 
-    let saved_settings_changed = shader_fields(settings) != shader_before;
+    let saved_settings_changed = shader_fields(settings) != shader_before || parallax_before != (settings.parallax_strength, settings.parallax_samples);
 
     // The field of view applies to the view only when set (a saved camera keeps its own)
     if f32p(p, "fov").is_some() {
         s.camera.fov = s.doc.project.display.fov;
     }
-
-    let saved_settings_changed = saved_settings_changed || parallax_before != (settings.parallax_strength, settings.parallax_samples);
     relight_environment(s, &environment_before, rotation_before_degrees);
     if saved_settings_changed {
         s.mark_modified();
@@ -739,7 +737,8 @@ mod tests {
     #[test]
     fn parallax_controls_validate_and_round_trip() {
         let mut s = sphere_session();
-        execute(&mut s, "display.set", &json!({"parallax": true, "parallaxStrength": 2.5, "parallaxSamples": 32})).unwrap();
+        execute(&mut s, "display.set", &json!({"parallax": true, "parallaxStrength": 2.5, "parallaxSamples": 32, "fov": 42.0})).unwrap();
+        assert_eq!(s.camera.fov, 42.0);
         let before = s.doc.project.display.clone();
         for input in [json!({"parallaxStrength": -1}), json!({"parallaxSamples": 0}), json!({"parallaxSamples": 65})] {
             assert!(execute(&mut s, "display.set", &input).is_err());
