@@ -92,7 +92,9 @@ fn view_widget(ui: &Ui, rect: Rect, id: egui::Id, sense: Sense) -> egui::Respons
 pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
     // A hidden native child cannot service its popups after a reset or mode change.
     if !app.ui.detached_canvases.any_detached() || app.ui.mode == crate::state::Mode::Rendering || !app.session.project_open {
-        app.clear_canvas_popups(egui::ViewportId::from_hash_of("detached-canvas"));
+        let window = egui::ViewportId::from_hash_of("detached-canvas");
+        app.clear_canvas_popups(window);
+        crate::move_on_model::end_in_window(app, ui.ctx(), window);
     }
 
     let mode = app.ui.mode;
@@ -279,16 +281,16 @@ fn show_detached_canvas(app: &mut TextureCraftApp, context: &egui::Context, aux:
     let mut endpoint = None;
     let mut focused = Vec::new();
     let native = context.try_show_viewport_immediate(window, builder, |ui, class| {
-        if class != egui::ViewportClass::Immediate || ui.input(|input| input.viewport().close_requested()) {
-            closed = true;
-            if canvas == Canvas::TwoD && app.ui.detached_canvases.child_stroke() {
-                let id = ui.scope_id().with("paint_2d_stroke_end");
-                endpoint = ui.data_mut(|data| {
-                    let endpoint = data.get_temp(id);
-                    data.remove::<crate::uv_paint_point::UvPaintPoint>(id);
-                    endpoint
-                });
-            }
+        closed = class != egui::ViewportClass::Immediate || ui.input(|input| input.viewport().close_requested());
+        if (closed || root_blocked) && canvas == Canvas::TwoD && app.ui.detached_canvases.child_stroke() {
+            let id = ui.scope_id().with("paint_2d_stroke_end");
+            endpoint = ui.data_mut(|data| {
+                let endpoint = data.get_temp(id);
+                data.remove::<crate::uv_paint_point::UvPaintPoint>(id);
+                endpoint
+            });
+        }
+        if closed {
             return;
         }
         let bounds = ui.input(|input| {
@@ -297,20 +299,32 @@ fn show_detached_canvas(app: &mut TextureCraftApp, context: &egui::Context, aux:
             CanvasBounds { position: viewport.outer_rect.map(|outer| [outer.min.x, outer.min.y]), size: [size.x, size.y] }
         });
         app.ui.detached_canvases.remember_bounds(canvas, bounds);
-        if root_blocked {
-            ui.label(crate::i18n::tr("Close the dialog in the main window to continue."));
-            return;
-        }
         let rect = ui.available_rect_before_wrap();
         let mut sync = PendingSync::default();
+        if canvas == Canvas::TwoD {
+            sync.uv_size = Some(frame_size_in_pixels(ui, rect));
+        }
+        if root_blocked {
+            let frame = match canvas {
+                Canvas::ThreeD => scene_frame(app, ui, rect),
+                Canvas::TwoD => uv_frame(app, ui, rect, app.session.ts()),
+            };
+            add_callback(app, ui, rect, frame, &mut sync);
+            sync.finish(app, ui, aux);
+            ui.painter_at(rect).text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                tr("Close the dialog in the main window to continue."),
+                egui::TextStyle::Body.resolve(ui.style()),
+                ui.visuals().text_color(),
+            );
+            return;
+        }
         let active_before = app.session.stroke_active();
         path_keys(app, ui);
         match canvas {
             Canvas::ThreeD => view_3d(app, ui, rect, &mut sync),
-            Canvas::TwoD => {
-                sync.uv_size = Some(frame_size_in_pixels(ui, rect));
-                view_2d(app, ui, rect, &mut sync);
-            }
+            Canvas::TwoD => view_2d(app, ui, rect, &mut sync),
         }
         crate::properties_popup::show(app, ui.ctx());
         crate::layer_pick_list::show(app, ui.ctx());
@@ -335,8 +349,9 @@ fn show_detached_canvas(app: &mut TextureCraftApp, context: &egui::Context, aux:
             ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
         }
     });
-    if native.is_none() || closed {
-        // Closing a window during a stroke must finish the shared paint transaction.
+    let gone = native.is_none() || closed;
+    if gone || root_blocked {
+        // Finish any shared paint transaction owned by the child before giving up its input.
         if app.ui.detached_canvases.child_stroke()
             && app.session.stroke_active()
             && let Err(error) =
@@ -344,6 +359,10 @@ fn show_detached_canvas(app: &mut TextureCraftApp, context: &egui::Context, aux:
         {
             app.toast(error.to_string(), true);
         }
+        app.ui.detached_canvases.update_child_stroke(true, false);
+        crate::move_on_model::end_in_window(app, context, window);
+    }
+    if gone {
         app.clear_canvas_popups(window);
         app.ui.detached_canvases.set_detached(canvas, false);
         context.request_repaint();
@@ -766,6 +785,30 @@ pub(crate) fn visible_uv_bounds(frame_size: [u32; 2], atlas: (u32, u32), zoom: f
     let view = crate::uv_view_map::UvViewMap { rect, scale: texturecraft_render::uv_view_scale(size.x / size.y, zoom, atlas), pan, rotation };
     let corners = [rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom()].map(|p| view.to_uv(p));
     corners.into_iter().fold([corners[0]; 2], |[lo, hi], uv| [lo.min(uv), hi.max(uv)])
+}
+
+fn scene_frame(app: &TextureCraftApp, ui: &Ui, rect: Rect) -> Frame {
+    Frame {
+        view_id: VIEW_3D,
+        size: frame_size_in_pixels(ui, rect),
+        kind: ViewKind::Scene,
+        camera: app.session.camera,
+        shade: shade_for_view(app, None),
+        visible: app.session.doc.project.texture_sets.iter().map(|texture_set| texture_set.visible).collect(),
+        overlay: crate::symmetry::scene_overlay(app, ui, rect),
+    }
+}
+
+fn uv_frame(app: &TextureCraftApp, ui: &Ui, rect: Rect, ts: usize) -> Frame {
+    Frame {
+        view_id: VIEW_2D,
+        size: frame_size_in_pixels(ui, rect),
+        kind: ViewKind::Uv { ts, zoom: app.ui.uv_zoom, pan: app.ui.uv_pan, rotation: app.ui.uv_rotation },
+        camera: app.session.camera,
+        shade: shade_2d(app),
+        visible: app.session.doc.project.texture_sets.iter().map(|texture_set| texture_set.visible).collect(),
+        overlay: Vec::new(),
+    }
 }
 
 /// A view's render size in pixels, rounded as egui rounds the rect it draws the frame into, so the frame is never stretched
@@ -1462,15 +1505,9 @@ fn view_3d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
         .hovered_texture_set
         .filter(|&(project_id, _)| project_id == app.session.project_id && !app.ui.hide_ui && !crate::docking::input_blocked(app, ui.ctx()))
         .map(|(_, texture_set)| set_highlight(ui, texture_set));
-    let frame = Frame {
-        view_id: crate::viewport::VIEW_3D,
-        size: frame_size_in_pixels(ui, rect),
-        kind: ViewKind::Scene,
-        camera: app.session.camera,
-        shade: Shade { highlight: drop_highlight(app, ui, &response), set_hover, ..shade_for_view(app, None) },
-        visible: app.session.doc.project.texture_sets.iter().map(|texture_set| texture_set.visible).collect(),
-        overlay: crate::symmetry::scene_overlay(app, ui, rect),
-    };
+    let mut frame = scene_frame(app, ui, rect);
+    frame.shade.highlight = drop_highlight(app, ui, &response);
+    frame.shade.set_hover = set_hover;
     add_callback(app, ui, rect, frame, sync);
     polygon_fill_box_overlay(ui, rect, fill_box);
 
@@ -2764,15 +2801,7 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
         app.ui.uv_rotation = 0.0;
     }
 
-    let frame = Frame {
-        view_id: VIEW_2D,
-        size: frame_size_in_pixels(ui, rect),
-        kind: ViewKind::Uv { ts: texture_set_index, zoom: app.ui.uv_zoom, pan: app.ui.uv_pan, rotation: app.ui.uv_rotation },
-        camera: app.session.camera,
-        shade: shade_2d(app),
-        visible: app.session.doc.project.texture_sets.iter().map(|texture_set| texture_set.visible).collect(),
-        overlay: Vec::new(),
-    };
+    let frame = uv_frame(app, ui, rect, texture_set_index);
     add_callback(app, ui, rect, frame, sync);
     if let Some(bounds) = fill_box {
         let accent = tokens.viewport_accent;

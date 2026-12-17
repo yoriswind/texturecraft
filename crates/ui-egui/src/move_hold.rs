@@ -1,6 +1,6 @@
 //! A Move on model hold under way, kept in egui's memory between frames
 
-use egui::Pos2;
+use egui::{Pos2, ViewportId};
 
 use crate::move_on_model::MoveOnModel;
 
@@ -8,6 +8,7 @@ use crate::move_on_model::MoveOnModel;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MoveHold {
     pub target: MoveOnModel,
+    pub window: ViewportId,
     pub last: Pos2,
     pub edited_revision: Option<u64>,
     /// The pass that last applied it: a sheet drawn twice in one frame moves the projection once

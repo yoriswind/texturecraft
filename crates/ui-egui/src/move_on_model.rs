@@ -78,7 +78,8 @@ const SCALE_PER_WHEEL_POINT: f32 = 0.0015;
 
 /// Move on model on `target`'s preview square: while it is held down it moves the projection
 pub(crate) fn pad(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, square: Rect, target: MoveOnModel) {
-    let held = app.moving_on_model == Some(target);
+    let window = sheet.ui.ctx().viewport_id();
+    let held = sheet.ui.ctx().data(|data| data.get_temp::<MoveHold>(hold_id())).is_some_and(|held| held.target == target && held.window == window);
     let mut response = sheet.hold_pad(square, ic::HAND, tr("Move on model"), held);
     if !held {
         response = sheet.tip_beside(response, tr("Hold and drag to slide the projection; Shift or the right button turns it, the wheel scales it"));
@@ -90,9 +91,8 @@ pub(crate) fn pad(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, squa
 /// Whether a Move on model hold is under way, or let go this frame (that release is no click in the view); the 3D view then keeps its camera, brush and gizmos still. Ends a hold whose window lost the focus
 pub(crate) fn holding(app: &mut TextureCraftApp, ctx: &egui::Context) -> bool {
     let held = app.moving_on_model.is_some();
-    // The pad lives in the root panel. A child canvas cannot release its hold.
-    if held && ctx.viewport_id() == egui::ViewportId::ROOT && !still_pressed(ctx) {
-        end(app, ctx);
+    if held && !still_pressed(ctx) {
+        end_in_window(app, ctx, ctx.viewport_id());
     }
     held
 }
@@ -101,15 +101,18 @@ pub(crate) fn holding(app: &mut TextureCraftApp, ctx: &egui::Context) -> bool {
 pub(crate) fn end_when_gone(app: &mut TextureCraftApp, ctx: &egui::Context) {
     let Some(target) = app.moving_on_model else { return };
 
-    if target.projection_editor(app).is_none() || pad_gone(ctx) {
+    let held = ctx.data(|data| data.get_temp::<MoveHold>(hold_id()));
+    let pad_gone = held.is_none_or(|held| held.pass.saturating_add(1) < ctx.cumulative_pass_nr_for(held.window));
+    if target.projection_editor(app).is_none() || pad_gone {
         end(app, ctx);
     }
 }
 
-/// Whether the held pad was not drawn last pass nor this one (its layer was deselected, its panel hidden)
-fn pad_gone(ctx: &egui::Context) -> bool {
-    let last_drawn = ctx.data(|data| data.get_temp::<MoveHold>(hold_id())).map(|held| held.pass);
-    last_drawn.is_none_or(|pass| pass.saturating_add(1) < ctx.cumulative_pass_nr())
+/// End the hold when its own window closes, loses focus or becomes modal-blocked.
+pub(crate) fn end_in_window(app: &mut TextureCraftApp, ctx: &egui::Context, window: egui::ViewportId) {
+    if ctx.data(|data| data.get_temp::<MoveHold>(hold_id())).is_some_and(|held| held.window == window) {
+        end(app, ctx);
+    }
 }
 
 /// Whether the left button still holds: a window that lost the focus gets no release, so the hold ends there as on one
@@ -128,8 +131,13 @@ fn hold(app: &mut TextureCraftApp, ctx: &egui::Context, pad: &egui::Response, ta
     let primary = still_pressed(ctx);
     let (pressed, turn, pointer) =
         ctx.input(|input| (input.pointer.primary_pressed(), input.modifiers.shift || input.pointer.secondary_down(), input.pointer.latest_pos()));
+    let window = ctx.viewport_id();
     let pass = ctx.cumulative_pass_nr();
-    let mut held = ctx.data(|data| data.get_temp::<MoveHold>(hold_id())).filter(|held| held.target == target);
+    let previous = ctx.data(|data| data.get_temp::<MoveHold>(hold_id()));
+    if previous.is_some_and(|held| held.window != window) {
+        return;
+    }
+    let mut held = previous.filter(|held| held.target == target);
 
     // Only a fresh press starts it: after a focus loss egui still has the left button down
     if held.is_none()
@@ -138,7 +146,7 @@ fn hold(app: &mut TextureCraftApp, ctx: &egui::Context, pad: &egui::Response, ta
         && pad.is_pointer_button_down_on()
         && let Some(at) = pointer
     {
-        held = Some(MoveHold { target, last: at, edited_revision: None, pass: pass.wrapping_sub(1) });
+        held = Some(MoveHold { target, window, last: at, edited_revision: None, pass: pass.wrapping_sub(1) });
     }
 
     let Some(mut held) = held.filter(|_| primary && target.projection_editor(app).is_some()) else {
@@ -316,6 +324,27 @@ mod tests {
     fn let_go(harness: &mut Harness, pointer: &mut SystemPointer) {
         pointer.button(harness, PointerButton::Primary, false, Modifiers::NONE);
         pointer.frame(harness);
+    }
+
+    #[test]
+    fn only_the_owning_viewport_can_release_a_move_hold() {
+        let (mut harness, layer) = fill_app("triplanar");
+        let target = MoveOnModel::layer(layer);
+        let child = egui::ViewportId::from_hash_of("move hold child");
+        let root = egui::ViewportId::ROOT;
+        let ctx = egui::Context::default();
+        harness.state_mut().moving_on_model = Some(target);
+        ctx.data_mut(|data| {
+            data.insert_temp(hold_id(), MoveHold { target, window: child, last: Pos2::ZERO, edited_revision: None, pass: 0 });
+        });
+        for (window, after) in [(root, Some(target)), (child, None)] {
+            let mut input = egui::RawInput { viewport_id: window, ..Default::default() };
+            input.viewports.insert(child, egui::ViewportInfo { parent: Some(root), ..Default::default() });
+            let _ = ctx.run_ui(input, |ui| {
+                assert!(holding(harness.state_mut(), ui.ctx()));
+            });
+            assert_eq!(harness.state().moving_on_model, after);
+        }
     }
 
     /// Holding the pad and dragging carries the projector with the mouse, the pointer hidden and kept on the pad; letting go ends it there

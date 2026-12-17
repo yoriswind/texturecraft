@@ -58,6 +58,20 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
         return;
     }
 
+    let child_escape = ctx.viewport_id() != egui::ViewportId::ROOT
+        && matches!(app.properties_popup, Some(PropertiesPopup::Open { .. }))
+        && !(app.layer_pick_list.is_some() && app.layer_popup_owner == app.properties_popup_owner)
+        && !HeldDialogs::blocks_background_popup(ctx)
+        && !egui::Popup::is_any_open(ctx)
+        && crate::color_picker::open_window(ctx).is_none()
+        && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    // Escape cancels an active eyedropper first.
+    if child_escape && app.picking_color.take().is_none() {
+        app.properties_popup = None;
+        app.properties_popup_owner = None;
+        return;
+    }
+
     let (any_down, pressed_at) = ctx.input(|input| (input.pointer.any_down(), input.pointer.press_origin().filter(|_| input.pointer.any_pressed())));
 
     match app.properties_popup {
@@ -107,4 +121,34 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
             });
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_closes_the_properties_popup_only_in_its_own_window() {
+        let (mut harness, _) = crate::frame_gizmo::tests::fill_app("triplanar");
+        let root = egui::ViewportId::ROOT;
+        let child = egui::ViewportId::from_hash_of("properties child");
+        let ctx = egui::Context::default();
+        let popup = PropertiesPopup::Open { at: Pos2::ZERO, bounds: Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 400.0)) };
+        harness.state_mut().properties_popup = Some(popup);
+        harness.state_mut().properties_popup_owner = Some(child);
+
+        for (window, after) in [(root, Some(popup)), (child, None)] {
+            let key = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+            let mut input = egui::RawInput { viewport_id: window, events: vec![key], ..Default::default() };
+            input.viewports.insert(child, egui::ViewportInfo { parent: Some(root), ..Default::default() });
+            let _ = ctx.run_ui(input, |ui| {
+                if window == root {
+                    crate::menus::shortcuts(harness.state_mut(), ui.ctx());
+                }
+                show(harness.state_mut(), ui.ctx());
+            });
+            assert_eq!(harness.state().properties_popup, after);
+        }
+        assert_eq!(harness.state().properties_popup_owner, None);
+    }
 }

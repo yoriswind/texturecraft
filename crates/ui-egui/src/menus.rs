@@ -714,8 +714,12 @@ pub fn shortcuts(app: &mut TextureCraftApp, ctx: &egui::Context) {
             cancel_point_pick = true;
         } else if !escape_is_free {
             // The picker window handles the key
-        } else if app.properties_popup.is_some() && input.consume_key(Modifiers::NONE, Key::Escape) {
+        } else if app.properties_popup.is_some()
+            && app.properties_popup_owner.unwrap_or(egui::ViewportId::ROOT) == egui::ViewportId::ROOT
+            && input.consume_key(Modifiers::NONE, Key::Escape)
+        {
             app.properties_popup = None;
+            app.properties_popup_owner = None;
         } else if crate::rail_popup::is_visible(app) && input.consume_key(Modifiers::NONE, Key::Escape) {
             app.ui.rail_panel = None;
         } else if app.picking_id_color.is_some() && input.consume_key(Modifiers::NONE, Key::Escape) {
