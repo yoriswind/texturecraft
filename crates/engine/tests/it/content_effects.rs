@@ -88,7 +88,7 @@ fn authored_folder_uses_normal_cpu_evaluation_but_refuses_the_current_archive() 
 }
 
 #[test]
-fn nested_folder_content_accepts_pointwise_effects_and_rolls_back_a_spatial_edit() {
+fn nested_folder_content_accepts_blur_and_rolls_back_an_unsupported_filter() {
     let mut s = session();
     let outer = LayerId(id(execute(&mut s, "layer.add.group", &Value::Null).unwrap(), "layer"));
     let inner = LayerId(id(execute(&mut s, "layer.add.group", &Value::Null).unwrap(), "layer"));
@@ -100,13 +100,18 @@ fn nested_folder_content_accepts_pointwise_effects_and_rolls_back_a_spatial_edit
     assert_eq!(s.target, StackTarget::Effect(effect));
     assert!(close(center(&mut s, Channel::Roughness), [0.8; 3]));
 
+    let blur = json!({"layer": inner.0, "target": "content", "filter": "blur", "radius": 2.0});
+    let blur_id = LayerId(id(execute(&mut s, "effect.add.filter", &blur).unwrap(), "effect"));
+    assert_eq!(s.target, StackTarget::Effect(blur_id));
+    assert!(close(center(&mut s, Channel::Roughness), [0.8; 3]));
+
     let history = s.history_labels();
     let selected = s.selected_layer();
-    let blur = json!({"layer": inner.0, "target": "content", "filter": "blur", "radius": 2.0});
-    let error = execute(&mut s, "effect.add.filter", &blur).unwrap_err();
-    assert!(error.to_string().contains("nested folder content effects must be non-spatial"));
-    assert_eq!(s.doc.project.layer(inner).unwrap().content_effects.len(), 1);
-    assert_eq!(s.target, StackTarget::Effect(effect));
+    let sharpen = json!({"layer": inner.0, "target": "content", "filter": "sharpen"});
+    let error = execute(&mut s, "effect.add.filter", &sharpen).unwrap_err();
+    assert!(error.to_string().contains("unsupported folder effect"));
+    assert_eq!(s.doc.project.layer(inner).unwrap().content_effects.len(), 2);
+    assert_eq!(s.target, StackTarget::Effect(blur_id));
     assert_eq!(s.selected_layer(), selected);
     assert_eq!(s.history_labels(), history);
     assert!(close(center(&mut s, Channel::Roughness), [0.8; 3]));

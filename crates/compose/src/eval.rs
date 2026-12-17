@@ -641,6 +641,12 @@ pub fn painted_tile_margin(project: &Project, ts: usize, target: PaintTarget) ->
     let (PaintTarget::Layer(id) | PaintTarget::Mask(id)) = target;
     let owner = project.effect(id).map_or(id, |(owner, _)| owner);
     let mut max_reach = 0;
+    let effect_reach = |effects: &[Effect]| {
+        // A local halo cannot include the opposite edge read by a wrapping filter.
+        neighbourhood_filters(effects, resolution, None).try_fold(0u32, |total, (index, radius, op)| {
+            (!wraps(effects, index)).then(|| total.saturating_add(filter_reach(radius, op, width.max(height), width.max(height)).1))
+        })
+    };
 
     for layer in project.render_tree(&set.stack).iter().filter_map(|id| project.layers.get(id)) {
         // Anchors, Compare masks and material lighting can read the stack below
@@ -655,15 +661,20 @@ pub fn painted_tile_margin(project: &Project, ts: usize, target: PaintTarget) ->
                 PaintTarget::Mask(_) => layer.mask.as_ref().map_or(&[][..], |mask| mask.effects.as_slice()),
             };
 
-            // A local halo cannot include the opposite edge read by a wrapping filter
-            if neighbourhood_filters(effects, resolution, None).any(|(index, _, _)| wraps(effects, index)) {
-                return None;
-            }
-
-            max_reach = neighbourhood_filters(effects, resolution, None)
-                .map(|(_, radius, op)| filter_reach(radius, op, width.max(height), width.max(height)).1)
-                .fold(0u32, u32::saturating_add);
+            max_reach = effect_reach(effects)?;
         }
+    }
+
+    // A folder's own mask is applied after its effects. Only enclosing
+    // authored folders read the painted pixels as part of their spatial input.
+    let mut parent = project.locate(owner).filter(|(owner_ts, _, _)| *owner_ts == ts).and_then(|(_, parent, _)| parent);
+    for _ in 0..texturecraft_core::project::MAX_DEPTH {
+        let Some(id) = parent else { break };
+        let folder = project.layer(id).ok()?;
+        if folder.authored_folder_content {
+            max_reach = max_reach.saturating_add(effect_reach(&folder.content_effects)?);
+        }
+        parent = project.locate(id).and_then(|(_, parent, _)| parent);
     }
 
     Some(max_reach.div_ceil(TILE))
@@ -1561,21 +1572,44 @@ fn layer_mask(p: &Project, id: LayerId) -> Option<&Mask> {
     p.layers.get(&p.mask_owner(id))?.mask.as_ref()
 }
 
-/// Layers of `list` in drawing order (bottom → top, folder and instanced folder contents after
-/// their folder).
-fn draw_order(inp: &EvaluationInputs, list: &[LayerId], depth: usize, place: DrawPlacement, visible_only: bool, out: &mut Vec<(LayerId, DrawPlacement)>) {
+#[derive(Clone, Copy)]
+enum DrawOrder {
+    All,
+    VisibleSubtrees,
+    Fields,
+}
+
+/// Spatial folder content samples its children. Its supported masks contain no spatial stages.
+fn authored_spatial_effects<'a>(inp: &EvaluationInputs<'a>, id: LayerId) -> Option<&'a [Effect]> {
+    let layer = inp.project.content_layer(id)?;
+    let effects = &layer.content_effects;
+    (inp.private_folders.contains(&id)
+        && layer.is_group()
+        && effects.iter().filter(|e| e.visible).all(|e| is_folder_content_effect(&e.kind))
+        && neighbourhood(effects, inp.gbuf.width).is_some())
+    .then_some(effects.as_slice())
+}
+
+/// Walk bottom to top. Schedule an authored folder field after its child fields.
+fn draw_order(inp: &EvaluationInputs, list: &[LayerId], depth: usize, place: DrawPlacement, order: DrawOrder, out: &mut Vec<(LayerId, DrawPlacement)>) {
     if depth > texturecraft_core::project::MAX_DEPTH {
         return;
     }
 
-    for id in list {
-        out.push((*id, place));
-        if visible_only && !inp.project.layers.get(id).is_some_and(|layer| layer.visible) {
+    for &id in list {
+        let after_children = matches!(order, DrawOrder::Fields) && authored_spatial_effects(inp, id).is_some();
+        if !after_children {
+            out.push((id, place));
+        }
+        if matches!(order, DrawOrder::VisibleSubtrees) && !inp.project.layers.get(&id).is_some_and(|layer| layer.visible) {
             continue;
         }
 
-        if let Some(layer) = inp.project.content_layer(*id).filter(|layer| !layer.children().is_empty()) {
-            draw_order(inp, layer.children(), depth + 1, place.children(inp, *id, layer), visible_only, out);
+        if let Some(layer) = inp.project.content_layer(id).filter(|layer| !layer.children().is_empty()) {
+            draw_order(inp, layer.children(), depth + 1, place.children(inp, id, layer), order, out);
+        }
+        if after_children {
+            out.push((id, place));
         }
     }
 }
@@ -2519,14 +2553,14 @@ fn fields_of(inp: &EvaluationInputs, channels: &[Channel], (list, around): (&[La
 
     let working_width = inp.gbuf.width;
     let mut order = Vec::new();
-    draw_order(inp, list, 0, around.into(), false, &mut order);
+    draw_order(inp, list, 0, around.into(), DrawOrder::Fields, &mut order);
     let ids: Vec<LayerId> = order.iter().map(|(id, _)| *id).collect();
     prepare_curvature_sizes(inp, &ids);
 
     let field_mask =
         |id, place: DrawPlacement| layer_mask(inp.project, id).filter(|mask| mask.enabled || (place.instance == 0 && inp.sampled_disabled_mask == Some(id)));
 
-    // Walk backwards to find the region each Compare needs below its position in the stack
+    // Walk backwards to find the region each stack reader needs from earlier fields.
     let mut below_margin = (0u32, false);
     let margins: Vec<_> = order
         .iter()
@@ -2543,7 +2577,17 @@ fn fields_of(inp: &EvaluationInputs, channels: &[Channel], (list, around): (&[La
                 }
             }
 
-            (mask_margin, below_margin)
+            let content_margin = below_margin;
+            if let Some(effects) = authored_spatial_effects(inp, id) {
+                // Child fields and the visible prefix used for child anchors are sampled at
+                // every halo texel. Carry the enclosing stages' reach back to both inputs.
+                for (index, radius, op) in neighbourhood_filters(effects, inp.tile_res(), None) {
+                    let reach = filter_extent(radius, op, inp).1;
+                    below_margin.0 = below_margin.0.saturating_add(reach.div_ceil(TILE));
+                    below_margin.1 |= wraps(effects, index);
+                }
+            }
+            (mask_margin, content_margin)
         })
         .collect();
 
@@ -2557,10 +2601,7 @@ fn fields_of(inp: &EvaluationInputs, channels: &[Channel], (list, around): (&[La
             insert_mask_field(inp, channels, &mut out, (id, place), mask, tiles, mask_margin);
         }
 
-        let private_blur = inp.private_folders.contains(&id)
-            && layer.is_group()
-            && layer.content_effects.iter().filter(|e| e.visible).all(|e| is_folder_content_effect(&e.kind));
-        if (!layer.is_group() || private_blur) && neighbourhood(&layer.content_effects, working_width).is_some() {
+        if authored_spatial_effects(inp, id).is_some() || (!layer.is_group() && neighbourhood(&layer.content_effects, working_width).is_some()) {
             for channel in field_channel_order(layer, channels).iter().filter(|channel| layer.channels.contains_key(channel)) {
                 let mut key = FieldKey::content(id, *channel, place.offset);
                 if place.instance != 0 {
@@ -2672,7 +2713,7 @@ fn prepare_generators(inp: &mut EvaluationInputs, requested_mask: Option<LayerId
     let Ok(set) = inp.project.texture_set(inp.ts) else { return };
     let requested_stop = requested_mask.map(|id| requested_mask_stop(inp, id));
     let mut order = Vec::new();
-    draw_order(inp, &set.stack, 0, ContentsOffset::NONE.into(), true, &mut order);
+    draw_order(inp, &set.stack, 0, ContentsOffset::NONE.into(), DrawOrder::VisibleSubtrees, &mut order);
 
     let mut anchors_below = HashMap::new();
     let mut first_readers = HashMap::new();
@@ -4481,7 +4522,7 @@ impl<'a, 'b> Texel<'a, 'b> {
     /// Publish child anchors using the ordinary, unmasked inner stack. The
     /// enclosing folder's mask and opacity are applied only when it is mixed.
     fn folder_anchors(&mut self, children: &[Node], mut visible: Acc) -> bool {
-        children.iter().any(|child| child.has_anchor) && self.eval(children, &mut visible)
+        (self.stop.is_some() || children.iter().any(|child| child.has_anchor)) && self.eval(children, &mut visible)
     }
 
     /// The child-composited prefix before any folder effects or folder mask.
@@ -4962,7 +5003,7 @@ pub fn is_folder_content_effect(kind: &EffectKind) -> bool {
     matches!(kind, EffectKind::Filter(Filter::Blur { .. })) || is_non_spatial_folder_effect(kind)
 }
 
-pub fn is_non_spatial_folder_effect(kind: &EffectKind) -> bool {
+fn is_non_spatial_folder_effect(kind: &EffectKind) -> bool {
     matches!(
         kind,
         EffectKind::Anchor
@@ -4993,8 +5034,7 @@ pub fn validate_authored_folder_contents(project: &Project) -> Result<(), &'stat
     Ok(())
 }
 
-/// Folder content requires owned draws. Nested effects currently use the pointwise path;
-/// spatial fields are built at the top-level folder.
+/// Folder content requires owned draws and a supported effect stack.
 fn validate_folder_content_scope(project: &Project, ts: usize, folder: LayerId) -> Result<(), &'static str> {
     fn check(project: &Project, id: LayerId, root: bool, depth: usize) -> Result<(), &'static str> {
         if depth > texturecraft_core::project::MAX_DEPTH {
@@ -5014,7 +5054,7 @@ fn validate_folder_content_scope(project: &Project, ts: usize, folder: LayerId) 
         {
             return Err("unsupported folder mask");
         }
-        if root {
+        if root || (layer.is_group() && layer.authored_folder_content) {
             if !layer.is_group() || layer.content_effects.iter().filter(|e| e.visible).any(|e| !is_folder_content_effect(&e.kind)) {
                 return Err("unsupported folder effect");
             }
@@ -5073,9 +5113,6 @@ fn validate_folder_content_scope(project: &Project, ts: usize, folder: LayerId) 
     let set = project.texture_sets.get(ts).ok_or("missing texture set")?;
     let layer = project.layers.get(&folder).ok_or("missing folder")?;
     let (_, parent, _) = project.locate(folder).filter(|(owner, _, _)| *owner == ts).ok_or("missing folder placement")?;
-    if parent.is_some() && layer.content_effects.iter().filter(|e| e.visible).any(|e| !is_non_spatial_folder_effect(&e.kind)) {
-        return Err("nested folder content effects must be non-spatial");
-    }
     let mut lineage = std::collections::BTreeSet::from([folder]);
     let mut ancestor = parent;
     while let Some(id) = ancestor {
@@ -5330,7 +5367,7 @@ fn uses_environment(project: &Project, stack: &[LayerId], depth: usize) -> bool 
 fn has_neighbourhood(inp: &EvaluationInputs, stack: &[LayerId]) -> bool {
     let working_width = inp.gbuf.width;
     let mut order = Vec::new();
-    draw_order(inp, stack, 0, DrawPlacement::default(), false, &mut order);
+    draw_order(inp, stack, 0, DrawPlacement::default(), DrawOrder::All, &mut order);
     order.into_iter().any(|(id, _)| {
         let masked = layer_mask(inp.project, id).is_some_and(|mask| mask.enabled && neighbourhood(&mask.effects, working_width).is_some());
         masked || inp.project.content_layer(id).is_some_and(|layer| !layer.is_group() && neighbourhood(&layer.content_effects, working_width).is_some())
@@ -8101,6 +8138,98 @@ soft {soft:?}"
 
         f.project.move_layer(inner, 1).unwrap();
         assert_eq!(validate_authored_folder_contents(&f.project), Err("unsupported child anchor source"));
+    }
+
+    #[test]
+    fn nested_blur_supplies_its_parent_field_across_tiles_with_its_own_mask() {
+        let mut f = fixture();
+        f.gbuf = UvGBuffer::new(&f.mesh, 0, 256, 256);
+        f.project.texture_sets[0].resolution = 256;
+        fill_layer(&mut f.project, [0.1; 3], 0.2);
+
+        let channels = [Channel::Roughness];
+        let outer = f.project.alloc_id();
+        let inner = f.project.alloc_id();
+        let blur = Filter::Blur { radius: 176.0, wrap: false };
+        for (id, parent) in [(outer, None), (inner, Some(outer))] {
+            let mut folder = Layer::new(id, "Folder", LayerKind::folder(), &channels);
+            folder.authored_folder_content = true;
+            folder.content_effects.push(Effect::new(f.project.alloc_id(), EffectKind::Filter(blur.clone())));
+            f.project.insert_layer(0, folder, parent, parent.is_some()).unwrap();
+        }
+        let mask = half_mask(&mut f.project);
+        f.project.layer_mut(inner).unwrap().mask = Some(mask);
+        let paint = f.project.alloc_id();
+        f.project.insert_layer(0, Layer::new(paint, "Paint", LayerKind::Paint, &channels), Some(inner), true).unwrap();
+        let pixels = f.pixels.layer_mut(paint, Channel::Roughness, (256, 256));
+        for y in 8..48 {
+            for x in TILE + 20..TILE + 56 {
+                pixels.set(x, y, &[to_u16(0.95), u16::MAX]);
+            }
+        }
+
+        let render = |f: &Fixture| {
+            validate_authored_folder_contents(&f.project).unwrap();
+            let images = ImageStore::default();
+            let mut out = Composite::new(&channels, 256);
+            composite_tiles(&inputs(f, &images, None), &mut out, &[(0, 0)]);
+            out
+        };
+        let nested = render(&f);
+        assert_eq!(painted_tile_margin(&f.project, 0, PaintTarget::Layer(paint)), Some(3));
+
+        let folder = f.project.layer_mut(inner).unwrap();
+        folder.mask = None;
+        folder.authored_folder_content = false;
+        let first = folder.content_effects.pop().unwrap();
+        f.project.layer_mut(outer).unwrap().content_effects.insert(0, first);
+        let flat = render(&f);
+
+        let mut reached = false;
+        for x in 0..TILE {
+            let reference = flat.value(Channel::Roughness, x, 24)[0];
+            let actual = nested.value(Channel::Roughness, x, 24)[0];
+            let expected = 0.2 + (reference - 0.2) * 0.5;
+            assert!((actual - expected).abs() < 0.002, "x={x}: nested {actual}, expected {expected} from both blur stages");
+            reached |= reference > 0.22;
+        }
+        assert!(reached, "the unrequested neighbor tile must contribute");
+    }
+
+    #[test]
+    fn nested_blur_uses_the_visible_backdrop_when_its_children_read_an_anchor() {
+        let mut f = fixture();
+        fill_layer(&mut f.project, [0.1; 3], 0.4);
+
+        let channels = [Channel::Roughness];
+        let outer = f.project.alloc_id();
+        let inner = f.project.alloc_id();
+        for (id, parent, filter) in [(outer, None, Filter::InvertOff), (inner, Some(outer), Filter::Blur { radius: 32.0, wrap: false })] {
+            let mut folder = Layer::new(id, "Folder", LayerKind::folder(), &channels);
+            folder.authored_folder_content = true;
+            folder.content_effects.push(Effect::new(f.project.alloc_id(), EffectKind::Filter(filter)));
+            f.project.insert_layer(0, folder, parent, parent.is_some()).unwrap();
+        }
+        let mask = half_mask(&mut f.project);
+        f.project.layer_mut(inner).unwrap().mask = Some(mask);
+
+        let child_anchor = f.project.alloc_id();
+        let mut fill = Fill::default();
+        fill.sources.insert(Channel::Roughness, Source::Uniform([0.2; 3]));
+        let mut child = Layer::new(f.project.alloc_id(), "Child anchor", LayerKind::Fill(fill), &channels);
+        child.channels.insert(Channel::Roughness, ChannelBlend { mode: BlendMode::Normal, opacity: 0.5 });
+        child.content_effects.push(Effect::new(child_anchor, EffectKind::Anchor));
+        f.project.insert_layer(0, child, Some(inner), true).unwrap();
+
+        let mut fill = Fill::default();
+        fill.sources.insert(Channel::Roughness, Source::Anchor { anchor: child_anchor, channel: Channel::Roughness, ramp: Vec::new() });
+        let reader = Layer::new(f.project.alloc_id(), "Anchor reader", LayerKind::Fill(fill), &channels);
+        f.project.insert_layer(0, reader, Some(inner), true).unwrap();
+
+        validate_authored_folder_contents(&f.project).unwrap();
+        let actual = run(&f, None).value(Channel::Roughness, 16, 16)[0];
+        // The anchor sees .3 before the nested folder mask mixes it halfway with .4.
+        assert!((actual - 0.35).abs() < 0.002, "nested blur must use the actual backdrop: {actual}");
     }
 
     #[test]

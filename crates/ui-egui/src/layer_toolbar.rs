@@ -420,8 +420,7 @@ fn effect_items(app: &TextureCraftApp, layer: Option<&Layer>, content_thumbnail:
     let item = |icon, short, long, command, params: Value, enabled| AddItem { icon: ItemIcon::Glyph(icon), short, long, command, params, enabled };
     if content && owner.is_some_and(Layer::is_group) {
         let enabled = layer.is_some_and(|layer| texturecraft_engine::compose::eval::can_add_folder_content_effect(project, layer.id));
-        let nested = layer.and_then(|layer| project.locate(layer.id)).is_some_and(|(_, parent, _)| parent.is_some());
-        let mut items: Vec<_> = texturecraft_engine::filter_lib::folder_filter_effects(nested)
+        let mut items: Vec<_> = texturecraft_engine::filter_lib::folder_filter_effects()
             .iter()
             .map(|def| item(ic::FUNNEL, def.label, def.label, "effect.add.filter", json!({"target": target, "filter": def.id}), enabled))
             .collect();

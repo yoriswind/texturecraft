@@ -17,10 +17,7 @@ use crate::tile_picture::TilePicture;
 pub(crate) fn picker(app: &mut TextureCraftApp, pick: &egui::Response, effect: u64, current: Option<&'static str>) {
     let ctx = pick.ctx.clone();
     let on_mask = is_on_mask(app, effect);
-    let project = &app.session.doc.project;
-    let filters = folder_content_owner(app, LayerId(effect))
-        .and_then(|owner| project.locate(owner))
-        .map_or_else(filter_effects, |(_, parent, _)| folder_filter_effects(parent.is_some()));
+    let filters = if is_on_folder_content(app, LayerId(effect)) { folder_filter_effects() } else { filter_effects() };
     let popup = pick.id.with(("filter_picker", effect));
     let open_requested = take_open_request(&ctx, effect);
     if pick.clicked() || (open_requested && !egui::Popup::is_id_open(&ctx, popup)) {
@@ -80,14 +77,11 @@ pub(crate) fn is_on_mask(app: &TextureCraftApp, effect: u64) -> bool {
 
 /// Whether this effect belongs to an explicitly authored folder content stack.
 pub(crate) fn is_on_folder_content(app: &TextureCraftApp, effect: LayerId) -> bool {
-    folder_content_owner(app, effect).is_some()
-}
-
-fn folder_content_owner(app: &TextureCraftApp, effect: LayerId) -> Option<LayerId> {
     let project = &app.session.doc.project;
-    let (owner, _) = project.effect(effect)?;
-    let layer = project.layers.get(&owner)?;
-    (layer.authored_folder_content && layer.content_effects.iter().any(|candidate| candidate.id == effect)).then_some(owner)
+    project
+        .effect(effect)
+        .and_then(|(owner, _)| project.layers.get(&owner))
+        .is_some_and(|layer| layer.authored_folder_content && layer.content_effects.iter().any(|candidate| candidate.id == effect))
 }
 
 #[cfg(test)]

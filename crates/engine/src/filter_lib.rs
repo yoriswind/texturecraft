@@ -53,16 +53,15 @@ pub fn filter_effects() -> &'static [&'static FilterDef] {
 }
 
 /// Catalog filters whose defaults can go in an authored folder content stack.
-pub fn folder_filter_effects(nested: bool) -> &'static [&'static FilterDef] {
-    static FOLDER_FILTERS: std::sync::LazyLock<Vec<&'static FilterDef>> =
-        std::sync::LazyLock::new(|| folder_filter_defaults(texturecraft_compose::eval::is_folder_content_effect));
-    static NESTED_FILTERS: std::sync::LazyLock<Vec<&'static FilterDef>> =
-        std::sync::LazyLock::new(|| folder_filter_defaults(texturecraft_compose::eval::is_non_spatial_folder_effect));
-    if nested { &NESTED_FILTERS } else { &FOLDER_FILTERS }
-}
-
-fn folder_filter_defaults(supports: fn(&EffectKind) -> bool) -> Vec<&'static FilterDef> {
-    filter_effects().iter().copied().filter(|def| build(def.id, &Value::Null).is_ok_and(|kind| supports(&kind))).collect()
+pub fn folder_filter_effects() -> &'static [&'static FilterDef] {
+    static FOLDER_FILTERS: std::sync::LazyLock<Vec<&'static FilterDef>> = std::sync::LazyLock::new(|| {
+        filter_effects()
+            .iter()
+            .copied()
+            .filter(|def| build(def.id, &Value::Null).is_ok_and(|kind| texturecraft_compose::eval::is_folder_content_effect(&kind)))
+            .collect()
+    });
+    &FOLDER_FILTERS
 }
 
 const fn def(id: &'static str, label: &'static str, group: &'static str, mask: bool) -> FilterDef {

@@ -2,7 +2,7 @@
 //! clipboard: it holds a layer or an effect.
 
 use serde_json::{Value, json};
-use texturecraft_compose::eval::{can_add_folder_content_effect, is_folder_content_effect, is_non_spatial_folder_effect};
+use texturecraft_compose::eval::{can_add_folder_content_effect, is_folder_content_effect};
 use texturecraft_core::{EffectKind, LayerId, Mask, MaskBackground, Project};
 
 use crate::commands::{CommandSpec, bad, has_layer, layer_param, strp};
@@ -42,9 +42,7 @@ pub fn can_paste_content_effect(session: &Session, layer: LayerId) -> bool {
 }
 
 fn supports_folder_paste(project: &Project, layer: LayerId, effect: &EffectKind) -> bool {
-    is_folder_content_effect(effect)
-        && project.locate(layer).is_some_and(|(_, parent, _)| parent.is_none() || is_non_spatial_folder_effect(effect))
-        && can_add_folder_content_effect(project, layer)
+    is_folder_content_effect(effect) && can_add_folder_content_effect(project, layer)
 }
 
 fn can_paste(s: &Session) -> std::result::Result<(), String> {

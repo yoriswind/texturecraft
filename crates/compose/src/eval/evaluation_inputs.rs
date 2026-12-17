@@ -34,8 +34,26 @@ pub(super) struct EvaluationInputs<'a> {
     pub(super) private_folders: Vec<LayerId>,
 }
 
+/// Find only visible owned folder stacks. Instances cannot carry authored folder content.
+fn collect_authored_folders(project: &Project, stack: &[LayerId], depth: usize, folders: &mut Vec<LayerId>) {
+    if depth > texturecraft_core::project::MAX_DEPTH {
+        return;
+    }
+    for id in stack {
+        let Some(layer) = project.layers.get(id).filter(|layer| layer.visible && layer.is_group()) else { continue };
+        if layer.authored_folder_content && layer.content_effects.iter().any(|effect| effect.visible) {
+            folders.push(*id);
+        }
+        collect_authored_folders(project, layer.children(), depth + 1, folders);
+    }
+}
+
 impl<'a> EvaluationInputs<'a> {
     pub(super) fn new(inputs: &'a Inputs<'a>, projectors: &'a ProjectorDepthCache) -> Self {
+        let mut private_folders = Vec::new();
+        if let Some(set) = inputs.project.texture_sets.get(inputs.ts) {
+            collect_authored_folders(inputs.project, &set.stack, 0, &mut private_folders);
+        }
         Self {
             inputs,
             tile_grid: inputs.tile_grid(),
@@ -50,19 +68,7 @@ impl<'a> EvaluationInputs<'a> {
             gradients: Mutex::default(),
             field_geometry: OnceLock::new(),
             session_stack: false,
-            private_folders: inputs
-                .project
-                .texture_sets
-                .get(inputs.ts)
-                .into_iter()
-                .flat_map(|set| &set.stack)
-                .copied()
-                .filter(|id| {
-                    inputs.project.layers.get(id).is_some_and(|layer| {
-                        layer.is_group() && layer.visible && layer.authored_folder_content && layer.content_effects.iter().any(|effect| effect.visible)
-                    })
-                })
-                .collect(),
+            private_folders,
         }
     }
 
