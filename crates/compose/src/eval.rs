@@ -1856,8 +1856,15 @@ fn filter_region(
                         let (values, coverage) = texel.folder_prefix(children);
                         channel.map_or([0.0; 4], |channel| {
                             let ch = channel.index();
-                            let alpha = coverage[ch];
-                            [values[ch][0] * alpha, values[ch][1] * alpha, values[ch][2] * alpha, alpha]
+                            let mut value = values[ch];
+                            let mut alpha = coverage[ch];
+                            if let Some(c) = node.chans.first() {
+                                // Plans are truncated at the spatial cut above.
+                                for effect in &c.effects {
+                                    (value, alpha) = texel.content_effect(effect, c, value, alpha);
+                                }
+                            }
+                            [value[0] * alpha, value[1] * alpha, value[2] * alpha, alpha]
                         })
                     }
                     (None, Some(node)) => match node.chans.first().and_then(|channel_plan| texel.content(&node.content, channel_plan)) {
@@ -2519,8 +2526,11 @@ fn fields_of(inp: &EvaluationInputs, channels: &[Channel], (list, around): (&[La
 
         let private_blur = inp.private_folder.0 == Some(id)
             && layer.is_group()
-            && layer.content_effects.iter().filter(|e| e.visible).count() == 1
-            && layer.content_effects.iter().filter(|e| e.visible).all(|e| matches!(e.kind, EffectKind::Filter(Filter::Blur { .. })));
+            && layer
+                .content_effects
+                .iter()
+                .filter(|e| e.visible)
+                .all(|e| matches!(e.kind, EffectKind::Filter(Filter::Blur { .. } | Filter::Invert | Filter::Posterize { alpha: false, .. })));
         if (!layer.is_group() || private_blur) && neighbourhood(&layer.content_effects, working_width).is_some() {
             for channel in field_channel_order(layer, channels).iter().filter(|channel| layer.channels.contains_key(channel)) {
                 let mut key = FieldKey::content(id, *channel, place.offset);
@@ -7398,16 +7408,20 @@ soft {soft:?}"
             }
             if root {
                 let visible: Vec<_> = layer.content_effects.iter().filter(|e| e.visible).collect();
-                if visible.iter().any(|e| matches!(e.kind, EffectKind::Filter(Filter::Blur { .. }))) && visible.len() != 1 {
-                    return Err("mixed private folder blur stack");
+                if visible.iter().any(|e| matches!(e.kind, EffectKind::Filter(Filter::Blur { .. })))
+                    && (visible.iter().any(|e| matches!(e.kind, EffectKind::Anchor))
+                        || visible.iter().filter(|e| matches!(e.kind, EffectKind::Filter(Filter::Blur { .. }))).count() > 1)
+                {
+                    return Err("private folder blur cannot be combined with anchors or another blur");
                 }
                 if !layer.is_group()
                     || !layer.content_effects.iter().any(|e| e.visible)
-                    || layer
-                        .content_effects
-                        .iter()
-                        .filter(|e| e.visible)
-                        .any(|e| !matches!(e.kind, EffectKind::Filter(Filter::Invert) | EffectKind::Anchor | EffectKind::Filter(Filter::Blur { .. })))
+                    || layer.content_effects.iter().filter(|e| e.visible).any(|e| {
+                        !matches!(
+                            e.kind,
+                            EffectKind::Filter(Filter::Invert | Filter::Posterize { alpha: false, .. } | Filter::Blur { .. }) | EffectKind::Anchor
+                        )
+                    })
                 {
                     return Err("unsupported folder effect");
                 }
@@ -7441,6 +7455,34 @@ soft {soft:?}"
         let mut out = Composite::new(&f.project.texture_sets[0].channel_list(), f.gbuf.width);
         composite_evaluation_tiles(&mut inputs, &mut out, &all_tiles(f.gbuf.width, f.gbuf.height), None);
         Ok(out)
+    }
+
+    #[test]
+    fn private_folder_posterize_respects_spatial_cut() -> Result<(), &'static str> {
+        let render = |posterize_first: bool| -> Result<Composite, &'static str> {
+            let mut f = fixture();
+            f.gbuf = UvGBuffer::new(&f.mesh, 0, 256, 256);
+            f.project.texture_sets[0].resolution = 256;
+            let folder = f.project.alloc_id();
+            f.project.insert_layer(0, Layer::new(folder, "Folder", LayerKind::folder(), &[Channel::Roughness]), None, false).map_err(|_| "folder")?;
+            let child = f.project.alloc_id();
+            f.project.insert_layer(0, Layer::new(child, "Paint", LayerKind::Paint, &[Channel::Roughness]), Some(folder), true).map_err(|_| "child")?;
+            let paint = f.pixels.layer_mut(child, Channel::Roughness, (256, 256));
+            paint.set(TILE - 1, 5, &[to_u16(0.2), to_u16(1.0)]);
+            paint.set(TILE, 5, &[to_u16(0.8), to_u16(1.0)]);
+            let posterize = Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Posterize { levels: 2.0, alpha: false }));
+            let blur = Effect::new(f.project.alloc_id(), EffectKind::Filter(Filter::Blur { radius: 8.0, wrap: false }));
+            let effects = if posterize_first { vec![posterize, blur] } else { vec![blur, posterize] };
+            f.project.layer_mut(folder).map_err(|_| "folder")?.content_effects = effects;
+            try_private_folder(&f, folder)
+        };
+        let before = render(true)?;
+        let after = render(false)?;
+        let a = before.value(Channel::Roughness, TILE, 5)[0];
+        let b = after.value(Channel::Roughness, TILE, 5)[0];
+        assert!((a - b).abs() > 0.05, "before {a}, after {b}");
+        assert_eq!(before.value(Channel::Roughness, 5, 5), after.value(Channel::Roughness, 5, 5));
+        Ok(())
     }
 
     #[test]
