@@ -169,9 +169,10 @@ fn one_effect_can_be_toggled_and_reset_without_editing_its_neighbors() {
     assert_eq!(disabled.vignette, 0.6, "turning off the effect keeps its amount");
     assert_eq!(disabled.effect_controls.vignette_radius, 0.5);
 
-    let reset = "Vignette settings: Reset to defaults";
+    let reset = "Reset vignette";
     harness.get_by_role_and_label(Role::Button, reset).scroll_to_me();
     harness.run_steps(SETTLE_FRAMES);
+    assert!(!harness.get_by_role_and_label(Role::Button, reset).accesskit_node().is_disabled());
     harness.get_by_role_and_label(Role::Button, reset).click();
     harness.run_steps(SETTLE_FRAMES);
     let after = display(&harness);

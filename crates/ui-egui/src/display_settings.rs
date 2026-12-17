@@ -13,7 +13,7 @@ use crate::i18n::tr;
 use crate::section_page::{self, PageSection};
 use crate::theme::Tokens;
 use crate::unavailable;
-use crate::widgets::{color_swatch, combo, icon_button, section_with_reset, slider};
+use crate::widgets::{color_swatch, combo, icon_button, section, section_with_reset, slider};
 
 /// The page's sections, in the reference's tab order
 pub(crate) const SECTIONS: [PageSection; 5] = [
@@ -261,84 +261,81 @@ fn post_effects(ui: &mut Ui, display: &mut DisplaySettings) {
             ui.add_enabled_ui(c.vignette_enabled, |ui| {
                 slider(ui, tr("Vignette"), &mut display.vignette, 0.0..=1.0, 2);
             });
-            if section_with_reset(
-                ui,
-                "vignette_controls",
-                tr("Vignette settings"),
-                false,
-                vignette_fields(*c, display.vignette) == vignette_fields(d, defaults.vignette),
-                |ui| {
-                    ui.checkbox(&mut c.vignette_enabled, tr("Enable vignette"));
-                    ui.add_enabled_ui(c.vignette_enabled, |ui| {
-                        slider(ui, tr("Radius"), &mut c.vignette_radius, 0.01..=2.0, 2);
-                        slider(ui, tr("Softness"), &mut c.vignette_softness, 0.0..=1.0, 2);
-                        use texturecraft_engine::core::effect_controls::VignetteShape;
-                        combo(
-                            ui,
-                            tr("Shape"),
-                            match c.vignette_shape {
-                                VignetteShape::Ellipse => tr("Ellipse"),
-                                VignetteShape::Rectangle => tr("Rectangle"),
-                            },
-                            |ui| {
-                                ui.selectable_value(&mut c.vignette_shape, VignetteShape::Ellipse, tr("Ellipse"));
-                                ui.selectable_value(&mut c.vignette_shape, VignetteShape::Rectangle, tr("Rectangle"));
-                            },
-                        );
-                        ui.horizontal(|ui| {
-                            ui.label(tr("Color"));
-                            color_swatch(ui, "vignette_color", &mut c.vignette_color, 40.0);
-                        });
-                        slider(ui, tr("Center X"), &mut c.vignette_center[0], 0.0..=1.0, 2);
-                        slider(ui, tr("Center Y"), &mut c.vignette_center[1], 0.0..=1.0, 2);
+            section(ui, "vignette_controls", tr("Vignette settings"), false, |ui| {
+                ui.checkbox(&mut c.vignette_enabled, tr("Enable vignette"));
+                if ui
+                    .add_enabled(vignette_fields(*c, display.vignette) != vignette_fields(d, defaults.vignette), egui::Button::new(tr("Reset vignette")))
+                    .clicked()
+                {
+                    display.vignette = defaults.vignette;
+                    c.vignette_enabled = d.vignette_enabled;
+                    c.vignette_radius = d.vignette_radius;
+                    c.vignette_softness = d.vignette_softness;
+                    c.vignette_shape = d.vignette_shape;
+                    c.vignette_color = d.vignette_color;
+                    c.vignette_center = d.vignette_center;
+                }
+                ui.add_enabled_ui(c.vignette_enabled, |ui| {
+                    slider(ui, tr("Radius"), &mut c.vignette_radius, 0.01..=2.0, 2);
+                    slider(ui, tr("Softness"), &mut c.vignette_softness, 0.0..=1.0, 2);
+                    use texturecraft_engine::core::effect_controls::VignetteShape;
+                    combo(
+                        ui,
+                        tr("Shape"),
+                        match c.vignette_shape {
+                            VignetteShape::Ellipse => tr("Ellipse"),
+                            VignetteShape::Rectangle => tr("Rectangle"),
+                        },
+                        |ui| {
+                            ui.selectable_value(&mut c.vignette_shape, VignetteShape::Ellipse, tr("Ellipse"));
+                            ui.selectable_value(&mut c.vignette_shape, VignetteShape::Rectangle, tr("Rectangle"));
+                        },
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Color"));
+                        color_swatch(ui, "vignette_color", &mut c.vignette_color, 40.0);
                     });
-                },
-            ) {
-                display.vignette = defaults.vignette;
-                c.vignette_enabled = d.vignette_enabled;
-                c.vignette_radius = d.vignette_radius;
-                c.vignette_softness = d.vignette_softness;
-                c.vignette_shape = d.vignette_shape;
-                c.vignette_color = d.vignette_color;
-                c.vignette_center = d.vignette_center;
-            }
+                    slider(ui, tr("Center X"), &mut c.vignette_center[0], 0.0..=1.0, 2);
+                    slider(ui, tr("Center Y"), &mut c.vignette_center[1], 0.0..=1.0, 2);
+                });
+            });
             ui.add_enabled_ui(c.sharpen_enabled, |ui| {
                 slider(ui, tr("Sharpen"), &mut display.sharpen, 0.0..=1.0, 2);
             });
-            if section_with_reset(
-                ui,
-                "sharpen_controls",
-                tr("Sharpen settings"),
-                false,
-                (c.sharpen_enabled, c.sharpen_size, display.sharpen) == (d.sharpen_enabled, d.sharpen_size, defaults.sharpen),
-                |ui| {
-                    ui.checkbox(&mut c.sharpen_enabled, tr("Enable sharpen"));
-                    ui.add_enabled_ui(c.sharpen_enabled, |ui| {
-                        ui.add(egui::Slider::new(&mut c.sharpen_size, 1..=8).text(tr("Size (pixels)")));
-                    });
-                },
-            ) {
-                (c.sharpen_enabled, c.sharpen_size, display.sharpen) = (d.sharpen_enabled, d.sharpen_size, defaults.sharpen);
-            }
+            section(ui, "sharpen_controls", tr("Sharpen settings"), false, |ui| {
+                ui.checkbox(&mut c.sharpen_enabled, tr("Enable sharpen"));
+                if ui
+                    .add_enabled(
+                        (c.sharpen_enabled, c.sharpen_size, display.sharpen) != (d.sharpen_enabled, d.sharpen_size, defaults.sharpen),
+                        egui::Button::new(tr("Reset sharpen")),
+                    )
+                    .clicked()
+                {
+                    (c.sharpen_enabled, c.sharpen_size, display.sharpen) = (d.sharpen_enabled, d.sharpen_size, defaults.sharpen);
+                }
+                ui.add_enabled_ui(c.sharpen_enabled, |ui| {
+                    ui.add(egui::Slider::new(&mut c.sharpen_size, 1..=8).text(tr("Size (pixels)")));
+                });
+            });
             ui.add_enabled_ui(c.grain_enabled, |ui| {
                 slider(ui, tr("Film grain"), &mut display.grain, 0.0..=1.0, 2);
             });
-            if section_with_reset(
-                ui,
-                "grain_controls",
-                tr("Film grain settings"),
-                false,
-                (c.grain_enabled, c.grain_size, c.grain_colored, display.grain) == (d.grain_enabled, d.grain_size, d.grain_colored, defaults.grain),
-                |ui| {
-                    ui.checkbox(&mut c.grain_enabled, tr("Enable film grain"));
-                    ui.add_enabled_ui(c.grain_enabled, |ui| {
-                        ui.add(egui::Slider::new(&mut c.grain_size, 1..=8).text(tr("Size (pixels)")));
-                        ui.checkbox(&mut c.grain_colored, tr("Colored grain"));
-                    });
-                },
-            ) {
-                (c.grain_enabled, c.grain_size, c.grain_colored, display.grain) = (d.grain_enabled, d.grain_size, d.grain_colored, defaults.grain);
-            }
+            section(ui, "grain_controls", tr("Film grain settings"), false, |ui| {
+                ui.checkbox(&mut c.grain_enabled, tr("Enable film grain"));
+                if ui
+                    .add_enabled(
+                        (c.grain_enabled, c.grain_size, c.grain_colored, display.grain) != (d.grain_enabled, d.grain_size, d.grain_colored, defaults.grain),
+                        egui::Button::new(tr("Reset film grain")),
+                    )
+                    .clicked()
+                {
+                    (c.grain_enabled, c.grain_size, c.grain_colored, display.grain) = (d.grain_enabled, d.grain_size, d.grain_colored, defaults.grain);
+                }
+                ui.add_enabled_ui(c.grain_enabled, |ui| {
+                    ui.add(egui::Slider::new(&mut c.grain_size, 1..=8).text(tr("Size (pixels)")));
+                    ui.checkbox(&mut c.grain_colored, tr("Colored grain"));
+                });
+            });
         });
     }) {
         (display.post_effects, display.bloom, display.vignette, display.sharpen, display.grain, display.effect_controls) = post_effect_defaults;
