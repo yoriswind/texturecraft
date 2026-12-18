@@ -1,7 +1,7 @@
 //! File > Export Mesh asks for the mesh export options first; Export then leads to the file choice
 
 use craft::behavior::IconId;
-use craft::ui::choice::Checkbox;
+use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, FieldLayout, Props as _, Show as _, ShowContainer as _, TooltipSpec};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::Icon;
@@ -43,10 +43,14 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui) {
         .opened(Bind::bound(&mut open))
         .buttons([FooterButton::new(tr("Export"), DialogRole::Accept), FooterButton::new(tr("Cancel"), DialogRole::Cancel)])
         .show(ui, |ui, _| {
-            ui.label(tr("Mesh export mode"));
-            ui.radio_value(&mut displaced, false, tr("Without displacement/tessellation"));
-            ui.add_enabled_ui(can_displace, |ui| {
-                ui.radio_value(&mut displaced, true, tr("With displacement/tessellation"));
+            let displacement_label = tr("With displacement/tessellation");
+            RadioGroup::new(tr("Mesh export mode"), Bind::bound(&mut displaced)).show(ui, |ui, _| {
+                Radio::new(false).label(tr("Without displacement/tessellation")).show(ui);
+                Radio::new(true)
+                    .label(displacement_label)
+                    .enabled(can_displace)
+                    .tooltip(TooltipSpec::new(displacement_label).disabled_text(tr(NOT_AVAILABLE)))
+                    .show(ui);
             });
             ui.add_enabled_ui(!displaced, |ui| {
                 option(
