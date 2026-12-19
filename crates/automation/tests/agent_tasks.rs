@@ -561,6 +561,35 @@ async fn mesh_files_export_bake_and_reimport_in_the_workspace() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn protected_mesh_export_preserves_a_companion_when_the_primary_is_absent() {
+    let base = tmp("protected-companion");
+    let (c, server) = connect(workspace(&base)).await;
+    let reference = tool(&c, "mesh_export", json!({"path": "reference/mesh.usda", "format": "usda"})).await;
+    let companions = reference["textures"].as_array().unwrap();
+    let mut destinations = companions.iter().map(|companion| {
+        let path = std::path::Path::new(companion.as_str().unwrap());
+        path.strip_prefix("reference").unwrap()
+    });
+    let first = destinations.next().expect("the USD fixture has a companion");
+    let target_dir = base.join("out");
+    let existing = target_dir.join(first);
+    std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
+    let original = b"preserve the existing companion";
+    std::fs::write(&existing, original).unwrap();
+
+    let error = tool_err(&c, "mesh_export_no_overwrite", json!({"path": "out/mesh.usda"})).await;
+    assert!(error.contains("cannot export") && error.contains(first.file_name().unwrap().to_str().unwrap()), "{error}");
+    assert!(!target_dir.join("mesh.usda").exists(), "the primary is absent when the companion blocks export");
+    assert_eq!(std::fs::read(&existing).unwrap().as_slice(), original);
+    for companion in destinations {
+        assert!(!target_dir.join(companion).exists(), "no later companion is published");
+    }
+
+    shutdown(c, server).await;
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn protected_mesh_export_preserves_an_existing_output_and_legacy_export_can_replace_it() {
     let base = tmp("protected-mesh");
     let (c, server) = connect(workspace(&base)).await;
