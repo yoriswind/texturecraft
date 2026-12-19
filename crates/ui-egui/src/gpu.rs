@@ -423,6 +423,9 @@ fn view_project(session: &Session, mask_view: bool) -> Cow<'_, texturecraft_engi
 
 /// UI-side bookkeeping of what the GPU already has.
 pub struct GpuLink {
+    /// Lets frame-order tests control the compositor's elapsed time independently of worker speed.
+    #[cfg(test)]
+    pub(crate) composite_clock: fn() -> f64,
     pub reset: Arc<AtomicBool>,
     /// [`GpuState::recreated`].
     recreated: Arc<Mutex<BTreeMap<usize, BTreeSet<DisplayKind>>>>,
@@ -673,6 +676,8 @@ pub(crate) fn init(
     }
 
     Ok(GpuLink {
+        #[cfg(test)]
+        composite_clock: crate::now_ms,
         reset,
         recreated,
         reports,
@@ -1521,7 +1526,11 @@ impl GpuLink {
             previous.filter(|_| preparing).map_or(budget_ms, |previous| budget_ms.max((start_ms - previous - COMPOSITE_BUDGET_MS).min(MAX_OVERVIEW_SLICE_MS)))
         };
         if pending > 0 && (out.overview.is_none() || demand.has_brush()) {
-            session.update_for_view_where(budget_ms, crate::now_ms, demand, |ts| uses_cpu(ts) && !padding_pending.contains(&ts));
+            #[cfg(test)]
+            let clock = self.composite_clock;
+            #[cfg(not(test))]
+            let clock = crate::now_ms;
+            session.update_for_view_where(budget_ms, clock, demand, |ts| uses_cpu(ts) && !padding_pending.contains(&ts));
         }
         let first = self.upload_cursor.take().filter(|&set| set < count && out.mesh.is_none()).unwrap_or(active);
         let rotation = (first..count).chain(0..first.min(count));
@@ -2368,6 +2377,7 @@ pub(crate) mod tests {
 
     pub(crate) fn link() -> GpuLink {
         GpuLink {
+            composite_clock: crate::now_ms,
             reset: Arc::default(),
             recreated: Arc::default(),
             reports: Arc::default(),

@@ -349,7 +349,11 @@ mod tests {
             .with_size(egui::vec2(1600.0, 960.0))
             .with_context_setup(crate::framework::install_headless)
             .build_eframe(|context| TextureCraftApp::new(context, session));
-        harness.state_mut().gpu = Some(crate::gpu::tests::link());
+        // Both startup and the dab can span multiple tiles. Keep compositor time fixed so a slow
+        // worker cannot slice those tiles across extra frames. The press still gets one drawn step.
+        let mut gpu = crate::gpu::tests::link();
+        gpu.composite_clock = || 0.0;
+        harness.state_mut().gpu = Some(gpu);
         harness.state_mut().ui.layout = ViewLayout::Split;
         harness.state_mut().ui.swap_views = false;
 

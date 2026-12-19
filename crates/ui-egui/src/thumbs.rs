@@ -591,12 +591,16 @@ pub(crate) struct Thumbs {
 impl Thumbs {
     /// The app's picture stores in `ctx`; the orb, device and file pictures start only while `activity` is clear.
     pub(crate) fn new(ctx: &Context, activity: Arc<UserActivity>) -> Self {
+        Self::with_stencil_queue(ctx, activity, on_lanes(ThumbnailOptions::new(), 1))
+    }
+
+    /// The stencil queue can run between test frames with the same texture settings as the app.
+    pub(crate) fn with_stencil_queue(ctx: &Context, activity: Arc<UserActivity>, stencil: ThumbnailOptions) -> Self {
         let orb_side = u32::try_from(MAX_PREVIEW_SIZE_PX).unwrap_or(u32::MAX);
 
         // One lane: the orb pictures share one baked orb
         let pictures = on_lanes(ThumbnailOptions::new().max_side(orb_side).renders_per_pass(RENDERS_PER_PASS), 1);
-        let stencil =
-            on_lanes(ThumbnailOptions::new().max_side(STENCIL_MAX_SIDE_PX).store(TextureStoreOptions::thumbnails().filter(TextureOptions::LINEAR_REPEAT)), 1);
+        let stencil = stencil.max_side(STENCIL_MAX_SIDE_PX).store(TextureStoreOptions::thumbnails().filter(TextureOptions::LINEAR_REPEAT));
         let id_maps = ThumbnailOptions::new().store(TextureStoreOptions::thumbnails().filter(TextureOptions::NEAREST));
         Thumbs {
             pictures: Thumbnails::in_context(ctx, StoreName("thumbs:pictures"), pictures),

@@ -278,6 +278,11 @@ fn paint_tiling(cx: &ContentPainterCx, rect: Rect, tile: bool) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use craft::host::ManualJobs;
+    use craft::ui::primitives::ThumbnailOptions;
+
     use super::*;
     use crate::thumbs::Thumbs;
 
@@ -285,31 +290,25 @@ mod tests {
     fn a_tiny_offset_tiled_stencil_repeats_across_the_placement_picture() {
         let ctx = egui::Context::default();
         let view = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 200.0));
-        let image = std::sync::Arc::new(texturecraft_engine::compose::ImageRes::new(2, 8, vec![[1.0; 4]; 16], false));
+        let image = Arc::new(texturecraft_engine::compose::ImageRes::new(2, 8, vec![[1.0; 4]; 16], false));
         let stencil = StencilState { center: [2.0, 2.0], scale: 0.05, rotation: 90.0, tile: true, ..StencilState::new("offset") };
-        let thumbs = Thumbs::new(&ctx, std::sync::Arc::default());
+        let jobs = Arc::new(ManualJobs::new());
+        let thumbs = Thumbs::with_stencil_queue(&ctx, Arc::default(), ThumbnailOptions::new().lanes(1).jobs(jobs.clone()));
         let key = AppThumbKey::stencil(&image);
 
-        // The store makes the texture on a later frame; its upload carries the wrap mode
+        // A repaint can arrive before the stencil job finishes, so run the job between frames
+        let request = |ui: &egui::Ui| thumbs.texture(ui.ctx(), &key, view.width(), Priority::VISIBLE);
+        let mut first = ctx.run_ui(egui::RawInput::default(), |ui| {
+            request(ui);
+        });
+        first.textures_delta.clear();
+        assert!(jobs.run_next(), "the stencil store queued its image");
+
         let mut texture = None;
-        let mut options = None;
-        for _ in 0..120 {
-            let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
-                texture = thumbs.texture(ui.ctx(), &key, 200.0, Priority::VISIBLE);
-            });
-            if let Some(id) = texture
-                && let Some(set) = frame.textures_delta.set.get(&id)
-            {
-                options = set.first().map(|delta| delta.options);
-            }
-            // No renderer takes the frame's uploads
-            frame.textures_delta.clear();
-            if options.is_some() {
-                break;
-            }
-        }
+        let mut upload = ctx.run_ui(egui::RawInput::default(), |ui| texture = request(ui));
         let texture = texture.expect("the stencil store makes its texture");
-        let options = options.expect("the texture was uploaded");
+        let options = upload.textures_delta.set.get(&texture).and_then(|set| set.first()).expect("the texture was uploaded").options;
+        upload.textures_delta.clear();
 
         let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
             paint_stencil(ui.painter(), view, texture, &stencil, 0.25, Color32::WHITE, true);
