@@ -10,10 +10,11 @@ use craft::ui::contract::Show as _;
 use craft::ui::primitives::{Draw, PaintShape, StrokeWidth};
 use egui::{Pos2, Rect, Ui};
 use texturecraft_engine::Tool;
-use texturecraft_engine::geom::glam::{Vec2, Vec3};
+use texturecraft_engine::geom::glam::{Mat4, Vec2, Vec3};
 use texturecraft_engine::paint::{BrushAlpha, BrushSettings};
 
 use super::paint_tool::{Gesture, ViewTarget, brush_tool, clone_source_held, layer_pick_held, tool_acts};
+use super::view_3d::project_with_view_projection;
 use crate::TextureCraftApp;
 use crate::i18n::tr;
 use crate::uv_view::UvLayout;
@@ -25,6 +26,9 @@ const CURSOR_OUTLINE_SEGMENTS: usize = 48;
 /// Below this hardness the hardness ring would sit on the centre mark, so it is left out
 const MIN_RING_HARDNESS: f32 = 0.05;
 
+/// The radius of the outline's centre dot, in points
+const CENTRE_DOT_RADIUS: f32 = 1.5;
+
 /// The pointer over the canvas of `target` while the brush is equipped: the brush tip in the 2D view (through `view`,
 /// at the pointer's pen pressure, which shrinks it towards the brush's minimum size as painting does), the hidden
 /// pointer over the model in the 3D view (where [`paint`] draws the outline), and the hidden pointer while a Ctrl+drag
@@ -35,10 +39,12 @@ pub(crate) fn cursor(app: &TextureCraftApp, target: ViewTarget, cx: &ToolContext
     if app.viewport_tool.resize.active() {
         return Cursor::Painted(PaintedCursor::Hidden);
     }
+
     let system = Cursor::System(CursorIcon::Default);
     if !outline_shown(app, target, cx) {
         return system;
     }
+
     let Some(pointer) = cx.pointer else { return system };
     match target {
         ViewTarget::Scene => {
@@ -55,8 +61,8 @@ pub(crate) fn cursor(app: &TextureCraftApp, target: ViewTarget, cx: &ToolContext
             if let Some(radius) = hardness_ring(brush, tip.diameter / 2.0) {
                 brush_cursor = brush_cursor.inner_ring(radius);
             }
-            // PLAN: the traced rings already carry the brush and alpha angles (`cursor_outline`), so the pose stays
-            // upright; the sheet's `TipPose::pen(angle, None)` would turn the outline twice.
+
+            // Keep the pose upright because the rings already include the brush and alpha angles
             let options = BrushCursorOptions::new(PaintingCursor::NormalBrushTip).caps_lock_precise(false);
             brush_cursor.cursor(cx, &options, view)
         }
@@ -95,9 +101,8 @@ pub(crate) fn hover_uv(app: &TextureCraftApp, cx: &ToolContext<'_>) -> Option<Ve
 /// dot at the centre. The 2D view's outline is the host's painted cursor ([`cursor`]).
 pub(crate) fn paint(app: &TextureCraftApp, draw: &Draw<'_>, cx: &ToolContext<'_>) {
     let rect = cx.rect;
-    // A resize keeps its outline on the surface found at its press (`BrushAdjust::surface`), so the pass picks nothing.
-    // PLAN: viewport-w7's `each_pass` should pick the pointer's surface once and hand it to `cursor`, `paint`,
-    // `clone_marker` and the hover UV; each of them picks it again here.
+
+    // A resize keeps its outline on the surface found at its press without another pick
     let (position, normal) = if app.viewport_tool.resize.active() {
         let Some(Gesture::Resize(adjust)) = &app.viewport_tool.gesture else { return };
         let Some(surface) = adjust.surface else { return };
@@ -106,51 +111,49 @@ pub(crate) fn paint(app: &TextureCraftApp, draw: &Draw<'_>, cx: &ToolContext<'_>
         if !outline_shown(app, ViewTarget::Scene, cx) {
             return;
         }
+
         let Some(pointer) = cx.pointer else { return };
         let Some((position, normal, _)) = surface_at(app, rect, pointer.pos) else { return };
         (position, normal)
     };
+
     let radius = surface_radius(app);
-    outline_at(app, draw, rect, position, normal, radius);
+    let view_projection = app.session.camera.view_proj(rect.width() / rect.height().max(1.0));
+    outline_at(app, draw, rect, view_projection, position, normal, radius);
 
     let display = app.ui.symmetry;
     if !crate::symmetry::shown(app) || !display.show_cursor || (display.hide_while_painting && app.session.stroke_active()) {
         return;
     }
+
     let symmetry = app.session.tool.brush.symmetry;
     let (lo, hi) = app.viewport_mesh_bounds.get(&app.session.mesh);
     let origin = symmetry.origin((lo + hi) * 0.5);
     let tolerance = (hi - lo).length() * crate::symmetry::view_overlay::VISIBILITY_TOLERANCE;
     for map in symmetry.transforms().iter().skip(1) {
         let copy = origin + *map * (position - origin);
-        // PLAN: tools-w9's `view_overlay` makes `on_visible_surface` and `VISIBILITY_TOLERANCE` `pub(crate)`, so the
-        // copies use the overlay's one visibility rule.
         if crate::symmetry::view_overlay::on_visible_surface(app, rect, copy, tolerance) {
-            outline_at(app, draw, rect, copy, (*map * normal).normalize_or_zero(), radius);
+            outline_at(app, draw, rect, view_projection, copy, (*map * normal).normalize_or_zero(), radius);
         }
     }
 }
 
 /// One outline on the model at `position` with surface `normal` and world `radius`.
-fn outline_at(app: &TextureCraftApp, draw: &Draw<'_>, rect: Rect, position: Vec3, normal: Vec3, radius: f32) {
+fn outline_at(app: &TextureCraftApp, draw: &Draw<'_>, rect: Rect, view_projection: Mat4, position: Vec3, normal: Vec3, radius: f32) {
+    // The cursor color stays independent of the chosen accent
     let halo = draw.role(|colors| colors.overlay.halo);
-    let line = draw.role(|colors| colors.overlay.stroke);
-    let outline = PaintShape::Path(outline_3d(app, rect, position, normal, radius, 1.0));
+    let line = draw.role(|colors| colors.overlay.cursor);
+    let outline = PaintShape::Path(outline_3d(app, rect, view_projection, position, normal, radius, 1.0));
     draw.stroke(&outline, StrokeWidth::Thick, halo);
     draw.stroke(&outline, StrokeWidth::Thin, line);
 
     let hardness = app.session.tool.brush.hardness;
     if hardness > MIN_RING_HARDNESS {
-        draw.dashed(&outline_3d(app, rect, position, normal, radius, hardness), draw.dashes(), StrokeWidth::Thin, line);
+        draw.dashed(&outline_3d(app, rect, view_projection, position, normal, radius, hardness), draw.dashes(), StrokeWidth::Thin, line);
     }
 
-    // The centre mark is the 2D cursor's: a crosshair of the framework's centre arm.
-    if let Some(centre) = project(app, rect, position) {
-        let arm = PaintedCursor::CENTRE_ARM;
-        for (dx, dy) in [(arm, 0.0), (0.0, arm)] {
-            let mark = PaintShape::Path(vec![centre - egui::vec2(dx, dy), centre + egui::vec2(dx, dy)]);
-            draw.stroke(&mark, StrokeWidth::Thin, line);
-        }
+    if let Some(centre) = project_with_view_projection(rect, view_projection, position) {
+        draw.fill(&PaintShape::Circle(centre, CENTRE_DOT_RADIUS), line);
     }
 }
 
@@ -169,15 +172,16 @@ pub(crate) fn surface_at(app: &TextureCraftApp, rect: Rect, at: Pos2) -> Option<
 /// The stamp's outline laid on the surface at `position` (normal `normal`, world `radius`) and projected into the 3D
 /// view `rect`, scaled by `scale` (the hardness ring's share of the radius). The stamp's frame is the one the stroke
 /// builds: the camera's up direction seen along the surface. Points behind the camera are left out.
-pub(crate) fn outline_3d(app: &TextureCraftApp, rect: Rect, position: Vec3, normal: Vec3, radius: f32, scale: f32) -> Vec<Pos2> {
+fn outline_3d(app: &TextureCraftApp, rect: Rect, view_projection: Mat4, position: Vec3, normal: Vec3, radius: f32, scale: f32) -> Vec<Pos2> {
     let forward = app.session.camera.forward();
     let camera_up = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X).cross(forward);
     let up = (camera_up - normal * normal.dot(camera_up)).try_normalize().unwrap_or_else(|| normal.any_orthonormal_vector());
     let tangent = up.cross(normal).try_normalize().unwrap_or_else(|| normal.any_orthonormal_vector());
     let bitangent = normal.cross(tangent);
+
     cursor_outline(&app.session.tool.brush, scale)
         .into_iter()
-        .filter_map(|local| project(app, rect, position + (tangent * local.x + bitangent * local.y) * radius))
+        .filter_map(|local| project_with_view_projection(rect, view_projection, position + (tangent * local.x + bitangent * local.y) * radius))
         .collect()
 }
 
@@ -299,5 +303,37 @@ mod tests {
 
         let star = BrushSettings { alpha: BrushAlpha::Star, ..square };
         assert!(cursor_outline(&star, 1.0).iter().all(|point| (point.length() - 1.0).abs() < 1e-3), "only the Round alpha has a roundness");
+    }
+
+    #[test]
+    fn the_projected_outline_matches_individual_camera_projections() {
+        let session = texturecraft_engine::sample_session(256, 64).unwrap();
+        let mut harness =
+            egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).build_eframe(|cc| TextureCraftApp::new(cc, session));
+        let app = harness.state_mut();
+        app.session.camera.set_angles(0.0, 0.0);
+        app.session.tool.brush.angle = 23.0;
+        let rect = Rect::from_min_size(egui::pos2(12.0, 40.0), egui::vec2(640.0, 480.0));
+        let radius = 0.2;
+        let eye = app.session.camera.eye();
+
+        for ortho in [false, true] {
+            app.session.camera.ortho = ortho;
+            let view_projection = app.session.camera.view_proj(rect.width() / rect.height());
+            for (position, normal, tangent) in [(Vec3::ZERO, Vec3::Z, Vec3::X), (eye - Vec3::Z * 0.05, Vec3::X, Vec3::NEG_Z)] {
+                for scale in [1.0, 0.5] {
+                    let local_points = cursor_outline(&app.session.tool.brush, scale);
+                    let expected: Vec<_> =
+                        local_points.iter().filter_map(|point| project(app, rect, position + (tangent * point.x + Vec3::Y * point.y) * radius)).collect();
+                    let actual = outline_3d(app, rect, view_projection, position, normal, radius, scale);
+
+                    assert!(!expected.is_empty());
+                    if !ortho && normal == Vec3::X {
+                        assert!(expected.len() < local_points.len(), "the outline crosses the camera plane");
+                    }
+                    assert_eq!(actual, expected, "projection and point clipping agree for every ring");
+                }
+            }
+        }
     }
 }

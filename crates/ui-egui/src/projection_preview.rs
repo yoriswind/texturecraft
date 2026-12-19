@@ -165,7 +165,7 @@ impl PreviewColors {
     /// The colours of the theme `tokens` resolve
     pub(crate) fn of(tokens: &UiTokens) -> Self {
         let color = &tokens.color;
-        PreviewColors { field: rgba_color(color.surface.sunken), text: rgba_color(color.text.normal), accent: rgba_color(color.accent.solid) }
+        PreviewColors { field: rgba_color(color.surface.sunken), text: rgba_color(color.text.normal), accent: rgba_color(color.accent.indicator) }
     }
 
     /// The colours of the theme the content painter `cx` paints in

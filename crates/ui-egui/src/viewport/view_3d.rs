@@ -9,7 +9,8 @@ use craft::ui::canvas_controls::StraightLinePreview;
 use craft::ui::contract::{Show as _, ShowContainer as _};
 use egui::{Pos2, Rect, Ui, pos2};
 use texturecraft_engine::Session;
-use texturecraft_engine::geom::glam::{Vec2, Vec3};
+use texturecraft_engine::geom::OrbitCamera;
+use texturecraft_engine::geom::glam::{Mat4, Vec2, Vec3};
 use texturecraft_render::{Frame, Shade, ViewKind};
 
 use super::drop_highlight;
@@ -156,7 +157,13 @@ pub(crate) fn orbit(app: &mut TextureCraftApp, delta: egui::Vec2) {
 
 /// A world point on screen in the 3D view `rect` (None behind the camera)
 pub(crate) fn project(app: &TextureCraftApp, rect: Rect, point: Vec3) -> Option<Pos2> {
-    let ndc = app.session.camera.project(point, rect.width() / rect.height().max(1.0))?;
+    let view_projection = app.session.camera.view_proj(rect.width() / rect.height().max(1.0));
+    project_with_view_projection(rect, view_projection, point)
+}
+
+/// Projects into the same view rectangle with a matrix shared by all points in an overlay.
+pub(super) fn project_with_view_projection(rect: Rect, view_projection: Mat4, point: Vec3) -> Option<Pos2> {
+    let ndc = OrbitCamera::project_with_view_projection(view_projection, point)?;
     Some(pos2(rect.left() + (ndc.x * 0.5 + 0.5) * rect.width(), rect.top() + (0.5 - ndc.y * 0.5) * rect.height()))
 }
 

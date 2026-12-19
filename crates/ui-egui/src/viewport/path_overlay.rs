@@ -679,7 +679,7 @@ impl Component for PathOverlay<'_> {
             };
             if scene.selected == Some(index) {
                 let shape = marker(radius + PATH_POINT_SELECTED_GROWTH);
-                draw.fill(&shape, draw.role(|c| c.accent.solid));
+                draw.fill(&shape, draw.role(|c| c.accent.indicator));
                 draw.stroke(&shape, StrokeWidth::Thin, halo);
             } else {
                 let shape = marker(radius);

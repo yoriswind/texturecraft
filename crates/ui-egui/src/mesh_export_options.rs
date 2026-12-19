@@ -1,8 +1,8 @@
 //! File > Export Mesh asks for the mesh export options first; Export then leads to the file choice
 
 use craft::behavior::IconId;
-use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, FieldLayout, Props as _, Show as _, ShowContainer as _, TooltipSpec};
+use craft::ui::choice::{Checkbox, Radio, RadioGroup, RadioKind};
+use craft::ui::contract::{Bind, FieldLayout, GroupHandle, Props as _, Show as _, ShowContainer as _, TooltipSpec};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::Icon;
 use craft::ui::form::Field;
@@ -43,38 +43,46 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui) {
         .opened(Bind::bound(&mut open))
         .buttons([FooterButton::new(tr("Export"), DialogRole::Accept), FooterButton::new(tr("Cancel"), DialogRole::Cancel)])
         .show(ui, |ui, _| {
-            ui.label(tr("Mesh export mode"));
-            ui.radio_value(&mut displaced, false, tr("Without displacement/tessellation"));
-            ui.add_enabled_ui(can_displace, |ui| {
-                ui.radio_value(&mut displaced, true, tr("With displacement/tessellation"));
-            });
-            ui.add_enabled_ui(!displaced, |ui| {
+            let displacement_label = tr("With displacement/tessellation");
+            RadioGroup::new(tr("Mesh export mode"), Bind::bound(&mut displaced)).show(ui, |ui, cx| {
+                let displaced_selected = cx.env.get::<GroupHandle<RadioKind<bool>>>().is(&true);
+                Radio::new(false).label(tr("Without displacement/tessellation")).show(ui);
+                Radio::new(true)
+                    .label(displacement_label)
+                    .enabled(can_displace)
+                    .tooltip(TooltipSpec::new(displacement_label).disabled_text(tr(NOT_AVAILABLE)))
+                    .show(ui);
                 option(
                     ui,
                     tr("Apply triangulation"),
+                    has_polygons && !displaced_selected,
                     |ui| {
-                        Checkbox::new(Bind::bound(&mut triangulate)).show(ui);
+                        Checkbox::new(Bind::bound(&mut triangulate))
+                            .enabled(has_polygons && !displaced_selected)
+                            .tooltip(TooltipSpec::new(tr("Apply triangulation")).disabled_text(tr(NOT_AVAILABLE)))
+                            .show(ui);
                     },
                     &[
                         tr("Splits every face with more than three corners into triangles; triangles stay as they are."),
                         tr("GLB always uses triangles; OBJ and USD preserve source polygons when the format and corner attributes allow it."),
                     ],
                 );
+                option(
+                    ui,
+                    tr("Recompute vertex normals"),
+                    !displaced_selected,
+                    |ui| {
+                        Checkbox::new(Bind::bound(&mut recompute_normals))
+                            .enabled(!displaced_selected)
+                            .tooltip(TooltipSpec::new(tr("Recompute vertex normals")).disabled_text(tr(NOT_AVAILABLE)))
+                            .show(ui);
+                    },
+                    &[
+                        tr("Replaces the mesh's vertex normals with newly computed ones in the exported file."),
+                        tr("On: smooth area-weighted normals from the exported geometry. Off: the project's stored normals. The project itself is not changed."),
+                    ],
+                );
             });
-            option(
-                ui,
-                tr("Recompute vertex normals"),
-                |ui| {
-                    Checkbox::new(Bind::bound(&mut recompute_normals))
-                        .enabled(!displaced)
-                        .tooltip(TooltipSpec::new(tr("Recompute vertex normals")).disabled_text(tr(NOT_AVAILABLE)))
-                        .show(ui);
-                },
-                &[
-                    tr("Replaces the mesh's vertex normals with newly computed ones in the exported file."),
-                    tr("On: smooth area-weighted normals from the exported geometry. Off: the project's stored normals. The project itself is not changed."),
-                ],
-            );
         });
 
     let updated = crate::state::MeshExportOptionsDraft { project_id, displaced, preserve_polygons: !triangulate && has_polygons, recompute_normals };
@@ -97,10 +105,11 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui) {
 /// An option row named `name`: the check box `check` shows, its name after
 /// it, and an info icon at the line's end whose tooltip holds the paragraphs `info`,
 /// separated by a blank line. The icon is named for its option, so each one is told apart.
-fn option(ui: &mut Ui, name: &str, mut check: impl FnMut(&mut Ui), info: &[&str]) {
+fn option(ui: &mut Ui, name: &str, enabled: bool, mut check: impl FnMut(&mut Ui), info: &[&str]) {
     let about = trf("About {option}", &[("option", &name)]);
     let note = info.join("\n\n");
     Field::new(name.to_owned())
+        .enabled(enabled)
         .level(1)
         .layout(FieldLayout::After)
         .trailing(move |ui, _| {

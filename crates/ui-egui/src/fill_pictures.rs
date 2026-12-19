@@ -39,8 +39,8 @@ struct Ink {
 impl Ink {
     fn of(draw: &Draw<'_>) -> Self {
         Ink {
-            accent: draw.role(|colors| colors.accent.solid),
-            accent_shade: draw.role(|colors| colors.accent.pressed),
+            accent: draw.role(|colors| colors.accent.indicator),
+            accent_shade: draw.role(|colors| colors.accent.indicator_pressed),
             accent_soft: draw.role(|colors| colors.accent.soft),
             field: draw.role(|colors| colors.surface.sunken),
             text: draw.role(|colors| colors.text.normal),

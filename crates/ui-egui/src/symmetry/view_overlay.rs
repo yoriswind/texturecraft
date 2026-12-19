@@ -160,7 +160,7 @@ pub(crate) fn overlay(app: &TextureCraftApp, draw: &Draw, rect: Rect, handles: &
 /// The manipulator: the radial square, the arrows with their cones and the center; the accent where dragged
 fn draw_manipulator(app: &TextureCraftApp, draw: &Draw, rect: Rect, manipulator: &SymmetryManipulator, handles: &SymmetryHandles) {
     // The framework theme has no view-scope accent (production used the accent's dark variant), so the theme accent lights the handle
-    let accent = draw.role(|colors| colors.accent.solid).egui();
+    let accent = draw.role(|colors| colors.accent.indicator).egui();
     let highlighted = handles.drag.map(|drag| drag.axes).or(handles.hover).unwrap_or_default();
     let all_highlighted = manipulator.arrows.iter().all(|arrow| highlighted[arrow.axis]);
     let axis_color = |axis: usize| draw.data_channel(AXIS_CHANNELS[axis]);

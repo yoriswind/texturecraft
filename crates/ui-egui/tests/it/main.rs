@@ -24,6 +24,7 @@ mod clone_source_view;
 mod close_unsaved;
 mod color_selection_editor;
 mod compare_mask_rows;
+mod control_states;
 mod display_environment;
 mod display_panel;
 mod display_post_effects;

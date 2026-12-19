@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use craft::host::target::ShellInfo;
-use craft::host::{AppInfo, Host};
+use craft::host::{AppIconSource, AppInfo, Host};
 use craft::ui::runtime::commands::CommandInput;
 use craft::ui::runtime::env::{RootEnv, Scale};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
@@ -24,6 +24,7 @@ use craft::ui::runtime::overlay::{self, OpenFilter};
 use craft::ui::runtime::pen::PenSource;
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use craft::ui::shell::embed::{self, CloseDecision};
+use craft::ui::text::NumberKeys;
 use craft::window::policy::Decision;
 use craft::window::system::WindowSystem;
 
@@ -113,7 +114,7 @@ pub fn install_headless(ctx: &egui::Context) {
 pub(crate) fn host() -> Arc<Host> {
     Arc::new(
         Host::builder(AppInfo { id: "texturecraft", name: "TextureCraft", version: texturecraft_engine::VERSION })
-            .icon_png(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.texturecraft.png"))
+            .app_icon(AppIconSource::new(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.texturecraft.png")))
             .build(),
     )
 }
@@ -125,7 +126,7 @@ impl TextureCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         feed_pen(ctx);
 
-        // TextureCraft applies the interface scale itself (`logic`), so the runtime keeps the zoom it applied last.
+        // Keep the current zoom because TextureCraft applies the interface scale in `logic`
         let scale = ctx.zoom_factor();
         embed::before_input(ctx, |output| self.frame_input(ctx, output, scale));
     }
@@ -141,6 +142,10 @@ impl TextureCraftApp {
 
         let (theme, mode) = self.ui.prefs.brightness.theme();
         let mut root = RootEnv::new().theme(theme).mode(mode).scale(Scale::new(scale)).accents(Some(self.ui.prefs.accent.seeds()));
+
+        // Enter commits a typed number and returns subsequent keys to the shortcuts
+        root.values.set(NumberKeys::Bar);
+
         // As the shortcuts always did, a held key runs its command again on each repeat
         root.shortcuts_repeat = true;
 
@@ -152,6 +157,7 @@ impl TextureCraftApp {
         if let Some(catalog) = self.bindings.catalog() {
             commands = commands.catalog(catalog);
         }
+
         FrameInput::new(root).commands(commands).host(Arc::clone(&self.framework_host))
     }
 

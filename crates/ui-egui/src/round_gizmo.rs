@@ -380,7 +380,7 @@ impl Gizmo for RoundGizmo {
 /// A size handle that stretches one way: a double arrow through `at` along `along` in the handle fill (lit: the accent), over the overlay halo like the axis arrows
 fn size_arrow(draw: &Draw<'_>, style: &StyleCx<'_>, at: Pos2, along: egui::Vec2, state: &StateSet) {
     let colors = &style.tokens.color;
-    let fill = style.color(if is_lit(state) { colors.accent.hover } else { colors.overlay.handle_fill });
+    let fill = style.color(if is_lit(state) { colors.accent.indicator_hover } else { colors.overlay.handle_fill });
     let side = along.rot90() * SIZE_ARROW_HEAD_HALF_WIDTH;
     let shaft = PaintShape::Path(vec![at - along * (SIZE_ARROW - SIZE_ARROW_HEAD), at + along * (SIZE_ARROW - SIZE_ARROW_HEAD)]);
     draw.stroke(&shaft, DataWidth::points(SHAFT_WIDTH + SHAFT_HALO_EXTRA_WIDTH), style.color(colors.overlay.halo));

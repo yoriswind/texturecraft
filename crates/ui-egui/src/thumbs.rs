@@ -26,7 +26,6 @@ use texturecraft_engine::orb_preview::{MAX_PREVIEW_SIZE_PX, OrbPreview};
 use texturecraft_engine::paint::{BrushAlpha, BrushSettings};
 use texturecraft_engine::texel::linear_to_srgb;
 
-// PLAN: `BrushPicture` (pt.T10) is added to `brush_pictures.rs` by tools-w3; this import resolves once that set lands
 use crate::brush_pictures::BrushPicture;
 use crate::mask_preview_image::mask_preview_image;
 use crate::material_preview_image::material_preview_image;
@@ -159,10 +158,11 @@ impl AppThumbKey {
         AppThumbKey::new(format!("custom:{}", file.display()), AppPicture::Custom(file.to_path_buf()))
     }
 
-    /// A brush picture of the brush panels, one per `place`: two brush pictures shown at once would otherwise replace
-    /// each other's picture every frame.
+    /// A brush picture of the brush panels, one per `place` and kind of picture: two brush pictures shown at once
+    /// would otherwise replace each other's picture every frame (the Orientation stamp and the jitter strip of one
+    /// sheet flickered between each other).
     pub(crate) fn brush(picture: BrushPicture, place: impl Hash + Debug) -> Self {
-        AppThumbKey::new(format!("brush-picture:{place:?}"), AppPicture::Brush(picture))
+        AppThumbKey::new(format!("brush-picture:{place:?}:{}", picture.kind()), AppPicture::Brush(picture))
     }
 
     /// `material` on the preview orb, one picture per `place`.
@@ -450,9 +450,7 @@ impl ThumbSource<AppThumbKey> for AppThumbs {
                 lease(image.as_ref())
             }
             AppPicture::IdMap(map, _) => Some(Arc::new(Arc::downgrade(map))),
-            // PLAN: assumed `BrushPicture::guard(&self) -> Option<Arc<dyn Any + Send + Sync>>` (pt.T10, tools-w3)
             AppPicture::Brush(picture) => picture.guard(),
-            // PLAN: assumed `OrbMaterial::held_images(&self) -> Vec<Arc<ImageRes>>` (pp.A11, properties-w8)
             AppPicture::Orb(material) => lease(&material.held_images()),
             AppPicture::Shelf(_) | AppPicture::Custom(_) => None,
         }
@@ -464,9 +462,7 @@ impl ThumbSource<AppThumbKey> for AppThumbs {
             AppPicture::Stencil(image) => Revision::of(&address(image)),
             AppPicture::IdMap(map, _) => Revision::of(&address(map)),
             AppPicture::Custom(file) => Revision::of(&(file, self.files())),
-            // PLAN: assumed `BrushPicture::revision(&self) -> Revision` (pt.T10, tools-w3)
             AppPicture::Brush(picture) => picture.revision(),
-            // PLAN: assumed `OrbMaterial::revision(&self) -> Revision` (pp.A11, properties-w8)
             AppPicture::Orb(material) => material.revision(),
         }
     }
@@ -484,11 +480,9 @@ impl ThumbSource<AppThumbKey> for AppThumbs {
                 let file = file.clone();
                 ThumbRender::Later(Box::new(move |_: &Cancel| custom_image(&file)))
             }
-            // PLAN: assumed `BrushPicture::render(&self, request: &ThumbRequest) -> ThumbRender` (pt.T10, tools-w3)
             AppPicture::Brush(picture) => picture.render(request),
             AppPicture::Orb(material) => {
                 let material = Arc::clone(material);
-                // PLAN: assumed `material_orb::render(&OrbMaterial, usize) -> ColorImage`, coverage as alpha (pp.A11, L-27)
                 self.later(move |_| Ok(LoadedPicture::Image(crate::material_orb::render(&material, side as usize))))
             }
         }
@@ -651,12 +645,13 @@ impl Thumbs {
     /// A `Picture` of `key`, named `label`; a brush picture takes its kind's aspect.
     pub(crate) fn picture(&self, label: impl Into<Label>, key: AppThumbKey) -> Picture<'_> {
         let aspect = match &key.picture {
-            // PLAN: assumed `BrushPicture::aspect(&self) -> f32` (pt.T10, tools-w3)
             AppPicture::Brush(picture) => Some(ThumbAspect::from_ratio(picture.aspect())),
             _ => None,
         };
         let store = self.store(&key);
-        let picture = Picture::rendered(label, key.clone(), store, &*self.source).priority(key.priority);
+        let priority = key.priority;
+
+        let picture = Picture::rendered(label, key, store, &*self.source).priority(priority);
         match aspect {
             Some(aspect) => picture.aspect(aspect),
             None => picture,
@@ -683,12 +678,13 @@ impl Thumbs {
     /// Follows `session`, once per frame: the pictures start nothing while the user works, and when the project
     /// changed, pictures of removed or replaced resources, bakes, stencils and generators go.
     pub(crate) fn sync(&self, session: &Session) {
-        // Native jobs wait for an idle user on their lane (`AppThumbs::later`); the browser runs them on the UI thread,
-        // so its worker store is held instead
+        // Native jobs wait for idle on their lane
+        // Hold the browser's worker store during input because its jobs run on the UI thread
         let held = self.source.held.load(Ordering::Acquire);
         self.pictures.hold(held);
         #[cfg(target_arch = "wasm32")]
         self.workers.hold(held || self.source.activity.is_active());
+
         let Some(project_changed) = self.source.observe(session) else { return };
 
         for store in self.stores() {
@@ -921,6 +917,7 @@ mod tests {
                 let (finished, completion) = mpsc::channel();
                 let device: Arc<dyn CompositeDevice> = Arc::new(PausedPreviewDevice { activity: Arc::clone(&activity), entered, finished });
                 let thumbs = Thumbs::new(&Context::default(), Arc::clone(&activity));
+
                 // The handle holds the device weakly: `device` keeps it for the iteration
                 thumbs.preview_device().set(Some(Arc::clone(&device)), &crate::notices::Notices::new());
                 let ThumbRender::Later(job) = thumbs.source.render(&AppThumbKey::shelf(preview), &request()) else { panic!("a job") };
@@ -932,8 +929,7 @@ mod tests {
                     let _ = done.send(());
                 });
 
-                // Instrumented rendering can take much longer to reach the deliberately paused device; cancelling
-                // must still complete within the bound
+                // Allow extra startup time under instrumentation while keeping the cancellation deadline short
                 started.recv_timeout(Duration::from_secs(180)).expect("the device received its shelf preview");
                 cancel.cancel();
                 let cancelled = completion.recv_timeout(Duration::from_secs(3));
@@ -943,6 +939,48 @@ mod tests {
 
             assert!(outcomes.iter().all(|(cancelled, ended)| *cancelled == Ok(true) && *ended), "a cancelled render keeps running: {outcomes:?}");
         }
+    }
+
+    /// The brush sheet shows its Orientation stamp and its jitter strip from one place: each must keep a picture of its
+    /// own, or the two replace each other every frame and the stamp flickers (#1335)
+    #[test]
+    fn brush_pictures_of_one_place_keep_pictures_of_their_own() {
+        let brush = BrushSettings::default();
+        let tint = [u8::MAX; 3];
+        let place = "one sheet";
+        let keys = [
+            AppThumbKey::brush(BrushPicture::stroke(&brush, None, crate::brush_pictures::StrokeTint::Flat(tint)), place),
+            AppThumbKey::brush(BrushPicture::stamp(&brush, None, tint), place),
+            AppThumbKey::brush(BrushPicture::jitter(&brush, None, tint), place),
+            AppThumbKey::brush(BrushPicture::alpha(&brush, None, tint), place),
+        ];
+
+        for (at, key) in keys.iter().enumerate() {
+            assert!(keys.iter().skip(at + 1).all(|other| other != key), "two brush pictures of one place share a picture: {:?}", key.id);
+        }
+        assert!(AppThumbKey::brush(BrushPicture::stamp(&brush, None, tint), place) == keys[1], "a stamp stays the same picture as its inputs repeat");
+
+        let warm_requests = |keys: &[AppThumbKey]| {
+            let thumbs = thumbs();
+            let mut textures = Vec::new();
+            let mut uploads = Vec::new();
+
+            for _ in 0..4 {
+                let mut output = thumbs.ctx.run_ui(egui::RawInput::default(), |ui| {
+                    textures = keys.iter().map(|key| thumbs.texture(ui.ctx(), key, 288.0, Priority::VISIBLE)).collect();
+                });
+                uploads.push(output.textures_delta.set.iter().filter(|(id, _)| **id != TextureId::Managed(0)).count());
+                output.textures_delta.clear();
+            }
+
+            (textures, uploads)
+        };
+        let (textures, uploads) = warm_requests(&keys[1..3]);
+
+        assert!(textures.iter().all(Option::is_some), "both visible previews settle");
+        assert_ne!(textures[0], textures[1], "the stamp and strip keep distinct textures");
+        assert!(uploads[1..].iter().all(|count| *count == 0), "unchanged previews reuse their textures: {uploads:?}");
+        eprintln!("stamp and jitter uploads across four frames: {uploads:?}");
     }
 
     #[test]

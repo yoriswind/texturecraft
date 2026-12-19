@@ -524,7 +524,7 @@ pub(crate) fn is_lit(state: &StateSet) -> bool {
 
 /// The colour of a shaft or ring in `color`: the accent's hover colour while its handle is lit
 fn lit_color(style: &StyleCx<'_>, color: StyleColor, state: &StateSet) -> StyleColor {
-    if is_lit(state) { style.color(style.tokens.color.accent.hover) } else { color }
+    if is_lit(state) { style.color(style.tokens.color.accent.indicator_hover) } else { color }
 }
 
 /// A turn ring through `ring` in `color` (lit: the accent) over the overlay halo, so it reads on any model
@@ -561,12 +561,18 @@ pub(crate) fn move_handles(
     draw.handle(&style.handle(), HandleShape::Square, center, square);
 }
 
-/// A gizmo's dashed outline through `points`: the overlay stroke over its halo, so it reads on any model
+/// A gizmo's dashed outline through `points`: light dashes (the pointer's colour, `overlay.cursor`, which the theme pins
+/// apart from the accent) over the overlay halo, so it reads on any model, as the outline was before the move to
+/// craft-libs
 pub(crate) fn dashed_outline(draw: &Draw<'_>, style: &StyleCx<'_>, points: &[Pos2]) {
+    const DASH_LENGTH_POINTS: f32 = 6.0;
+    const GAP_LENGTH_POINTS: f32 = 4.0;
+
     let overlay = &style.tokens.color.overlay;
-    let pattern = Dashes::new(6.0, 4.0);
+    let pattern = Dashes::new(DASH_LENGTH_POINTS, GAP_LENGTH_POINTS);
+
     draw.dashed(points, pattern, StrokeWidth::Thick, style.color(overlay.halo));
-    draw.dashed(points, pattern, StrokeWidth::Thin, style.color(overlay.stroke));
+    draw.dashed(points, pattern, StrokeWidth::Thin, style.color(overlay.cursor));
 }
 
 /// An arrow head's half width, as a share of its length

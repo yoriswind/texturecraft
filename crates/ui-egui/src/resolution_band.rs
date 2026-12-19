@@ -167,7 +167,7 @@ impl Glyph for RatioGlyph {
         painter.rect_filled(Rect::from_center_size(rect.center(), vec2(side, side)), CornerRadius::ZERO, rgba_color(colors.text.muted));
         if self.related {
             let side = TEXTURE_SET_SIDE * rect.width();
-            let stroke = Stroke::new(StrokeWidth::Thin.points(tokens, painter.pixels_per_point()), rgba_color(colors.accent.solid));
+            let stroke = Stroke::new(StrokeWidth::Thin.points(tokens, painter.pixels_per_point()), rgba_color(colors.accent.indicator));
             painter.rect_stroke(Rect::from_center_size(rect.center(), vec2(side, side)), CornerRadius::ZERO, stroke, StrokeKind::Inside);
         }
     }

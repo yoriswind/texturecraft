@@ -552,8 +552,8 @@ pub(crate) fn command_states(app: &TextureCraftApp, ctx: &egui::Context) -> Comm
 pub(crate) fn sync(app: &mut TextureCraftApp, ctx: &egui::Context) {
     use std::hash::{Hash, Hasher};
 
-    // The bar's labels carry the language, the recent list, the project flag and the tool: the model is rebuilt only when
-    // one of them changes. The states and keys are applied on top and write the bar only when an item differs.
+    // Rebuild the menu model only when language, recent projects, project state or tool changes
+    // Apply state and keys separately so they can update without rebuilding the bar
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     crate::i18n::current().code.to_string().hash(&mut hasher);
     app.ui.recent.hash(&mut hasher);
@@ -572,7 +572,8 @@ pub(crate) fn sync(app: &mut TextureCraftApp, ctx: &egui::Context) {
     let states = command_states(app, ctx);
     apply_state(&mut app.menu_bar, |command| match states.get(command) {
         Some(state) => ItemState::default().enabled(state.is_enabled()).checked(state.is_checked()),
-        None => ItemState::default(),
+        // Unavailable items have no keymap state but must stay disabled
+        None => ItemState::default().enabled(!UNAVAILABLE.contains(&command.id.as_str())),
     });
     apply_keymap(&mut app.menu_bar, app.bindings.map());
 

@@ -29,8 +29,9 @@ const STRIP_REACH_SHARE: f32 = 0.85;
 /// The least spacing between the strip's dabs, in stamp diameters, so each dab reads on its own
 const STRIP_DAB_SPACING: f32 = 1.4;
 
-/// The jitter strip's width for its height: room for a row of dabs at [`STRIP_DAB_SPACING`]
-const JITTER_ASPECT: f32 = 6.0;
+/// The pre-port strip was about 300 points wide by 40 high. At this aspect the default spacing leaves
+/// room for six dabs, including the space on either side of their centres.
+const JITTER_ASPECT: f32 = 7.5;
 
 /// What a brush stroke picture's columns are tinted with
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -118,7 +119,8 @@ impl BrushPicture {
         }
     }
 
-    fn kind(&self) -> u8 {
+    /// Which picture this is: the stroke, the stamp, the jitter strip or the alpha
+    pub(crate) fn kind(&self) -> u8 {
         match self {
             BrushPicture::Stroke { .. } => 0,
             BrushPicture::Stamp { .. } => 1,
@@ -253,6 +255,14 @@ fn column_tint(tints: &[[u8; 3]], x: usize) -> [u8; 3] {
     tints.get(x).copied().unwrap_or([u8::MAX; 3])
 }
 
+/// Outline the jitter well in the same control edge ink as the Angle dial.
+pub(crate) fn jitter_border(cx: &ContentPainterCx, rect: Rect) {
+    cx.with_draw(|draw| {
+        let outline = PaintShape::Rect(rect, egui::CornerRadius::ZERO);
+        draw.stroke(&outline, StrokeWidth::Thin, draw.role(|colors| colors.line.control_edge));
+    });
+}
+
 /// The dial around the Orientation picture's stamp: a ring in the control edge ink and an accent tick at `angle`
 /// degrees (counter-clockwise from the right, as the stamp turns)
 pub(crate) fn dial_ring(cx: &ContentPainterCx, rect: Rect, angle: f32) {
@@ -262,7 +272,7 @@ pub(crate) fn dial_ring(cx: &ContentPainterCx, rect: Rect, angle: f32) {
     let at = |reach: f32| pos2(center.x + reach * cos, center.y - reach * sin);
     cx.with_draw(|draw| {
         draw.stroke(&PaintShape::Circle(center, ring), StrokeWidth::Thin, draw.role(|colors| colors.line.control_edge));
-        draw.stroke(&PaintShape::Path(vec![at(ring - TICK_REACH), at(ring + TICK_REACH)]), StrokeWidth::Medium, draw.role(|colors| colors.accent.solid));
+        draw.stroke(&PaintShape::Path(vec![at(ring - TICK_REACH), at(ring + TICK_REACH)]), StrokeWidth::Medium, draw.role(|colors| colors.accent.indicator));
     });
 }
 
@@ -300,7 +310,7 @@ pub(crate) fn alignment_picture(cx: &ContentPainterCx, rect: Rect, alignment: Al
     };
     cx.with_draw(|draw| {
         draw.stroke(&PaintShape::Path(line(-1.0, 1.0, 0.0)), StrokeWidth::Thin, draw.role(|colors| colors.text.muted));
-        draw.stroke(&PaintShape::Path(stamp), StrokeWidth::Medium, draw.role(|colors| colors.accent.solid));
+        draw.stroke(&PaintShape::Path(stamp), StrokeWidth::Medium, draw.role(|colors| colors.accent.indicator));
     });
 }
 
@@ -326,6 +336,20 @@ mod tests {
 
         assert!(picture(&upright).iter().any(|pixel| pixel.a() > 0), "the stamp shows");
         assert_ne!(picture(&upright), picture(&turned));
+    }
+
+    /// With the default spacing, the pre-port strip shows six separate dabs across the Properties panel.
+    #[test]
+    fn the_default_jitter_preview_fits_six_distinct_dabs() {
+        let picture = BrushPicture::jitter(&BrushSettings::default(), None, [u8::MAX; 3]);
+        let ThumbRender::Ready(strip) = picture.render(&ThumbRequest::for_cell(288.0, 1.0)) else {
+            panic!("the default brush has a preview");
+        };
+
+        let middle = strip.pixels.chunks(strip.size[0]).nth(strip.size[1] / 2).unwrap();
+        let dabs = middle.split(|pixel| pixel.a() == 0).filter(|run| !run.is_empty()).count();
+
+        assert_eq!(dabs, 6);
     }
 
     #[test]

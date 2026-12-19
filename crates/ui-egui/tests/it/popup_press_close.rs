@@ -104,6 +104,50 @@ fn open_brush_presets(harness: &mut Harness<'_, TextureCraftApp>) {
 }
 
 #[test]
+fn brush_presets_open_above_the_button_with_flat_groups_and_a_scrolling_save_row() {
+    let mut harness = app(&MemoryStorage::default());
+    harness.state_mut().session.brush_presets = Default::default();
+    harness.set_size(vec2(1600.0, 1100.0));
+    harness.run_steps(SETTLE_FRAMES);
+    open_brush_presets(&mut harness);
+
+    let button = harness.get_by_role_and_label(Role::Button, PRESETS).rect();
+    let list = harness.get_by_role_and_label(Role::List, PRESETS).rect();
+    assert!(list.bottom() <= button.top(), "the presets open over Layers when there is room above the button");
+    let title = harness.get_by_role_and_label(Role::Heading, "Basic").rect();
+    let first = harness.get_by_label("Basic hard").rect();
+    assert!(title.bottom() <= first.top(), "the category heads its presets");
+    let save_button = |h: &Harness<'_, TextureCraftApp>| h.get_by_role_and_label(Role::Button, "Save current brush").rect();
+    assert!(save_button(&harness).top() >= list.bottom(), "the save form follows the presets below the visible rows");
+
+    harness.hover_at(first.center());
+    harness.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -list.height()),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    harness.run_steps(SETTLE_FRAMES);
+
+    let save = save_button(&harness);
+    assert!(list.contains_rect(save), "the save action {save:?} scrolls into view inside the list {list:?}");
+
+    // Saving through the scrolled row must update the list and clear the name
+    let name = "My test brush";
+    harness.get_by_role_and_label(Role::TextInput, "Brush name").click();
+    harness.run_steps(SETTLE_FRAMES);
+    harness.event(Event::Text(name.into()));
+    harness.run_steps(SETTLE_FRAMES);
+    harness.get_by_role_and_label(Role::Button, "Save current brush").click();
+    harness.run_steps(SETTLE_FRAMES);
+
+    assert!(harness.state().session.brush_presets.find(name).is_some());
+    assert!(harness.query_by_label(name).is_some());
+    assert!(harness.get_by_role_and_label(Role::Button, "Save current brush").accesskit_node().is_disabled());
+}
+
+#[test]
 fn a_stroke_on_the_model_closes_the_brush_presets_in_the_default_and_a_restored_rearranged_layout() {
     let check_stroke = |mut harness: Harness<'_, TextureCraftApp>, layout: &str| {
         open_brush_presets(&mut harness);

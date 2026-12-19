@@ -432,7 +432,7 @@ pub struct GpuLink {
     /// frame was painted, e.g. a WebGPU surface not ready yet): send everything again.
     pub lost: Arc<AtomicBool>,
     /// Scene syncs of dropped, unpainted view callbacks, which the next drawn view applies first.
-    pub(crate) dropped: DroppedSyncs,
+    pub(crate) dropped: Arc<DroppedSyncs>,
     mesh_id: u64,
     sets: Vec<SetLayout>,
     /// The display shift the GPU has (`Prefs::viewport_texture`).
@@ -678,7 +678,7 @@ pub(crate) fn init(
         reports,
         viewport_cache_bytes,
         lost: Arc::new(AtomicBool::new(false)),
-        dropped: DroppedSyncs::default(),
+        dropped: Arc::new(DroppedSyncs::waking(ctx.clone())),
         mesh_id: 0,
         sets: Vec::new(),
         shift: 0,
@@ -1888,13 +1888,16 @@ pub struct ViewCallback {
     /// [`GpuLink::lost`].
     pub lost: Arc<AtomicBool>,
     /// [`GpuLink::dropped`]: where this callback's scene changes go when it is dropped unpainted.
-    pub(crate) dropped: DroppedSyncs,
+    /// Paint records retained by egui must not keep the window context and its pending updates alive.
+    pub(crate) dropped: Weak<DroppedSyncs>,
 }
 
 impl Drop for ViewCallback {
     fn drop(&mut self) {
-        if let Some(sync) = self.sync.get_mut().unwrap_or_else(PoisonError::into_inner).take() {
-            self.dropped.keep(sync, &self.lost);
+        if let Some(sync) = self.sync.get_mut().unwrap_or_else(PoisonError::into_inner).take()
+            && let Some(dropped) = self.dropped.upgrade()
+        {
+            dropped.keep(sync, &self.lost);
         }
     }
 }
@@ -1941,8 +1944,10 @@ impl CallbackTrait for ViewCallback {
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let Some(gpu) = resources.get_mut::<GpuState>() else { return Vec::new() };
+        let Some(dropped) = self.dropped.upgrade() else { return Vec::new() };
+
         // Scene changes of callbacks dropped unpainted (a discarded pass) come first, in the order they were made
-        let mut syncs = self.dropped.take();
+        let mut syncs = dropped.take();
         syncs.extend(self.sync.lock().unwrap_or_else(PoisonError::into_inner).take());
         let environment = syncs.iter_mut().filter_map(|sync| sync.env.take()).last();
         #[cfg(not(target_arch = "wasm32"))]
@@ -2110,6 +2115,8 @@ impl CallbackTrait for ViewCallback {
 
     fn paint(&self, info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &CallbackResources) {
         let Some(gpu) = resources.get::<GpuState>() else { return };
+        let Some(_dropped) = self.dropped.upgrade() else { return };
+
         let [sw, sh] = info.screen_size_px;
         let clip = info.clip_rect_in_pixels();
         if clip.width_px <= 0 || clip.height_px <= 0 || sw == 0 || sh == 0 {
@@ -2366,7 +2373,7 @@ pub(crate) mod tests {
             reports: Arc::default(),
             viewport_cache_bytes: Arc::new(AtomicU64::new(CACHE_NOT_SAMPLED)),
             lost: Arc::default(),
-            dropped: DroppedSyncs::default(),
+            dropped: Arc::default(),
             mesh_id: 0,
             sets: Vec::new(),
             shift: 0,
@@ -2706,13 +2713,15 @@ pub(crate) mod tests {
         let all = texturecraft_engine::compose::all_tiles(1024, 1024);
         let mut gpu = link();
 
-        // The zoomed square spans four by four tiles at the lower right of the atlas: 64-texel tiles 12..16 are texels 768..1024, a 512 pt pane at 2 pt per texel centred on texel 896
-        // Fit zoom 1 puts the atlas's 1024 texels across 0.92 of the pane, so 2 pt per texel is 4 / 0.92 fit units
+        // At two points per texel the pane covers tiles 12..16 on both axes
+        // Divide by the fit fraction because the atlas normally fills 92% of the pane
         let saved = crate::uv_view::SavedUvView { center: [896.0, 896.0], zoom: 4.0 / 0.92, rotation: 0.0, frame_request: false };
         let view = saved.into_view(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(512.0, 512.0)), (1024, 1024));
         let bounds = crate::uv_view::uv_visible_bounds(&view, (1024, 1024));
+
         let out = gpu.sync_view(&mut s, None, None, 0, FRAME_BUDGET_MS, Some(bounds));
         let coords: BTreeSet<_> = out.tiles.iter().map(|t| (t.2, t.3)).collect();
+
         for x in 12..16 {
             for y in 12..16 {
                 assert!(coords.contains(&(x, y)), "missing visible tile ({x}, {y})");
@@ -2720,6 +2729,7 @@ pub(crate) mod tests {
         }
         assert_eq!(coords.len(), UPLOAD_CHUNK);
         assert_eq!(coords.len() + s.caches[0].upload.len(), all.len());
+
         s.caches[0].upload.extend(all);
         let brush = Vec2::new(0.96875, 0.34375);
         s.begin_stroke_uv(brush, 1.0).unwrap();
@@ -2727,12 +2737,14 @@ pub(crate) mod tests {
         assert_eq!(out.tiles.first().map(|t| (t.2, t.3)), Some((15, 5)));
         s.end_stroke().unwrap();
         s.update();
+
         s.caches[0].upload.extend(texturecraft_engine::compose::all_tiles(1024, 1024));
         let tap = Vec2::splat(0.96875);
         s.begin_stroke_uv(tap, 1.0).unwrap();
         s.end_stroke().unwrap();
         let out = gpu.sync(&mut s, None, None, 0, FRAME_BUDGET_MS);
         assert_eq!(out.tiles.first().map(|t| (t.2, t.3)), Some((15, 15)), "a tap released in one frame must still reach the first upload");
+
         let frame = Frame {
             view_id: 0,
             size: [64, 64],
@@ -2742,17 +2754,19 @@ pub(crate) mod tests {
             visible: vec![true],
             overlay: Vec::new(),
         };
-        // A pass egui discards drops its callback unpainted: the next drawn view applies the update the link already counts as sent
+
+        // The next view must apply the discarded pass's update because the link counts it as sent
         let callback = ViewCallback {
             frame,
             set_heights: Vec::new(),
             sync: Mutex::new(Some(out)),
             rect: egui::Rect::ZERO,
             lost: gpu.lost.clone(),
-            dropped: gpu.dropped.clone(),
+            dropped: Arc::downgrade(&gpu.dropped),
         };
         drop(callback);
         let next = gpu.sync(&mut s, None, None, 0, FRAME_BUDGET_MS);
+
         assert!(next.mesh.is_none(), "a dropped callback does not make the next pass send the whole scene again");
         let mut kept = gpu.dropped.take();
         assert_eq!(kept.len(), 1, "the dropped callback's update waits for the next drawn view");
@@ -2763,6 +2777,62 @@ pub(crate) mod tests {
             let (_, errors, _) = replay.apply_display(&mut gpu.renderer, &gpu.device, &gpu.queue);
             assert!(errors.is_empty());
             assert!(!s.tile_demand(None).focused(), "a consumed callback clears the released dab's priority");
+        }
+    }
+
+    #[test]
+    fn retained_paint_callbacks_release_the_window_and_its_scene_updates() {
+        for window in 0..3 {
+            let ctx = egui::Context::default();
+            let marker = Arc::new(());
+            let window_lifetime = Arc::downgrade(&marker);
+            ctx.data_mut(|data| data.insert_temp(egui::Id::unique("window lifetime"), marker));
+            let mut gpu = link();
+            gpu.dropped = Arc::new(DroppedSyncs::waking(ctx.clone()));
+            let mesh = Arc::new(primitives::plane(1.0, 1));
+            let queued_mesh = Arc::downgrade(&mesh);
+            gpu.dropped.keep(SceneSync { mesh: Some((mesh, window)), ..SceneSync::default() }, &gpu.lost);
+
+            let pending_mesh = Arc::new(primitives::plane(2.0, 1));
+            let callback_mesh = Arc::downgrade(&pending_mesh);
+
+            let session = session(false);
+            let callback = egui_wgpu::Callback::new_paint_callback(
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(64.0)),
+                ViewCallback {
+                    frame: Frame {
+                        view_id: 0,
+                        size: [64, 64],
+                        kind: texturecraft_render::ViewKind::Scene,
+                        camera: session.camera,
+                        shade: Default::default(),
+                        visible: vec![true],
+                        overlay: Vec::new(),
+                    },
+                    set_heights: Vec::new(),
+                    sync: Mutex::new(Some(SceneSync { mesh: Some((pending_mesh, window)), ..SceneSync::default() })),
+                    rect: egui::Rect::ZERO,
+                    lost: gpu.lost.clone(),
+                    dropped: Arc::downgrade(&gpu.dropped),
+                },
+            );
+
+            // The dock memo retains its egui paint records even for a view that cannot be replayed
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mark = ctx.pass_mark();
+                ui.painter().add(callback.clone());
+                let record = ctx.pass_records_since(&mark);
+                assert!(record.paints_callback());
+                ctx.data_mut(|data| data.insert_temp(egui::Id::unique("dock record"), record));
+            })
+            .textures_delta
+            .clear();
+
+            drop((callback, gpu, ctx));
+
+            assert!(window_lifetime.upgrade().is_none(), "window {window} is still retained");
+            assert!(queued_mesh.upgrade().is_none(), "window {window}'s queued mesh is still retained");
+            assert!(callback_mesh.upgrade().is_none(), "window {window}'s unpainted callback mesh is still retained");
         }
     }
 

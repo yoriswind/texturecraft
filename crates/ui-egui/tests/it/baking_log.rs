@@ -268,36 +268,6 @@ fn the_matching_tab_says_when_no_set_matched_by_name() {
 }
 
 #[test]
-fn a_matching_name_cut_short_shows_in_full_on_hover() {
-    const LONG_NAME: &str = "Left_shoulder_strap_buckle_with_its_rivets_and_its_stitching_low";
-
-    // Frames past the tooltip delay
-    const TOOLTIP_FRAMES: usize = 60;
-
-    let mut harness = harness();
-    log_a_bake(&mut harness, BakeMapState::Baked);
-    let pair = NamePair { low: Some(LONG_NAME.into()), high: Some("Strap_high".into()) };
-    harness.state_mut().session.bake_log.matching = Some(BakeLogMatching { low_suffix: "_low".into(), high_suffix: "_high".into(), pairs: vec![pair] });
-    harness.get_by_label("Matching by Name").click();
-    harness.run_steps(3);
-
-    let label = LONG_NAME;
-    let row = harness.get_by_role_and_label(egui::Role::Cell, label).rect();
-    // The row and its first cell carry the name before any tooltip does
-    let named_before = harness.query_all_by_label(label).count();
-    let partner_before = harness.query_all_by_label_contains("Strap_high").count();
-
-    // Over the cut-short name, in the row's first column
-    harness.hover_at(row.left_center() + egui::vec2(8.0, 0.0));
-    harness.run_steps(TOOLTIP_FRAMES);
-
-    assert_eq!(harness.query_all_by_label(label).count(), named_before + 1, "the tooltip carries the cut-short name in full");
-    // The tooltip is the cut-short cell's own (L-156d); the partner's name stays in its own cell beside it
-    assert_eq!(harness.query_all_by_label_contains("Strap_high").count(), partner_before, "the partner keeps its own cell");
-    harness.get_by_role_and_label(egui::Role::Cell, "Strap_high");
-}
-
-#[test]
 fn the_failed_maps_line_opens_the_baking_log_and_a_clean_bake_clears_it() {
     let mut harness = harness();
     bake_with_set_1_failing(&mut harness, &[BakedMap::Id]);

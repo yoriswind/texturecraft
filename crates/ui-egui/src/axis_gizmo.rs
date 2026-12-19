@@ -10,14 +10,14 @@ use texturecraft_engine::geom::glam::{Mat4, Vec3};
 
 use crate::i18n::tr;
 
-/// The gizmo's look: its side and the data colours of its axes.
+/// The gizmo's look: the length of its axis lines and the data colours of its axes.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct AxisGizmoStyle {
     #[style(metrics)]
     metrics: Metrics,
-    /// The side of the square the gizmo takes.
-    side: f32,
+    /// The length of an axis seen side on, from the centre to the start of its letter.
+    arm: f32,
     /// X and U.
     red: StyleColor,
     /// Y and V.
@@ -91,6 +91,24 @@ pub(crate) fn uv_directions(view: &CanvasView) -> (Vec2, Vec2) {
     (unit(DocVec::new(1.0, 0.0)), unit(DocVec::new(0.0, -1.0)))
 }
 
+/// The text of an axis letter.
+fn letter_run(letter: &str, color: StyleColor) -> TextRun<'_> {
+    TextRun::new(letter).role(TypeRole::Caption).color(color)
+}
+
+/// The side of the gizmo's square: space for the arm and its letter in either direction from the centre.
+fn gizmo_side(arm_length: f32, letter_size: f32) -> f32 {
+    2.0 * (arm_length + letter_size)
+}
+
+/// Where an axis pointing along `direction` (at most one point long) ends and where its letter, `letter_size` across, is
+/// centred, in a gizmo centred on `center` that reaches `reach` from it: the letter at the end of the reach, the line
+/// stopping short of it.
+fn axis_mark(center: egui::Pos2, reach: f32, letter_size: f32, direction: Vec2) -> (egui::Pos2, egui::Pos2) {
+    let arm_length = (reach - letter_size).max(0.0);
+    (center + direction * arm_length, center + direction * (arm_length + letter_size * 0.5))
+}
+
 /// `v`, or zero when a degenerate view made it not a number.
 fn finite_or_zero(v: Vec2) -> Vec2 {
     if v.is_finite() { v } else { Vec2::ZERO }
@@ -107,10 +125,10 @@ impl Component for AxisGizmo {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: AxisGizmoStyleKey) -> AxisGizmoStyle {
-        let side = cx.tokens.size.control.md;
         AxisGizmoStyle {
-            metrics: Metrics::new().min_size(Vec2::splat(side)),
-            side,
+            metrics: Metrics::new(),
+            // A standard icon long, as the old gizmo's lines were
+            arm: cx.tokens.size.icon.md,
             red: cx.color(cx.tokens.color.data.red),
             green: cx.color(cx.tokens.color.data.green),
             blue: cx.color(cx.tokens.color.data.blue),
@@ -118,8 +136,10 @@ impl Component for AxisGizmo {
         }
     }
 
+    /// A square that holds an axis line `arm` long and its letter after it, in any direction
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.side)
+        let largest_letter_size = self.axes.iter().map(|axis| cx.layout(&letter_run(axis.letter, cx.style.text)).size().max_elem()).fold(0.0, f32::max);
+        Vec2::splat(gizmo_side(cx.style.arm, largest_letter_size))
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -127,19 +147,16 @@ impl Component for AxisGizmo {
         let draw = ui.draw();
         let center = rect.center();
         let reach = rect.width().min(rect.height()) * 0.5;
+
         for axis in &self.axes {
             let color = match axis.hue {
                 Hue::Red => cx.style.red,
                 Hue::Green => cx.style.green,
                 Hue::Blue => cx.style.blue,
             };
-            let letter = draw.layout(&TextRun::new(axis.letter).role(TypeRole::Caption).color(cx.style.text), f32::INFINITY);
-            // The letter sits at the end of the axis inside the square; the line stops short of it
-            let letter_radius = letter.size().max_elem() * 0.5;
-            let arm = (reach - 2.0 * letter_radius).max(0.0);
-            let end = center + axis.direction * arm;
+            let letter = draw.layout(&letter_run(axis.letter, cx.style.text), f32::INFINITY);
+            let (end, letter_center) = axis_mark(center, reach, letter.size().max_elem(), axis.direction);
             draw.stroke(&PaintShape::Path(vec![center, end]), StrokeWidth::Medium, color);
-            let letter_center = center + axis.direction * (arm + letter_radius);
             draw.galley(letter_center - letter.size() * 0.5, &letter);
         }
     }
@@ -154,6 +171,23 @@ mod tests {
     use super::*;
     use craft::behavior::kurbo::Point;
     use egui::{Pos2, Rect};
+
+    #[test]
+    fn each_axis_shows_a_line_as_long_as_the_arm_before_its_letter_inside_the_square() {
+        let arm = 16.0;
+        for letter in [6.0, 9.0, 14.0, 20.0] {
+            let side = gizmo_side(arm, letter);
+            let square = Rect::from_center_size(Pos2::ZERO, Vec2::splat(side));
+            for direction in [vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(-0.6, 0.8), vec2(0.2, 0.1)] {
+                let (end, letter_center) = axis_mark(square.center(), side * 0.5, letter, direction);
+                let line = (end - square.center()).length();
+
+                assert!((line - arm * direction.length()).abs() < 1e-3, "{letter}: the line runs the arm, foreshortened ({line})");
+                let letter_box = Rect::from_center_size(letter_center, Vec2::splat(letter));
+                assert!(square.expand(1e-3).contains_rect(letter_box), "{letter}: the letter stays in the square");
+            }
+        }
+    }
 
     #[test]
     fn the_axis_gizmo_points_along_the_texture_s_u_and_v_edges_at_any_rotation() {
