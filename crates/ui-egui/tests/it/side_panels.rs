@@ -20,7 +20,10 @@ const SETTLE_FRAMES: usize = 3;
 const TOOLTIP_FRAMES: usize = 30;
 
 fn app() -> Harness<'static, TextureCraftApp> {
-    let session = texturecraft_engine::sample_session(256, 64).unwrap();
+    app_with_session(texturecraft_engine::sample_session(256, 64).unwrap())
+}
+
+fn app_with_session(session: texturecraft_engine::Session) -> Harness<'static, TextureCraftApp> {
     let mut harness = Harness::builder()
         .with_size(WINDOW_SIZE)
         .with_context_setup(texturecraft_ui_egui::framework::install_headless)
@@ -108,6 +111,63 @@ fn mesh_export_options_close_on_project_replacement() {
     harness.run_steps(SETTLE_FRAMES);
 
     assert!(!mesh_options_open(&harness));
+}
+
+#[test]
+fn displacement_gates_source_mesh_options_and_cancel_discards_the_draft() {
+    use serde_json::json;
+    use texturecraft_engine::{Session, execute};
+
+    let quad = br"v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+vt 0 0
+vt 1 0
+vt 1 1
+vt 0 1
+f 1/1 2/2 3/3 4/4
+";
+    let mut session = Session::from_mesh_bytes("quad.obj", quad, 128, "Displaced quad").unwrap();
+    execute(&mut session, "layer.add.fill", &json!({"height": 0.5})).unwrap();
+    execute(&mut session, "textureSet.settings", &json!({"ts": 0, "heightStrength": 1.0})).unwrap();
+    execute(&mut session, "display.set", &json!({"displacement": true})).unwrap();
+    assert!(session.mesh_has_polygons() && session.mesh_has_displacement(), "both export modes have real geometry in this fixture");
+
+    let mut harness = app_with_session(session);
+    harness.state_mut().ui.mesh_preserve_polygons = true;
+    let context = harness.ctx.clone();
+    texturecraft_ui_egui::menus::invoke(harness.state_mut(), &context, "file.exportMesh");
+    harness.run_steps(SETTLE_FRAMES);
+    assert!(mesh_options_open(&harness));
+
+    let triangulation = "Apply triangulation";
+    let normals = "Recompute vertex normals";
+    let disabled = |harness: &Harness<'_, TextureCraftApp>, label: &str| harness.get_by_role_and_label(Role::CheckBox, label).accesskit_node().is_disabled();
+    assert!(!disabled(&harness, triangulation) && !disabled(&harness, normals));
+    harness.get_by_role_and_label(Role::CheckBox, normals).click();
+    harness.run_steps(SETTLE_FRAMES);
+
+    harness.get_by_role_and_label(Role::RadioButton, "With displacement/tessellation").click();
+    harness.run_steps(SETTLE_FRAMES);
+    assert!(disabled(&harness, triangulation) && disabled(&harness, normals));
+    let draft = harness.state().ui.windows.mesh_export_draft.unwrap();
+    assert!(draft.displaced && draft.preserve_polygons && draft.recompute_normals);
+
+    harness.get_by_role_and_label(Role::RadioButton, "Without displacement/tessellation").click();
+    harness.run_steps(SETTLE_FRAMES);
+    assert!(!disabled(&harness, triangulation) && !disabled(&harness, normals));
+    assert!(is_on(&harness.get_by_role_and_label(Role::CheckBox, normals)), "the draft choice survives switching modes");
+    assert!(!is_on(&harness.get_by_role_and_label(Role::CheckBox, triangulation)), "source polygons are still preserved");
+
+    harness.get_by_role_and_label(Role::RadioButton, "With displacement/tessellation").click();
+    harness.run_steps(SETTLE_FRAMES);
+    button_named(&harness, "Cancel").click();
+    harness.run_steps(SETTLE_FRAMES);
+    assert!(!mesh_options_open(&harness) && harness.state().ui.windows.mesh_export_draft.is_none());
+    assert!(!harness.state().ui.mesh_export_displaced && !harness.state().ui.mesh_recompute_normals && harness.state().ui.mesh_preserve_polygons);
+    let inspected = texturecraft_ui_egui::control::handle(harness.state_mut(), &context, "ui.inspect", &json!({}));
+    assert!(inspected["pick"].is_null(), "Cancel does not request an output file");
 }
 
 #[test]
