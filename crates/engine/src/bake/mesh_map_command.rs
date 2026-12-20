@@ -276,7 +276,7 @@ impl Session {
         let set = self.doc.project.texture_set(texture_set)?;
         Ok(match set.tile_grid().filter(|_| !set.tile_resolutions.is_empty()) {
             Some(grid) => {
-                let mut mesh = (*self.source).clone();
+                let mut mesh = crate::session::working_mesh_copy(&self.source);
                 mesh.map_material_uvs(set.material, |uv| texturecraft_geom::glam::Vec2::from_array(grid.to_atlas(uv.to_array())));
                 Arc::new(mesh)
             }

@@ -366,7 +366,7 @@ keeps its state in a throwaway file.
 | `ping` | | `"pong"` |
 | `command.run` | `{id, params?}` | the command's JSON result |
 | `command.list` | `{filter?}` | `[{id, label, menu, shortcut, params, enabled}]` |
-| `session.inspect` | | project, mesh, texture sets, layer stack, tool, camera, display, history, `memoryBytes` (paint, composites, band cache and UV geometry), `geometryBytes` (UV lookup, covered tiles and materialized display padding) |
+| `session.inspect` | | project, mesh (including `mesh.uvSets`, the working layout plus additional glTF or GLB UV sets), texture sets, layer stack, tool, camera, display, history, `memoryBytes` (paint, composites, band cache and UV geometry), `geometryBytes` (UV lookup, covered tiles and materialized display padding) |
 | `ui.inspect` | | UI state, viewport rect, fps, bake progress (`baking`, 0..1), the running bake's stage (`bakeStatus`, e.g. "Baking Ambient Occlusion (2/4)") and live preview (`bakePreview`, see *Live bake preview*), toasts, `titleBar` (who draws the title bar this run: `app`, `integrated` on macOS, or `system`), `shaderCompile` (while GPU shaders compile: `done` and `total` of the round and whether the notice shows its first-time `hint`; null otherwise) |
 | `ui.menu.list` | | the menu catalog: `{menu, submenu, label, id, shortcut, implemented, enabled, checked}` |
 | `ui.menu.invoke` | `{id}` | behaves like a menu click (may open a window; `ui.resetUi` opens its question; `file.exportMesh` opens the Mesh Export Options prompt, whose Export asks for the file; `ui.view.export` opens the right bar's Export panel). `{"id": "ui.layout.apply", "name": "<layout>"}` switches to a legacy named panel layout (still accessible through assigned shortcuts) (panels only; mode, zoom and wireframes stay) and errors when no layout has that name. `ui.layout.save` still saves the active mode; `ui.layout.save.painting`, `ui.layout.save.rendering` and `ui.layout.save.baking` ask where to save only that mode's panels and view arrangement as a JSON file (without preferences or recent projects); loading preserves the other modes, `ui.layout.load` asks for one to load ("Load UI Layout"); `ui.toolbar.docks` and `ui.toolbar.tools` show or hide the right bar and the painting tools; the disabled Snooze Autosave button and the Resources Updater button (enabled while a project is open) stay visible when Tools is off; `ui.view.renderer` toggles the Renderer Settings panel (Rendering Mode only). `{"id": "ui.layout.swap"}` swaps the 3D and 2D views of the split layout (F4) |
@@ -411,6 +411,13 @@ can open its dialog on desktop without a project; importing still requires an op
 and the dialog explains that asset-library import is not available yet.
 
 Settings > General > Recent Projects limit controls the retained history (default 10, range 0–100; 0 disables history). Automation uses `ui.set {"prefs":{"recent_projects_limit":10}}`. A lower limit trims the oldest paths immediately.
+
+For glTF and GLB, `session.inspect` reports `mesh.uvSetLimitReached` when a primitive
+reaches the reader's limit of eight UV sets. The source may have more sets than the reader
+returned. `mesh.uvSets` counts the layouts available on the project's source mesh.
+On project open, `mesh.omittedUvSets` counts additional decoded layouts that exceeded
+the file work memory budget. TextureCraft logs a warning, keeps the working layout and
+preserves the original mesh bytes. Reopen with more memory to load those layouts.
 
 Example session:
 
@@ -1160,6 +1167,15 @@ when a signal ends the process. Errors are `error: <message>` on stderr. `--vers
 stderr and exit 2. `info`, `run`, `batch` and `bake` print JSON because agents read it; `commands --json` prints the
 list as JSON where it prints a table without it.
 
+- **Mesh inspection.** `info model.glb` and `info model.gltf` run the full mesh importer before printing
+  JSON. The report includes import warnings and working UV diagnostics. The importer also retains
+  additional UV sets even though the JSON omits their coordinates. If those sets exceed the
+  "Max RAM for file work" budget, the CLI prints no JSON, writes the read error to stderr and
+  exits with status 1.
+- **Project inspection.** `info project.tcraft` reports the saved project and checks the original embedded
+  mesh for the `uv` report. Built-in meshes have no embedded file and return `uv: null`. If the project
+  opens but the UV report fails, the CLI still prints the inspection with `uv: null`, writes the error
+  to stderr and exits with status 1.
 - **Environment.** `TEXTURECRAFT_CONTROL_TOKEN` is the one variable the CLI reads for a flag (`mcp --bridge`'s
   `--token`; `serve --port` reads it for its own token). The flag wins, an empty or blank variable counts as unset,
   and `--help` never shows its value. No variable grants file access (roots come from `--read-root`/`--write-root`)

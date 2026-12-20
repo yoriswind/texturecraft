@@ -608,6 +608,8 @@ pub struct Session {
     pub bvh: Arc<Bvh>,
     /// Original mesh file (saved inside the project); None for built-in meshes.
     pub mesh_source: Option<(String, Arc<Vec<u8>>)>,
+    /// Additional layouts omitted on project open because they exceeded the file work budget
+    pub(crate) omitted_uv_sets: usize,
     pub caches: Vec<SetCache>,
     pub(crate) undo: VecDeque<(String, Document)>,
     pub(crate) redo: Vec<(String, Document)>,
@@ -756,6 +758,7 @@ impl Session {
             mesh,
             bvh: Arc::new(bvh),
             mesh_source: mesh_source.map(|(extension, bytes)| (extension, Arc::new(bytes))),
+            omitted_uv_sets: 0,
             caches,
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -2184,6 +2187,23 @@ pub(crate) fn next_mesh_id() -> u64 {
     NEXT_MESH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Copy the mesh for operations on its working layout. Leave the additional UV arrays
+/// on the source so splitting atlas vertices never duplicates those arrays.
+pub(crate) fn working_mesh_copy(source: &Mesh) -> Mesh {
+    Mesh {
+        positions: source.positions.clone(),
+        normals: source.normals.clone(),
+        tangents: source.tangents.clone(),
+        uvs: source.uvs.clone(),
+        extra_uvs: Vec::new(),
+        colors: source.colors.clone(),
+        indices: source.indices.clone(),
+        submeshes: source.submeshes.clone(),
+        materials: source.materials.clone(),
+        diagonals: source.diagonals.clone(),
+    }
+}
+
 /// `source` with the UVs of each UV-tiled set's material mapped into its atlas (shared when no
 /// set is UV-tiled).
 fn tiled_mesh(source: &Arc<Mesh>, project: &Project) -> Arc<Mesh> {
@@ -2192,7 +2212,7 @@ fn tiled_mesh(source: &Arc<Mesh>, project: &Project) -> Arc<Mesh> {
         return source.clone();
     }
 
-    let mut mesh = (**source).clone();
+    let mut mesh = working_mesh_copy(source);
     let mut done = BTreeSet::new();
     for (ts, grid) in tiled {
         if done.insert(ts.material) {

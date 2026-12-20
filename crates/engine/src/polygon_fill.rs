@@ -253,7 +253,7 @@ impl Session {
             return Cow::Borrowed(&self.mesh);
         }
 
-        let mut mesh = (*self.mesh).clone();
+        let mut mesh = crate::session::working_mesh_copy(&self.mesh);
         for set in sets.iter().filter(|set| !set.visible) {
             for triangle in self.mesh.triangles_of(set.material) {
                 if let Some(corners) = mesh.indices.get_mut(triangle * 3..triangle * 3 + 3) {
@@ -525,6 +525,21 @@ mod tests {
 
         session.tool.fill_visible_only = false;
         assert_eq!(session.polygon_fill_box(low, high, session.viewport).unwrap(), every_triangle);
+    }
+
+    #[test]
+    fn visible_only_depth_copy_keeps_extra_uv_sets_on_the_source() {
+        let mut mesh = primitives::material_ball();
+        mesh.extra_uvs.push(mesh.uvs.iter().map(|uv| *uv * 0.5).collect());
+        let mut session = fill_session(mesh);
+        assert!(matches!(session.shown_mesh(), std::borrow::Cow::Borrowed(_)));
+
+        session.doc.project.texture_sets[0].visible = false;
+        let depth = session.shown_mesh();
+        assert_ne!(depth.indices, session.mesh.indices);
+        assert_eq!(depth.uvs, session.mesh.uvs);
+        assert!(depth.extra_uvs.is_empty());
+        assert_eq!(session.source.extra_uvs.len(), 1);
     }
 
     #[test]

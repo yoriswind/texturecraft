@@ -89,6 +89,7 @@ fn displaced_geometry<C: Borrow<Composite>>(mesh: &Mesh, sets: impl IntoIterator
         },
         indices,
         materials: mesh.materials.clone(),
+        extra_uvs: Vec::new(),
         diagonals: Vec::new(),
     })
 }

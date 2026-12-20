@@ -710,6 +710,7 @@ mod tests {
             colors: Vec::new(),
             submeshes: Vec::new(),
             materials: Vec::new(),
+            extra_uvs: Vec::new(),
             diagonals: Vec::new(),
         };
 
@@ -757,6 +758,7 @@ mod tests {
             colors: Vec::new(),
             submeshes: Vec::new(),
             materials: Vec::new(),
+            extra_uvs: Vec::new(),
             diagonals: Vec::new(),
         };
 

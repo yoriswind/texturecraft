@@ -12,14 +12,14 @@ use serde_json::{Value, json};
 use texturecraft_core::{NormalFormat, PROJECT_EXT};
 use texturecraft_core::{Project, TextureSet};
 use texturecraft_formats::PlannedFile;
+#[cfg(not(target_arch = "wasm32"))]
 use texturecraft_formats::mesh_import::{MeshUvSource, import_mesh_geometry};
 use texturecraft_formats::{ExportInput, ExportOptions, ExportedFile, FileFormat, MapOverride, MapPreview, Padding, ProjectFile};
-use texturecraft_geom::glam::Vec2;
 use texturecraft_geom::{Mesh, UvGBuffer, primitives};
 use web_time::Instant;
 
 use crate::commands::{CommandSpec, always, bad, normal_format_param, strp, u64p};
-use crate::session::{Document, Session};
+use crate::session::{Document, Session, working_mesh_copy};
 use crate::{EngineError, Result, cmd};
 
 /// Portable shortcut text uses Ctrl for the platform command key.
@@ -152,14 +152,31 @@ fn leaf_of(name: &str) -> String {
     std::path::Path::new(name).file_name().and_then(|e| e.to_str()).unwrap_or_default().to_string()
 }
 
-/// Read the project's stored mesh `bytes` (extension `ext`) under the name it was imported
-/// with, so its unnamed parts keep their names (and the geometry masks that use them). A saved
-/// UV layout replaces the file's UVs and the automatic unwrap.
-fn read_stored_mesh(project: &Project, ext: &str, bytes: &[u8], saved_layout: Option<&[Vec2]>) -> Result<Mesh> {
+/// Keep the imported name for unnamed parts and the geometry masks that use them.
+fn stored_mesh_name(project: &Project, ext: &str) -> String {
     let stem = std::path::Path::new(&project.mesh_file).file_stem().and_then(|stem| stem.to_str()).filter(|stem| !stem.is_empty()).unwrap_or("mesh");
-    let file_name = format!("{stem}.{ext}");
+    format!("{stem}.{ext}")
+}
 
-    import_mesh_geometry(&file_name, bytes, saved_layout.map_or(MeshUvSource::FromFile, MeshUvSource::Saved)).map_err(fe)
+/// Exporters read just the working UVs. Leave secondary layouts on the source when
+/// copying borrowed geometry to replace normals or add its implicit material.
+fn mesh_for_export(mesh: Cow<'_, Mesh>, recompute_normals: bool, require_material: bool) -> Cow<'_, Mesh> {
+    let add_material = require_material && mesh.materials.is_empty();
+    if !recompute_normals && !add_material {
+        return mesh;
+    }
+
+    let mut mesh = match mesh {
+        Cow::Borrowed(source) => working_mesh_copy(source),
+        Cow::Owned(mesh) => mesh,
+    };
+    if recompute_normals {
+        mesh.compute_smooth_normals();
+    }
+    if add_material {
+        mesh.materials.push("default".into());
+    }
+    Cow::Owned(mesh)
 }
 
 impl Session {
@@ -170,17 +187,14 @@ impl Session {
 
     /// [`Session::mesh_obj_bytes`], optionally replacing normals on the exported copy only.
     pub fn mesh_obj_bytes_with_normals(&self, recompute_normals: bool) -> Result<Vec<u8>> {
-        let mut mesh = Cow::Borrowed(self.source.as_ref());
-        if recompute_normals {
-            mesh.to_mut().compute_smooth_normals();
-        }
+        let mesh = mesh_for_export(Cow::Borrowed(&self.source), recompute_normals, false);
         texturecraft_formats::obj_bytes(&mesh, &self.doc.project.name).map_err(fe)
     }
 
     /// OBJ geometry with the chosen topology and normals, without a material library.
     pub fn mesh_obj_bytes_with_options(&mut self, options: MeshExportOptions) -> Result<Vec<u8>> {
         let name = self.doc.project.name.clone();
-        let mesh = self.mesh_geometry_for_export(options, true)?;
+        let mesh = self.mesh_geometry_for_export(options, true, false)?;
         texturecraft_formats::mesh_export::obj_bytes_with_topology(&mesh, &name, options.keeps_polygons()).map_err(fe)
     }
 
@@ -200,11 +214,7 @@ impl Session {
         // Export tiled textures separately with `$udim` names
         let name = self.doc.project.name.clone();
         let files = self.material_files(texturecraft_formats::usd_export_options(), false, self.source.materials.len().max(1))?;
-        let mut mesh = self.mesh_geometry_for_export(options, true)?;
-        // A mesh without materials has one implicit material and texture set
-        if mesh.materials.is_empty() {
-            mesh.to_mut().materials.push("default".into());
-        }
+        let mesh = self.mesh_geometry_for_export(options, true, true)?;
         texturecraft_formats::mesh_export::obj_with_mtl_and_topology(&mesh, &name, stem, &files, options.keeps_polygons()).map_err(fe)
     }
 
@@ -225,10 +235,7 @@ impl Session {
         let name = self.doc.project.name.clone();
         let files = self.material_files(texturecraft_formats::glb_export_options(), true, self.mesh.materials.len().max(1))?;
         let textures: Vec<_> = files.into_iter().map(texturecraft_formats::GlbTextures::from_files).collect();
-        let mut mesh = self.mesh_geometry_for_export(options, false)?;
-        if mesh.materials.is_empty() {
-            mesh.to_mut().materials.push("default".into());
-        }
+        let mesh = self.mesh_geometry_for_export(options, false, true)?;
         texturecraft_formats::glb_bytes(&mesh, &name, &textures).map_err(fe)
     }
 
@@ -272,10 +279,7 @@ impl Session {
         };
         let name = self.doc.project.name.clone();
         let files = self.material_files(texturecraft_formats::usd_export_options(), true, self.mesh.materials.len().max(1))?;
-        let mut mesh = self.mesh_geometry_for_export(options, false)?;
-        if mesh.materials.is_empty() {
-            mesh.to_mut().materials.push("default".into());
-        }
+        let mesh = self.mesh_geometry_for_export(options, false, true)?;
         texturecraft_formats::mesh_export::usd_bytes_with_topology(&mesh, &name, &files, format, options.keeps_polygons(), source_uvs.as_deref()).map_err(fe)
     }
 
@@ -292,16 +296,13 @@ impl Session {
             && self.doc.project.texture_sets.iter().any(|set| set.atlas_height_strength() != 0.0 && set.has_channel(Channel::Height))
     }
 
-    fn mesh_geometry_for_export(&mut self, options: MeshExportOptions, source_uvs: bool) -> Result<Cow<'_, Mesh>> {
-        let mut mesh = if options.displaced {
+    fn mesh_geometry_for_export(&mut self, options: MeshExportOptions, source_uvs: bool, require_material: bool) -> Result<Cow<'_, Mesh>> {
+        let mesh = if options.displaced {
             Cow::Owned(self.displaced_mesh_for_export(source_uvs)?)
         } else {
             Cow::Borrowed(if source_uvs { self.source.as_ref() } else { self.mesh.as_ref() })
         };
-        if options.displaced || options.recompute_normals {
-            mesh.to_mut().compute_smooth_normals();
-        }
-        Ok(mesh)
+        Ok(mesh_for_export(mesh, options.displaced || options.recompute_normals, require_material))
     }
 
     fn displaced_mesh_for_export(&mut self, source_uvs: bool) -> Result<Mesh> {
@@ -366,6 +367,16 @@ impl Session {
         Self::from_mesh_source(file_name, Cow::Borrowed(bytes), resolution, name, uv_tiles, rebuild_uvs)
     }
 
+    /// Opening a project and replacing its mesh read geometry without the initial import's report.
+    pub(crate) fn uv_set_limit_warning(&self) -> Option<String> {
+        let (ext, _) = self.mesh_source.as_ref()?;
+        if ext.eq_ignore_ascii_case("glb") || ext.eq_ignore_ascii_case("gltf") {
+            texturecraft_formats::mesh_import::gltf_uv_limit_warning(self.source.uv_set_count() + self.omitted_uv_sets)
+        } else {
+            None
+        }
+    }
+
     fn from_mesh_source(file_name: &str, bytes: Cow<'_, [u8]>, resolution: u32, name: &str, uv_tiles: Option<bool>, rebuild_uvs: bool) -> Result<Session> {
         let imported = texturecraft_formats::mesh_import::import_mesh_bytes_with_uvs(file_name, &bytes, rebuild_uvs).map_err(fe)?;
         let extension = ext_of(file_name);
@@ -380,6 +391,9 @@ impl Session {
         session.doc.project.cameras = imported.cameras;
 
         session.log.warnings("Importer", imported.report.warnings);
+        if imported.report.uv_sets > 1 {
+            session.log.info("Importer", format!("Imported {} UV sets. The first is used for painting.", imported.report.uv_sets));
+        }
         session.log.info(
             "Importer",
             format!(
@@ -406,12 +420,19 @@ impl Session {
     }
 
     pub fn from_project_file(project_file: ProjectFile) -> Result<Session> {
+        Self::from_project_file_with_uv_budget(project_file, u64::MAX)
+    }
+
+    fn from_project_file_with_uv_budget(project_file: ProjectFile, max_extra_uv_bytes: u64) -> Result<Session> {
         let start = Instant::now();
         project_file.validate_mesh_uvs().map_err(fe)?;
 
-        let mesh = match (&project_file.mesh, project_file.project.mesh.strip_prefix("builtin:")) {
-            (_, Some(id)) => primitives::builtin(id).ok_or_else(|| EngineError::Other(format!("unknown built-in mesh `{id}`")))?,
-            (Some((ext, bytes)), None) => read_stored_mesh(&project_file.project, ext, bytes, project_file.mesh_uvs.as_deref())?,
+        let (mesh, omitted_uv_sets) = match (&project_file.mesh, project_file.project.mesh.strip_prefix("builtin:")) {
+            (_, Some(id)) => (primitives::builtin(id).ok_or_else(|| EngineError::Other(format!("unknown built-in mesh `{id}`")))?, 0),
+            (Some((ext, bytes)), None) => {
+                let name = stored_mesh_name(&project_file.project, ext);
+                texturecraft_formats::mesh_import::reopen_mesh_geometry(&name, bytes, project_file.mesh_uvs.as_deref(), max_extra_uv_bytes).map_err(fe)?
+            }
             (None, None) => return Err(EngineError::Other("the project has no mesh".into())),
         };
 
@@ -445,6 +466,11 @@ impl Session {
         session.sync_images();
         session.load_bake_meshes(project_file.high_poly, project_file.cage);
         session.load_bake_paint(project_file.bake_paint);
+        session.omitted_uv_sets = omitted_uv_sets;
+        if omitted_uv_sets > 0 {
+            session.log.warn("Importer", "Additional glTF UV sets exceeded the file work memory budget. Only the working UV layout was loaded. The embedded mesh still contains the other layouts.");
+        }
+        session.log.warnings("Importer", session.uv_set_limit_warning());
         session.log.performance(format!(
             "CPU project setup: mesh {} ms, UV and mesh indexes {} ms, resources {} ms ({} texture sets)",
             mesh_time.duration_since(start).as_millis(),
@@ -1020,7 +1046,8 @@ impl Session {
             None => match &self.mesh_source {
                 Some((ext, bytes)) => {
                     let layout = self.saved_uv_source().map(|source| texturecraft_formats::mesh_import::corner_uvs(source));
-                    let mesh = read_stored_mesh(&self.doc.project, ext, bytes, layout.as_deref())?;
+                    let name = stored_mesh_name(&self.doc.project, ext);
+                    let mesh = import_mesh_geometry(&name, bytes, layout.as_deref().map_or(MeshUvSource::FromFile, MeshUvSource::Saved)).map_err(fe)?;
                     (mesh, None, Vec::new(), self.doc.project.mesh_file.clone())
                 }
                 None => return Err(bad("file.reimportMesh", "built-in meshes can't be reimported; give `path`")),
@@ -1043,7 +1070,7 @@ impl Session {
 
         // The cage uses triangle indices and barycentrics, so it needs identical geometry
         next.doc.bake_meshes.low_base_color = Default::default();
-        if next.doc.bake_meshes.cage.is_some() && *next.mesh != *self.mesh {
+        if next.doc.bake_meshes.cage.is_some() && !next.mesh.same_paint_geometry(&self.mesh) {
             next.doc.bake_meshes.cage = None;
             next.log.warn("Project", "the cage mesh was dropped: the low-poly mesh changed");
         }
@@ -1068,6 +1095,7 @@ impl Session {
         if next.mesh_source.is_none() {
             next.mesh_source = self.mesh_source.take();
         }
+        next.log.warnings("Importer", next.uv_set_limit_warning());
 
         self.switch_to(next);
 
@@ -1249,11 +1277,7 @@ fn build_usd_asset(session: &Session, dir: &std::path::Path, exports: &[UsdAsset
         }
     }
 
-    // A mesh without materials has one implicit material (and texture set)
-    let mut mesh = session.source_mesh();
-    if mesh.materials.is_empty() {
-        mesh.materials.push("default".into());
-    }
+    let mesh = mesh_for_export(Cow::Borrowed(&session.source), false, true);
     let bindings: Vec<_> =
         (0..mesh.materials.len()).map(|material| session.texture_set_of_material(material).and_then(|set| by_set.remove(&set)).unwrap_or_default()).collect();
     let layer = usd_layer_with_textures(&mesh, &project.name, &bindings).map_err(fe)?;
@@ -1712,6 +1736,7 @@ fn close(s: &mut Session, _: &Value) -> Result<Value> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use texturecraft_geom::glam::Vec2;
 
     #[test]
     fn reimporting_an_identical_mesh_keeps_world_strokes_for_resize() {
@@ -2374,8 +2399,11 @@ f 4/1 5/2 6/3
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    #[test]
-    fn unnamed_parts_keep_their_names_and_masks_through_save_and_reopen() {
+    fn unnamed_quad_glb(extra_uvs: bool) -> Vec<u8> {
+        quad_with_uv_sets(1 + usize::from(extra_uvs))
+    }
+
+    fn quad_with_uv_sets(count: usize) -> Vec<u8> {
         // A GLB quad whose mesh and node have no name: its one part is named after the file.
         let mut bin: Vec<u8> = [-1.0f32, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
             .iter()
@@ -2390,9 +2418,11 @@ f 4/1 5/2 6/3
                 {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC2"}, {"bufferView": 2, "componentType": 5123, "count": 6, "type": "SCALAR"}],
             "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "indices": 2}]}],
             "nodes": [{"mesh": 0}], "scenes": [{"nodes": [0]}], "scene": 0
-        })
-        .to_string()
-        .into_bytes();
+        });
+        for index in 1..count {
+            gltf["meshes"][0]["primitives"][0]["attributes"][format!("TEXCOORD_{index}")] = 1.into();
+        }
+        let mut gltf = gltf.to_string().into_bytes();
         gltf.resize(gltf.len().div_ceil(4) * 4, b' ');
         let mut glb = b"glTF".to_vec();
         glb.extend(2u32.to_le_bytes());
@@ -2403,6 +2433,165 @@ f 4/1 5/2 6/3
         glb.extend((bin.len() as u32).to_le_bytes());
         glb.extend(b"BIN\0");
         glb.extend(bin);
+        glb
+    }
+
+    fn reimport_extra_layout(session: &mut Session) -> crate::Result<()> {
+        let file = texturecraft_formats::MeshFile { name: "quad.glb".into(), bytes: unnamed_quad_glb(true), warnings: Vec::new() };
+        session.reimport_mesh(Some(file), false)?;
+        assert_eq!(session.mesh.uv_set_count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn extra_uv_sets_stay_in_the_files_without_expanding_cages_or_joined_high_polys() {
+        let plain = unnamed_quad_glb(false);
+        let extra = unnamed_quad_glb(true);
+        let mut session = Session::from_mesh_bytes("low.glb", &extra, 128, "quad").unwrap();
+        session.add_high_poly_bytes("first.glb", extra.clone()).unwrap();
+        session.add_high_poly_bytes("second.glb", plain.clone()).unwrap();
+        session.set_cage_bytes("cage.glb", extra.clone()).unwrap();
+        let reopened = Session::from_project_bytes(&session.to_project_bytes().unwrap()).unwrap();
+        let resaved = Session::from_project_bytes(&reopened.to_project_bytes().unwrap()).unwrap();
+
+        for s in [&session, &reopened, &resaved] {
+            let meshes = &s.doc.bake_meshes;
+            let cage = meshes.cage.as_ref().unwrap();
+            assert_eq!(meshes.high.len(), 2);
+            assert_eq!(*meshes.high[0].bytes, extra);
+            assert_eq!(*meshes.high[1].bytes, plain);
+            assert_eq!(*cage.bytes, extra);
+            assert_eq!(s.source.uv_set_count(), 2);
+            for input in meshes.high.iter().chain([cage]) {
+                assert!(input.mesh.extra_uvs.is_empty());
+                assert_eq!(input.mesh.uvs, s.source.uvs);
+            }
+            let joined = &meshes.merged_high().unwrap().mesh;
+            assert!(joined.extra_uvs.is_empty());
+            assert_eq!(joined.uvs.len(), meshes.high.iter().map(|m| m.mesh.uvs.len()).sum::<usize>());
+        }
+    }
+
+    #[test]
+    fn extra_uv_sets_report_the_reader_limit_after_reopening_and_reimporting() {
+        let warnings = |s: &Session| s.log.iter().filter(|entry| entry.message.contains("UV sets") && entry.message.contains("limit")).count();
+        let bytes = quad_with_uv_sets(9);
+        let session = Session::from_mesh_bytes("many.glb", &bytes, 128, "many").unwrap();
+        assert_eq!(warnings(&session), 1);
+        let mut reopened = Session::from_project_bytes(&session.to_project_bytes().unwrap()).unwrap();
+        assert_eq!(crate::inspect::session(&reopened)["mesh"]["uvSetLimitReached"], true);
+        assert_eq!(warnings(&reopened), 1);
+        reopened.reimport_mesh(None, false).unwrap();
+        assert_eq!(warnings(&reopened), 1);
+        let file = texturecraft_formats::MeshFile { name: "few.glb".into(), bytes: unnamed_quad_glb(true), warnings: Vec::new() };
+        reopened.reimport_mesh(Some(file), false).unwrap();
+        assert_eq!(crate::inspect::session(&reopened)["mesh"]["uvSetLimitReached"], false);
+        assert_eq!(warnings(&reopened), 0);
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("many.glb");
+        std::fs::write(&path, bytes).unwrap();
+        crate::execute(&mut reopened, "file.changeMesh", &json!({"path": path})).unwrap();
+        assert_eq!(warnings(&reopened), 1);
+    }
+
+    #[test]
+    fn extra_uv_sets_keep_the_cage_when_only_the_secondary_layout_changes() {
+        let mut session = Session::from_mesh_bytes("quad.glb", &unnamed_quad_glb(false), 128, "quad").unwrap();
+        session.doc.bake_meshes.cage = Some(crate::bake::BakeMesh {
+            name: "cage".into(),
+            folder: None,
+            bytes: Default::default(),
+            mesh: session.mesh.clone(),
+            base_color: Vec::new(),
+            fingerprint: 0,
+        });
+        reimport_extra_layout(&mut session).unwrap();
+        assert!(session.doc.bake_meshes.cage.is_some());
+    }
+
+    #[test]
+    fn extra_uv_sets_keep_the_world_strokes_when_only_the_secondary_layout_changes() {
+        let mut session = Session::from_mesh_bytes("quad.glb", &unnamed_quad_glb(false), 128, "quad").unwrap();
+        crate::execute(&mut session, "layer.add.paint", &json!({})).unwrap();
+        let viewport = texturecraft_geom::glam::Vec2::splat(500.0);
+        session.stroke_points(&[viewport * 0.5], viewport).unwrap();
+        assert!(session.project_file().stroke_replay.is_some());
+        reimport_extra_layout(&mut session).unwrap();
+        assert!(session.project_file().stroke_replay.is_some());
+    }
+
+    #[test]
+    fn extra_uv_sets_live_only_on_the_source_for_a_tiled_mesh() {
+        let mut glb = unnamed_quad_glb(true);
+
+        // Stretch the two triangles across tiles 1001 and 1002
+        let uv_start = glb.len() - 92 + 48;
+        for vertex in [1, 2] {
+            let offset = uv_start + vertex * 2 * size_of::<f32>();
+            glb[offset..offset + size_of::<f32>()].copy_from_slice(&2.0_f32.to_le_bytes());
+        }
+
+        let session = Session::from_mesh_bytes("quad.glb", &glb, 128, "quad").unwrap();
+        let reopened = Session::from_project_bytes(&session.to_project_bytes().unwrap()).unwrap();
+        for s in [&session, &reopened] {
+            assert_ne!(s.mesh.uvs, s.source.uvs);
+            assert_eq!(s.source.extra_uvs[0], s.source.uvs);
+            assert!(s.mesh.extra_uvs.is_empty());
+            assert_eq!(crate::inspect::session(s)["mesh"]["uvSets"], 2);
+        }
+    }
+
+    #[test]
+    fn extra_uv_sets_over_budget_leave_the_saved_layout_and_stroke_replay_intact() {
+        let glb = unnamed_quad_glb(true);
+        let mut session = Session::from_mesh_bytes_with_uvs("quad.glb", &glb, 128, "quad", None, true).unwrap();
+        assert_ne!(session.source.uvs, session.source.extra_uvs[0]);
+        crate::execute(&mut session, "layer.add.paint", &json!({})).unwrap();
+        let viewport = Vec2::splat(500.0);
+        session.stroke_points(&[viewport * 0.5], viewport).unwrap();
+        let bytes = session.to_project_bytes().unwrap();
+        let saved = texturecraft_formats::load_project_bytes(&bytes).unwrap();
+        assert!(saved.stroke_replay.is_some());
+        assert!(!saved.pixels.layers.is_empty());
+
+        // The flat-shaded quad has one vertex per corner. The first budget admits
+        // that array but cannot also fit its remap onto the saved layout
+        let first_copy = (session.source.indices.len() * size_of::<Vec2>()) as u64;
+        for budget in [first_copy, 0] {
+            let mut reopened = Session::from_project_file_with_uv_budget(saved.clone(), budget).unwrap();
+
+            assert!(reopened.source.same_paint_geometry(&session.source));
+            assert_eq!(reopened.texture_set_of_material(0), session.texture_set_of_material(0));
+            assert!(reopened.source.extra_uvs.is_empty());
+            assert_eq!(crate::inspect::session(&reopened)["mesh"]["omittedUvSets"], 1);
+            assert!(reopened.log.iter().any(|entry| entry.message.contains("UV sets") && entry.message.contains("memory budget")));
+            assert!(reopened.project_file().stroke_replay.is_some());
+
+            let recovered = Session::from_project_bytes(&reopened.to_project_bytes().unwrap()).unwrap();
+            assert_eq!(recovered.source.extra_uvs, session.source.extra_uvs);
+            crate::execute(&mut reopened, "textureSet.resolution", &json!({"resolution": 256})).unwrap();
+            assert!(reopened.log.iter().any(|entry| entry.message.contains("Replayed 1 recorded paint strokes")));
+        }
+    }
+
+    #[test]
+    fn extra_uv_sets_are_reported_on_import_and_project_reopen() {
+        for extra in [false, true] {
+            let session = Session::from_mesh_bytes("dir/quad.glb", &unnamed_quad_glb(extra), 128, "quad").unwrap();
+            let reopened = Session::from_project_bytes(&session.to_project_bytes().unwrap()).unwrap();
+            for s in [&session, &reopened] {
+                assert_eq!(crate::inspect::session(s)["mesh"]["uvSets"], 1 + usize::from(extra));
+                if extra {
+                    assert_eq!(s.mesh.extra_uvs[0], s.mesh.uvs);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unnamed_parts_keep_their_names_and_masks_through_save_and_reopen() {
+        let glb = unnamed_quad_glb(false);
         let mut s = Session::from_mesh_bytes("dir/quad.glb", &glb, 128, "quad").unwrap();
         let parts = |s: &mut Session| crate::execute(s, "textureSet.parts", &Value::Null).unwrap();
         assert_eq!(parts(&mut s), json!(["quad"]));

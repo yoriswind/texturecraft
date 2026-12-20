@@ -308,7 +308,12 @@ pub fn session(session: &Session) -> Value {
     json!({
         "projectOpen": session.project_open,
         "project": session.doc.project.name,
-        "mesh": { "source": session.doc.project.mesh, "triangles": session.mesh.triangle_count(), "vertices": session.mesh.vertex_count(), "materials": session.mesh.materials },
+        "mesh": {
+            "source": session.doc.project.mesh, "triangles": session.mesh.triangle_count(), "vertices": session.mesh.vertex_count(),
+            "materials": session.mesh.materials, "uvSets": session.source.uv_set_count(),
+            "uvSetLimitReached": session.uv_set_limit_warning().is_some(),
+            "omittedUvSets": session.omitted_uv_sets,
+        },
         "path": session.path,
         "modified": session.modified,
         "textureSets": texture_sets(session),
